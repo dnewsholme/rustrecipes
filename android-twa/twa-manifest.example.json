@@ -1,0 +1,43 @@
+{
+  "packageId": "com.example.rustrecipes",
+  "host": "example.com",
+  "name": "RustRecipes",
+  "launcherName": "RustRecipes",
+  "display": "standalone",
+  "themeColor": "#F97316",
+  "themeColorDark": "#090D16",
+  "navigationColor": "#090D16",
+  "navigationColorDark": "#090D16",
+  "navigationDividerColor": "#090D16",
+  "navigationDividerColorDark": "#090D16",
+  "backgroundColor": "#090D16",
+  "enableNotifications": true,
+  "startUrl": "/recipes/",
+  "iconUrl": "https://example.com/recipes/icon-512.png",
+  "maskableIconUrl": "https://example.com/recipes/icon-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "/work/android.keystore",
+    "alias": "android"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://example.com/recipes/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://example.com/recipes/",
+  "minSdkVersion": 24,
+  "orientation": "default",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "appVersion": "1.0.0"
+}

@@ -1,0 +1,33 @@
+FROM node:22-bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+    ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-17-jdk-headless \
+    curl \
+    unzip \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Android command-line tools and SDK 34
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" && \
+    curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip && \
+    unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_HOME}/cmdline-tools" && \
+    mv "${ANDROID_HOME}/cmdline-tools/cmdline-tools" "${ANDROID_HOME}/cmdline-tools/latest" && \
+    rm -f /tmp/cmdline-tools.zip
+
+ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
+
+RUN yes | sdkmanager --licenses >/dev/null && \
+    sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" >/dev/null
+
+RUN npm install -g @bubblewrap/cli
+
+# Pre-configure Bubblewrap so it never prompts for JDK/SDK paths
+RUN mkdir -p /root/.bubblewrap && \
+    printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "${JAVA_HOME}" "${ANDROID_HOME}" > /root/.bubblewrap/config.json
+
+WORKDIR /work
