@@ -1,0 +1,16 @@
+title = "RecipeManager Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore intentional test fixtures and lockfiles"
+paths = [
+  '''^tests/''',
+  '''^android-twa/''',
+  '''^docs/''',
+  '''^Cargo\.lock$''',
+  '''^package-lock\.json$''',
+  '''^frontend/package-lock\.json$''',
+  '''^frontend/dist/''',
+]

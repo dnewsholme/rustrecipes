@@ -13,7 +13,7 @@ on:
 
 jobs:
   test:
-    name: Run Tests
+    name: Run Tests & Coverage
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,14 +21,155 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run tests in builder container
+      - name: Run tests & generate code coverage in tester container
         run: |
-          docker build --target builder -t recipemanager-builder:test -f Dockerfile .
-          docker run --rm recipemanager-builder:test cargo test
+          docker build --target tester -t recipemanager-tester:test -f Dockerfile .
+          trap 'docker rm -f recipemanager-test-run >/dev/null 2>&1 || true' EXIT
+          docker rm -f recipemanager-test-run >/dev/null 2>&1 || true
+          docker create --name recipemanager-test-run recipemanager-tester:test \
+            sh -c 'mkdir -p /app/coverage && cargo llvm-cov --lcov --output-path /app/coverage/lcov.info && cargo llvm-cov report --html --output-dir /app/coverage/html && cargo llvm-cov report --summary-only > /app/coverage/summary.txt && cat /app/coverage/summary.txt'
+          TEST_EXIT=0
+          docker start -a recipemanager-test-run || TEST_EXIT=$?
+          rm -rf coverage
+          docker cp recipemanager-test-run:/app/coverage ./coverage 2>/dev/null || true
+          if [ -f coverage/summary.txt ]; then
+            {
+              echo "### Code Coverage Summary"
+              echo '```'
+              cat coverage/summary.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$TEST_EXIT"
+
+      - name: Generate and publish coverage badge
+        if: always() && hashFiles('coverage/summary.txt') != ''
+        run: |
+          python3 scripts/generate-coverage-badge.py coverage/summary.txt docs
+          if [ "${{ github.event_name }}" = "push" ] && { [ "${{ github.ref_name }}" = "main" ] || [ "${{ github.ref_name }}" = "master" ]; }; then
+            bash scripts/publish-badges.sh \
+              "chore: update coverage badge [skip ci]" \
+              docs/coverage.svg docs/coverage.json
+          fi
+
+      - name: Upload coverage artifacts
+        if: always() && hashFiles('coverage/lcov.info') != ''
+        uses: actions/upload-artifact@v3
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 14
+
+      - name: Post coverage summary to Pull Request
+        if: github.event_name == 'pull_request' && hashFiles('coverage/summary.txt') != ''
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SUMMARY_TAIL=$(tail -n 5 coverage/summary.txt)
+          BODY=$(python3 -c 'import json,sys; print(json.dumps({"body": "### 📊 Code Coverage Report\n\n```\n" + sys.stdin.read() + "\n```"}))' <<< "$SUMMARY_TAIL")
+          curl -fsSL -X POST \
+            -H "Authorization: token ${FORGEJO_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$BODY" \
+            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" || true
+
+  security:
+    name: Security & SAST Scans
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks secret scan
+        run: |
+          mkdir -p security-reports
+          trap 'docker rm -f gitleaks-scan >/dev/null 2>&1 || true' EXIT
+          docker rm -f gitleaks-scan >/dev/null 2>&1 || true
+          docker create --name gitleaks-scan ghcr.io/gitleaks/gitleaks:latest \
+            detect --source /repo --config /repo/.gitleaks.toml --report-format json --report-path /tmp/gitleaks.json --exit-code 0 >/dev/null
+          docker cp "${PWD}/." gitleaks-scan:/repo
+          docker start -a gitleaks-scan
+          docker cp gitleaks-scan:/tmp/gitleaks.json security-reports/gitleaks.json
+
+      - name: Run Semgrep SAST scan
+        run: |
+          mkdir -p security-reports
+          trap 'docker rm -f semgrep-scan >/dev/null 2>&1 || true' EXIT
+          docker rm -f semgrep-scan >/dev/null 2>&1 || true
+          docker create --name semgrep-scan -w /repo semgrep/semgrep:latest \
+            semgrep scan --config auto --metrics=off --json --output /tmp/semgrep.json . >/dev/null
+          docker cp "${PWD}/." semgrep-scan:/repo
+          docker start -a semgrep-scan || true
+          docker cp semgrep-scan:/tmp/semgrep.json security-reports/semgrep.json 2>/dev/null || echo '{"results":[]}' > security-reports/semgrep.json
+
+      - name: Run Trivy filesystem & IaC scan
+        run: |
+          mkdir -p security-reports
+          trap 'docker rm -f trivy-scan >/dev/null 2>&1 || true' EXIT
+          docker rm -f trivy-scan >/dev/null 2>&1 || true
+          docker create --name trivy-scan aquasec/trivy:latest \
+            fs --scanners vuln,misconfig --format json --output /tmp/trivy.json /repo >/dev/null
+          docker cp "${PWD}/." trivy-scan:/repo
+          docker start -a trivy-scan || true
+          docker cp trivy-scan:/tmp/trivy.json security-reports/trivy.json 2>/dev/null || echo '{"Results":[]}' > security-reports/trivy.json
+
+      - name: Run cargo-audit vulnerability scan
+        run: |
+          mkdir -p security-reports
+          docker build --target tester -t recipemanager-tester:test -f Dockerfile .
+          trap 'docker rm -f cargo-audit-scan >/dev/null 2>&1 || true' EXIT
+          docker rm -f cargo-audit-scan >/dev/null 2>&1 || true
+          docker create --name cargo-audit-scan recipemanager-tester:test \
+            sh -c 'cargo audit --json > /tmp/cargo-audit.json || true' >/dev/null
+          docker start -a cargo-audit-scan
+          docker cp cargo-audit-scan:/tmp/cargo-audit.json security-reports/cargo-audit.json 2>/dev/null || echo '{"vulnerabilities":{"list":[]}}' > security-reports/cargo-audit.json
+
+      - name: Summarize security findings
+        run: |
+          python3 scripts/generate-security-report.py security-reports docs
+          cat docs/security-report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BODY=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          text = Path("docs/security-report.md").read_text(encoding="utf-8")
+          limit = 60000
+          if len(text) > limit:
+              text = text[:limit] + "\n\n> _(Report truncated to fit PR comment limit. See workflow summary or `security-reports` artifact for full details.)_\n"
+          print(json.dumps({"body": text}))
+          PY
+          )
+            curl -fsSL -X POST \
+              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Content-Type: application/json" \
+              -d "$BODY" \
+              "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" || true
+          fi
+
+      - name: Upload security report artifacts
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: security-reports
+          path: security-reports/
+          retention-days: 14
+
+      - name: Generate and publish security report and badge
+        run: |
+          python3 scripts/generate-security-report.py security-reports docs
+          if [ "${{ github.event_name }}" = "push" ] && { [ "${{ github.ref_name }}" = "main" ] || [ "${{ github.ref_name }}" = "master" ]; }; then
+            bash scripts/publish-badges.sh \
+              "chore: update security report and badge [skip ci]" \
+              docs/security.svg docs/security.json docs/security-report.md
+          fi
 
   build-and-push:
     name: Build & Push Container to Forgejo Packages
-    needs: test
+    needs: [test, security]
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request'
     steps:
@@ -42,12 +183,18 @@ jobs:
         run: |
           # Use docker cp instead of -v "${PWD}:/repo" so this works with DinD sidecars
           # where the runner's workspace path does not exist on the Docker daemon host.
+          GITVERSION_IMAGE="gittools/gitversion:7.0.0"
           trap 'docker rm -f gitversion-tmp >/dev/null 2>&1 || true' EXIT
           docker rm -f gitversion-tmp >/dev/null 2>&1 || true
-          docker create --name gitversion-tmp gittools/gitversion:latest /repo >/dev/null
+          docker create --name gitversion-tmp --user 0:0 -e DO_NOT_TRACK=1 "${GITVERSION_IMAGE}" /repo >/dev/null
           docker cp "${PWD}/." gitversion-tmp:/repo
-          GV_JSON=$(docker start -a gitversion-tmp)
+          GV_EXIT=0
+          GV_JSON=$(docker start -a gitversion-tmp) || GV_EXIT=$?
           echo "$GV_JSON"
+          if [ "$GV_EXIT" -ne 0 ]; then
+            echo "GitVersion (${GITVERSION_IMAGE}) failed with exit code ${GV_EXIT}"
+            exit "$GV_EXIT"
+          fi
           SEMVER=$(echo "$GV_JSON" | grep -o '"SemVer": *"[^"]*"' | head -n1 | cut -d'"' -f4)
           FULL_SEMVER=$(echo "$GV_JSON" | grep -o '"FullSemVer": *"[^"]*"' | head -n1 | cut -d'"' -f4)
           if [ -z "$SEMVER" ]; then

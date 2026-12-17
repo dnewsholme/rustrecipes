@@ -35,6 +35,19 @@ COPY static static
 # Touch main.rs to force recompilation of the actual code
 RUN touch src/main.rs && APP_VERSION=$APP_VERSION cargo build --release
 
+# Stage 2b: Test, coverage, and security audit stage
+FROM rust:1.93-slim-bookworm AS tester
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev curl && rm -rf /var/lib/apt/lists/* \
+    && rustup component add llvm-tools-preview \
+    && cargo install cargo-llvm-cov cargo-audit --locked
+WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+COPY tests tests
+COPY templates templates
+COPY static static
+COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
+
 # Stage 3: Create a minimal runtime image
 FROM debian:bookworm-slim
 

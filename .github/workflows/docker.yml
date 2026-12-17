@@ -42,8 +42,14 @@ jobs:
       - name: Calculate SemVer with GitVersion
         id: gitversion
         run: |
-          GV_JSON=$(docker run --rm -v "${{ github.workspace }}:/repo" gittools/gitversion:latest /repo)
+          GITVERSION_IMAGE="gittools/gitversion:7.0.0"
+          GV_EXIT=0
+          GV_JSON=$(docker run --rm --user 0:0 -e DO_NOT_TRACK=1 -v "${{ github.workspace }}:/repo" "${GITVERSION_IMAGE}" /repo) || GV_EXIT=$?
           echo "$GV_JSON"
+          if [ "$GV_EXIT" -ne 0 ]; then
+            echo "GitVersion (${GITVERSION_IMAGE}) failed with exit code ${GV_EXIT}"
+            exit "$GV_EXIT"
+          fi
           SEMVER=$(echo "$GV_JSON" | grep -o '"SemVer": *"[^"]*"' | head -n1 | cut -d'"' -f4)
           if [ -z "$SEMVER" ]; then
             echo "Failed to parse SemVer from GitVersion output"
