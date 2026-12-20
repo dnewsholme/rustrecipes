@@ -10,7 +10,7 @@ import { LoginModal } from './components/LoginModal';
 import { PasskeysModal } from './components/PasskeysModal';
 import { ApiTokensModal } from './components/ApiTokensModal';
 import { ImportModal } from './components/ImportModal';
-import { UserManagementView } from './components/UserManagementView';
+import { AdminDashboardView } from './components/AdminDashboardView';
 import { TimerOverlay } from './components/TimerOverlay';
 import type { Recipe, AuthState, ActiveTimer, MealPlanItem } from './types';
 import { api, getAppBase } from './api';
@@ -155,6 +155,9 @@ export const App: React.FC = () => {
       } else if (path === '/temps' || path === '/temps/' || path === '/cooking-temps' || path === '/cooking-temps/') {
         setSelectedRecipeId(null);
         setActiveView('temps');
+      } else if (path === '/admin' || path === '/admin/') {
+        setSelectedRecipeId(null);
+        setActiveView('admin');
       } else if (path === '/admin/users' || path === '/admin/users/') {
         setSelectedRecipeId(null);
         setActiveView('admin_users');
@@ -203,6 +206,9 @@ export const App: React.FC = () => {
     } else if (view === 'temps') {
       setSelectedRecipeId(null);
       targetPath = `${base}/temps`;
+    } else if (view === 'admin') {
+      setSelectedRecipeId(null);
+      targetPath = `${base}/admin`;
     } else if (view === 'admin_users') {
       setSelectedRecipeId(null);
       targetPath = `${base}/admin/users`;
@@ -1038,11 +1044,15 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* ADMIN USER MANAGEMENT VIEW */}
-        {activeView === 'admin_users' && (
-          <UserManagementView
+        {/* ADMIN DASHBOARD VIEW */}
+        {(activeView === 'admin' || activeView === 'admin_users') && (
+          <AdminDashboardView
             currentUser={auth.user}
+            initialTab={activeView === 'admin_users' ? 'users' : 'overview'}
             onBack={() => navigateTo('recipes')}
+            onAuthChanged={() => {
+              api.getAuth().then(setAuth).catch(() => {});
+            }}
           />
         )}
       </main>

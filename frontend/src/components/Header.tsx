@@ -786,13 +786,13 @@ export const Header: React.FC<HeaderProps> = ({
                           id="manage-users-menu-btn"
                           onClick={() => {
                             setProfileDropdownOpen(false);
-                            navigate('admin_users');
+                            navigate('admin');
                           }}
                           className="dropdown-item"
                           style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
                         >
                           <Shield size={16} />
-                          <span>Manage Users</span>
+                          <span>Admin Panel</span>
                         </button>
                       )}
 

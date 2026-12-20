@@ -1,7 +1,10 @@
+#![recursion_limit = "256"]
 #![allow(clippy::collapsible_if)]
 mod api;
 mod conversions;
 mod importer;
+mod logs;
+mod mcp;
 mod models;
 pub mod openapi;
 mod passkeys;
@@ -143,6 +146,87 @@ struct AppState {
     >,
     /// Bearer token granting admin API access. `None` disables token auth.
     api_token: Option<String>,
+    /// In-memory ring buffer capturing tracing events for the Admin Logs UI.
+    log_buffer: logs::LogBuffer,
+}
+
+impl AppState {
+    /// Returns the effective OIDC config, preferring DB-stored admin settings over env-var defaults.
+    pub(crate) fn effective_oidc(&self) -> Option<OidcConfig> {
+        let db_enabled = storage::get_setting("oidc_enabled");
+        if db_enabled.as_deref() == Some("false") || db_enabled.as_deref() == Some("0") {
+            return None;
+        }
+        let base = self.oidc.clone();
+        let db_client_id = storage::get_setting("oidc_client_id").filter(|s| !s.trim().is_empty());
+        let db_issuer = storage::get_setting("oidc_issuer_url").filter(|s| !s.trim().is_empty());
+        let db_auth = storage::get_setting("oidc_auth_url").filter(|s| !s.trim().is_empty());
+        let db_token = storage::get_setting("oidc_token_url").filter(|s| !s.trim().is_empty());
+        let db_userinfo =
+            storage::get_setting("oidc_userinfo_url").filter(|s| !s.trim().is_empty());
+        let db_secret = storage::get_setting("oidc_client_secret").filter(|s| !s.trim().is_empty());
+        let db_redirect =
+            storage::get_setting("oidc_redirect_uri").filter(|s| !s.trim().is_empty());
+        let db_provider =
+            storage::get_setting("oidc_provider_name").filter(|s| !s.trim().is_empty());
+        let db_scopes = storage::get_setting("oidc_scopes").filter(|s| !s.trim().is_empty());
+        let db_admin_group =
+            storage::get_setting("oidc_admin_group").filter(|s| !s.trim().is_empty());
+
+        let has_db_override = db_enabled.is_some()
+            || db_client_id.is_some()
+            || db_issuer.is_some()
+            || db_auth.is_some()
+            || db_token.is_some()
+            || db_secret.is_some()
+            || db_redirect.is_some()
+            || db_provider.is_some()
+            || db_scopes.is_some()
+            || db_admin_group.is_some();
+
+        if !has_db_override {
+            return base;
+        }
+
+        let client_id = db_client_id.or_else(|| base.as_ref().map(|b| b.client_id.clone()))?;
+        let client_secret = db_secret
+            .or_else(|| base.as_ref().map(|b| b.client_secret.clone()))
+            .unwrap_or_default();
+        let redirect_uri = db_redirect
+            .or_else(|| base.as_ref().map(|b| b.redirect_uri.clone()))
+            .unwrap_or_default();
+        let provider_name = db_provider
+            .or_else(|| base.as_ref().map(|b| b.provider_name.clone()))
+            .unwrap_or_else(|| "SSO".to_string());
+        let scopes = db_scopes
+            .or_else(|| base.as_ref().map(|b| b.scopes.clone()))
+            .unwrap_or_else(|| "openid email profile".to_string());
+        let admin_group = db_admin_group
+            .or_else(|| base.as_ref().map(|b| b.admin_group.clone()))
+            .unwrap_or_else(resolve_oidc_admin_group);
+        let issuer_url = db_issuer.or_else(|| base.as_ref().and_then(|b| b.issuer_url.clone()));
+        let auth_url = db_auth.or_else(|| base.as_ref().and_then(|b| b.auth_url.clone()));
+        let token_url = db_token.or_else(|| base.as_ref().and_then(|b| b.token_url.clone()));
+        let userinfo_url =
+            db_userinfo.or_else(|| base.as_ref().and_then(|b| b.userinfo_url.clone()));
+
+        if issuer_url.is_none() && (auth_url.is_none() || token_url.is_none()) {
+            return None;
+        }
+
+        Some(OidcConfig {
+            provider_name,
+            client_id,
+            client_secret,
+            redirect_uri,
+            scopes,
+            admin_group,
+            issuer_url,
+            auth_url,
+            token_url,
+            userinfo_url,
+        })
+    }
 }
 
 impl FromRef<AppState> for Key {
@@ -939,7 +1023,8 @@ async fn login_google_callback(
 }
 
 async fn login_oidc(State(state): State<AppState>, jar: PrivateCookieJar) -> impl IntoResponse {
-    let config = match &state.oidc {
+    let effective_oidc = state.effective_oidc();
+    let config = match &effective_oidc {
         Some(c) => c,
         None => {
             warn!("OIDC login requested but OIDC is not configured");
@@ -1134,7 +1219,8 @@ async fn login_oidc_callback(
     jar: PrivateCookieJar,
     Query(query): Query<OidcCallbackQuery>,
 ) -> impl IntoResponse {
-    let config = match &state.oidc {
+    let effective_oidc = state.effective_oidc();
+    let config = match &effective_oidc {
         Some(c) => c,
         None => {
             warn!("OIDC callback received but OIDC is not configured");
@@ -1525,7 +1611,8 @@ pub(crate) async fn logout_oidc_backchannel(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let config = match &state.oidc {
+    let effective_oidc = state.effective_oidc();
+    let config = match &effective_oidc {
         Some(c) => c,
         None => {
             warn!("OIDC back-channel logout received but OIDC is not configured");
@@ -1680,12 +1767,17 @@ pub(crate) async fn logout_oidc_backchannel(
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "recipemanager=info,tower_http=info".into()),
-        )
-        .init();
+    let log_buffer = logs::LogBuffer::new(2000);
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "recipemanager=info,tower_http=info".into());
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer())
+            .with(logs::LogBufferLayer::new(log_buffer.clone()))
+            .init();
+    }
 
     // Ensure data directories exist (important for volume mounts)
     let _ = std::fs::create_dir_all("data/recipes");
@@ -1851,6 +1943,7 @@ async fn main() {
         reg_states,
         auth_states,
         api_token,
+        log_buffer,
     };
 
     storage::db_init(&state.password_hash, &admin_email).unwrap();
@@ -1900,8 +1993,11 @@ async fn main() {
         .route("/cooking-temps/", get(default_index))
         .route("/recipe/{id}", get(default_index))
         .route("/recipe/{id}/edit", get(default_index))
+        .route("/admin", get(default_index))
+        .route("/admin/", get(default_index))
         .route("/admin/users", get(admin_users_page))
         .route("/admin/users/", get(admin_users_page))
+        .route("/mcp", post(mcp::handle_mcp).get(mcp::mcp_get_not_allowed))
         .route("/recipe/favorite/{id}", post(toggle_favorite))
         .route("/login", get(login_form).post(login_submit))
         .route("/login/google", get(login_google))
@@ -2056,6 +2152,13 @@ async fn csrf_header_check(req: Request, next: Next) -> Result<Response, StatusC
         || path.ends_with("/oidc/backchannel-logout")
         || path.ends_with("/login/oidc/backchannel-logout")
         || path.ends_with("/auth/oidc/backchannel-logout")
+        || (path.ends_with("/mcp")
+            && req
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.starts_with("Bearer "))
+                .unwrap_or(false))
     {
         return Ok(next.run(req).await);
     }
@@ -2164,6 +2267,7 @@ mod oauth_tests {
             reg_states,
             auth_states,
             api_token: None,
+            log_buffer: logs::LogBuffer::new(200),
         };
 
         storage::db_init(&state.password_hash, "admin@example.com").unwrap();

@@ -80,6 +80,69 @@ export interface AdminUser {
   passkey_count: number;
 }
 
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  level: string;
+  target: string;
+  message: string;
+}
+
+export interface AdminLogsResponse {
+  entries: LogEntry[];
+  total: number;
+  targets: string[];
+}
+
+export interface AdminSettings {
+  oidc_enabled: boolean;
+  oidc_provider_name: string;
+  oidc_issuer_url: string;
+  oidc_client_id: string;
+  oidc_client_secret_configured: boolean;
+  oidc_client_secret_masked?: string | null;
+  oidc_redirect_uri: string;
+  oidc_scopes: string;
+  oidc_admin_group: string;
+  oidc_auth_url: string;
+  oidc_token_url: string;
+  oidc_userinfo_url: string;
+  oidc_env_configured: boolean;
+  google_auth_enabled: boolean;
+  mcp_endpoint: string;
+}
+
+export interface AdminSystemInfo {
+  app_version: string;
+  app_base: string;
+  os: string;
+  arch: string;
+  log_entries: number;
+  oidc_enabled: boolean;
+  oidc_provider_name?: string | null;
+  google_auth_enabled: boolean;
+  api_token_env_enabled: boolean;
+  mcp_enabled: boolean;
+  mcp_endpoint: string;
+  stats: {
+    recipe_count: number;
+    public_recipe_count: number;
+    user_count: number;
+    admin_count: number;
+    passkey_count: number;
+    api_token_count: number;
+    db_size_bytes: number;
+    db_path: string;
+    sqlite_version: string;
+  };
+}
+
+export interface BackupFileInfo {
+  filename: string;
+  size_bytes: number;
+  created_at: string;
+}
+
 export interface AuthConfig {
   app_base: string;
   google_auth_enabled: boolean;

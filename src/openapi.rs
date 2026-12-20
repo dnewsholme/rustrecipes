@@ -531,6 +531,147 @@ pub async fn openapi_json() -> impl IntoResponse {
                         }
                     }
                 }
+            },
+            "/recipes/{id}/favorite": {
+                "post": {
+                    "tags": ["Recipes"],
+                    "summary": "Toggle favorite status for a recipe",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "description": "Updated favorite status" } }
+                }
+            },
+            "/uploads/image": {
+                "post": {
+                    "tags": ["Uploads"],
+                    "summary": "Upload a recipe image (multipart form)",
+                    "responses": { "200": { "description": "Uploaded file path" } }
+                }
+            },
+            "/uploads/csv": {
+                "post": {
+                    "tags": ["Uploads"],
+                    "summary": "Upload a Combustion probe CSV (multipart form)",
+                    "responses": { "200": { "description": "Uploaded file path" } }
+                }
+            },
+            "/import/photo": {
+                "post": {
+                    "tags": ["Import"],
+                    "summary": "Extract recipe from uploaded photo (multipart form)",
+                    "responses": { "200": { "description": "Extracted recipe draft" } }
+                }
+            },
+            "/import/paprika": {
+                "post": {
+                    "tags": ["Import"],
+                    "summary": "Import recipes from a Paprika archive (multipart form)",
+                    "responses": { "200": { "description": "Import summary" } }
+                }
+            },
+            "/admin/system-info": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "Get system version, database statistics, and capability status (admin only)",
+                    "responses": { "200": { "description": "System info JSON" }, "403": { "description": "Forbidden" } }
+                }
+            },
+            "/admin/users": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "List all users (admin only)",
+                    "responses": { "200": { "description": "User list" }, "403": { "description": "Forbidden" } }
+                },
+                "post": {
+                    "tags": ["Admin"],
+                    "summary": "Create a new user (admin only)",
+                    "responses": { "201": { "description": "Created user" }, "403": { "description": "Forbidden" } }
+                }
+            },
+            "/admin/users/{id}/role": {
+                "put": {
+                    "tags": ["Admin"],
+                    "summary": "Promote or demote a user's admin role (admin only)",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "description": "Updated role" }, "403": { "description": "Forbidden" } }
+                }
+            },
+            "/admin/logs": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "Query in-memory application log buffer (admin only)",
+                    "parameters": [
+                        { "name": "limit", "in": "query", "schema": { "type": "integer" } },
+                        { "name": "level", "in": "query", "schema": { "type": "string" } },
+                        { "name": "target", "in": "query", "schema": { "type": "string" } },
+                        { "name": "search", "in": "query", "schema": { "type": "string" } }
+                    ],
+                    "responses": { "200": { "description": "Log entries" }, "403": { "description": "Forbidden" } }
+                },
+                "delete": {
+                    "tags": ["Admin"],
+                    "summary": "Clear application log buffer (admin only)",
+                    "responses": { "200": { "description": "Cleared" }, "403": { "description": "Forbidden" } }
+                }
+            },
+            "/admin/settings": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "Get OIDC and system settings (admin only, secret masked)",
+                    "responses": { "200": { "description": "Settings JSON" }, "403": { "description": "Forbidden" } }
+                },
+                "put": {
+                    "tags": ["Admin"],
+                    "summary": "Update OIDC and system settings (admin only, persisted in SQLite)",
+                    "responses": { "200": { "description": "Updated settings JSON" }, "403": { "description": "Forbidden" } }
+                }
+            },
+            "/admin/settings/oidc/test": {
+                "post": {
+                    "tags": ["Admin"],
+                    "summary": "Test an OIDC issuer discovery endpoint (admin only)",
+                    "responses": { "200": { "description": "Discovered endpoints" }, "400": { "description": "Discovery failed" } }
+                }
+            },
+            "/admin/backups": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "List SQLite database backups (admin only)",
+                    "responses": { "200": { "description": "Backup list" } }
+                },
+                "post": {
+                    "tags": ["Admin"],
+                    "summary": "Create a new SQLite backup using VACUUM INTO (admin only)",
+                    "responses": { "201": { "description": "Backup created" } }
+                }
+            },
+            "/admin/backups/{filename}": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "Download a database backup file (admin only)",
+                    "parameters": [{ "name": "filename", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "description": "Backup file stream" } }
+                },
+                "delete": {
+                    "tags": ["Admin"],
+                    "summary": "Delete a database backup file (admin only)",
+                    "parameters": [{ "name": "filename", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "description": "Backup deleted" } }
+                }
+            },
+            "/admin/export/recipes": {
+                "get": {
+                    "tags": ["Admin"],
+                    "summary": "Export all recipes across all users as a ZIP archive (admin only)",
+                    "responses": { "200": { "description": "ZIP archive" } }
+                }
+            },
+            "/mcp": {
+                "post": {
+                    "tags": ["MCP"],
+                    "summary": "Model Context Protocol (MCP) Streamable HTTP JSON-RPC 2.0 endpoint",
+                    "description": "Supports initialize, ping, tools/list, and tools/call. Uses Bearer API token or signed session cookie.",
+                    "responses": { "200": { "description": "JSON-RPC response" }, "202": { "description": "Notification accepted" } }
+                }
             }
         }
     });

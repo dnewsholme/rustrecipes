@@ -72,7 +72,7 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
       />
 
       {/* Image container */}
-      <div style={{ position: 'relative', width: '100%', height: 180, background: 'var(--bg-secondary)', overflow: 'hidden' }}>
+      <div style={{ position: 'relative', width: '100%', height: 196, background: 'var(--bg-secondary)', overflow: 'hidden' }}>
         {recipe.image && !imgError ? (
           <img
             src={resolveMediaUrl(recipe.image)}
@@ -99,9 +99,9 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
               position: 'absolute',
               top: 10,
               right: 10,
-              background: 'rgba(15, 23, 42, 0.75)',
-              backdropFilter: 'blur(4px)',
-              border: 'none',
+              background: 'rgba(15, 17, 21, 0.78)',
+              backdropFilter: 'blur(6px)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
               borderRadius: '999px',
               padding: '0.4rem',
               color: recipe.favorite ? '#f59e0b' : 'var(--text-secondary)',

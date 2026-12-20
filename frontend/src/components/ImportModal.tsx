@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, Globe, Camera, Wand2, Upload } from 'lucide-react';
 import type { Recipe } from '../types';
-import { api, getAppBase } from '../api';
+import { api } from '../api';
 
 interface ImportModalProps {
   onClose: () => void;
@@ -38,13 +38,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ onClose, onImportSucce
     try {
       const formData = new FormData();
       formData.append('photo', file);
-      const res = await fetch(`${getAppBase()}/import/photo`, {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
-      });
-      if (!res.ok) throw new Error('AI photo extraction failed');
-      const data = await res.json();
+      const data = await api.importPhoto(formData);
       if (data.id) {
         const fullRecipe = await api.getRecipe(data.id);
         onImportSuccess(fullRecipe);
@@ -65,13 +59,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ onClose, onImportSucce
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const res = await fetch(`${getAppBase()}/import/paprika`, {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
-      });
-      if (!res.ok) throw new Error('Paprika import failed');
-      const data = await res.json();
+      const data = await api.importPaprika(formData);
       if (Array.isArray(data) && data.length > 0) {
         onImportSuccess(data[0]);
         onClose();

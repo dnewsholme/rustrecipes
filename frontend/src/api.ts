@@ -1,6 +1,10 @@
 import type {
+  AdminLogsResponse,
+  AdminSettings,
+  AdminSystemInfo,
   AdminUser,
   AuthState,
+  BackupFileInfo,
   CookingTemp,
   MealPlanItem,
   Recipe,
@@ -229,11 +233,9 @@ export const api = {
   },
 
   async toggleFavorite(id: string): Promise<void> {
-    const res = await fetch(`${getAppBase()}/recipe/favorite/${encodeURIComponent(id)}`, {
+    await request(`/recipes/${encodeURIComponent(id)}/favorite`, {
       method: 'POST',
-      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to toggle favorite');
   },
 
   // Sourdough Fermentation
@@ -393,14 +395,11 @@ export const api = {
   async uploadFile(file: File): Promise<string> {
     const formData = new FormData();
     formData.append('file', file);
-    const endpoint = file.name.endsWith('.csv') ? `${getAppBase()}/upload-csv` : `${getAppBase()}/upload`;
-    const res = await fetch(endpoint, {
+    const endpoint = file.name.endsWith('.csv') ? '/uploads/csv' : '/uploads/image';
+    const data = await request<any>(endpoint, {
       method: 'POST',
-      credentials: 'include',
       body: formData,
     });
-    if (!res.ok) throw new Error('File upload failed');
-    const data = await res.json();
     return (
       data.data?.filePath ||
       data.data?.file_path ||
@@ -412,9 +411,37 @@ export const api = {
     );
   },
 
-  // Admin User Management
+  async importPhoto(formData: FormData): Promise<any> {
+    return request<any>('/import/photo', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  async importPaprika(formData: FormData): Promise<any> {
+    return request<any>('/import/paprika', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  // Admin User Management & Settings
   async listAdminUsers(): Promise<AdminUser[]> {
     return request<AdminUser[]>('/admin/users');
+  },
+
+  async createAdminUser(payload: { email: string; password: string; is_admin: boolean }): Promise<any> {
+    return request('/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateAdminUserRole(id: string, is_admin: boolean): Promise<void> {
+    await request(`/admin/users/${encodeURIComponent(id)}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_admin }),
+    });
   },
 
   async deleteAdminUser(id: string): Promise<void> {
@@ -426,5 +453,76 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
+  },
+
+  async getAdminSystemInfo(): Promise<AdminSystemInfo> {
+    return request<AdminSystemInfo>('/admin/system-info');
+  },
+
+  async getAdminLogs(params: {
+    limit?: number;
+    level?: string;
+    target?: string;
+    search?: string;
+  } = {}): Promise<AdminLogsResponse> {
+    const qs = new URLSearchParams();
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.level) qs.set('level', params.level);
+    if (params.target) qs.set('target', params.target);
+    if (params.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<AdminLogsResponse>(`/admin/logs${suffix}`);
+  },
+
+  async clearAdminLogs(): Promise<void> {
+    await request('/admin/logs', { method: 'DELETE' });
+  },
+
+  async getAdminSettings(): Promise<AdminSettings> {
+    return request<AdminSettings>('/admin/settings');
+  },
+
+  async updateAdminSettings(payload: Partial<AdminSettings> & { oidc_client_secret?: string }): Promise<AdminSettings> {
+    return request<AdminSettings>('/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async testOidcDiscovery(issuer_url: string): Promise<{
+    success: boolean;
+    authorization_endpoint: string;
+    token_endpoint: string;
+    userinfo_endpoint?: string;
+  }> {
+    return request('/admin/settings/oidc/test', {
+      method: 'POST',
+      body: JSON.stringify({ issuer_url }),
+    });
+  },
+
+  async listAdminBackups(): Promise<BackupFileInfo[]> {
+    const res = await request<{ backups: BackupFileInfo[] }>('/admin/backups');
+    return res.backups || [];
+  },
+
+  async createAdminBackup(): Promise<BackupFileInfo> {
+    return request<BackupFileInfo>('/admin/backups', { method: 'POST' });
+  },
+
+  async deleteAdminBackup(filename: string): Promise<void> {
+    await request(`/admin/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+  },
+
+  getAdminBackupDownloadUrl(filename: string): string {
+    return `${getApiBase()}/admin/backups/${encodeURIComponent(filename)}`;
+  },
+
+  getAdminExportAllRecipesUrl(): string {
+    return `${getApiBase()}/admin/export/recipes`;
+  },
+
+  getUserExportUrl(): string {
+    return `${getApiBase()}/user/export`;
   },
 };

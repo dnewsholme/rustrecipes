@@ -1,0 +1,1088 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  ArrowLeft,
+  Shield,
+  Activity,
+  Users,
+  KeyRound,
+  ScrollText,
+  Download,
+  Database,
+  RefreshCw,
+  Trash2,
+  Plus,
+  CheckCircle2,
+  AlertCircle,
+  Copy,
+  Check,
+  Search,
+  Plug,
+  Save,
+  Sparkles,
+} from 'lucide-react';
+import type {
+  AdminSettings,
+  AdminSystemInfo,
+  AdminUser,
+  BackupFileInfo,
+  LogEntry,
+  User,
+} from '../types';
+import { api } from '../api';
+
+type AdminTab = 'overview' | 'users' | 'oidc' | 'logs' | 'exports' | 'mcp';
+
+interface AdminDashboardViewProps {
+  currentUser: User | null;
+  onBack: () => void;
+  initialTab?: AdminTab;
+  onAuthChanged?: () => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatUnixTimestamp(val: string): string {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return val;
+  return new Date(num * 1000).toLocaleString();
+}
+
+export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
+  currentUser,
+  onBack,
+  initialTab = 'overview',
+  onAuthChanged,
+}) => {
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Overview state
+  const [sysInfo, setSysInfo] = useState<AdminSystemInfo | null>(null);
+  const [loadingSys, setLoadingSys] = useState(false);
+
+  // Users state
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserIsAdmin, setNewUserIsAdmin] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [resetPasswordUser, setResetPasswordUser] = useState<AdminUser | null>(null);
+  const [resetPasswordVal, setResetPasswordVal] = useState('');
+
+  // OIDC state
+  const [settings, setSettings] = useState<AdminSettings | null>(null);
+  const [secretInput, setSecretInput] = useState('');
+  const [savingOidc, setSavingOidc] = useState(false);
+  const [testingOidc, setTestingOidc] = useState(false);
+  const [discoveryResult, setDiscoveryResult] = useState<{
+    authorization_endpoint: string;
+    token_endpoint: string;
+    userinfo_endpoint?: string;
+  } | null>(null);
+
+  // Logs state
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logTotal, setLogTotal] = useState(0);
+  const [logTargets, setLogTargets] = useState<string[]>([]);
+  const [logLevel, setLogLevel] = useState('');
+  const [logTarget, setLogTarget] = useState('');
+  const [logSearch, setLogSearch] = useState('');
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [autoRefreshLogs, setAutoRefreshLogs] = useState(false);
+
+  // Backups state
+  const [backups, setBackups] = useState<BackupFileInfo[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+
+  // MCP copy state
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const showNotice = (type: 'ok' | 'err', text: string) => {
+    setNotice({ type, text });
+    if (type === 'ok') {
+      setTimeout(() => setNotice((prev) => (prev?.text === text ? null : prev)), 4000);
+    }
+  };
+
+  const loadSystemInfo = useCallback(async () => {
+    setLoadingSys(true);
+    try {
+      setSysInfo(await api.getAdminSystemInfo());
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load system info');
+    } finally {
+      setLoadingSys(false);
+    }
+  }, []);
+
+  const loadUsers = useCallback(async () => {
+    setLoadingUsers(true);
+    try {
+      setUsers(await api.listAdminUsers());
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load users');
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, []);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      setSettings(await api.getAdminSettings());
+      setSecretInput('');
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load settings');
+    }
+  }, []);
+
+  const loadLogs = useCallback(async () => {
+    setLoadingLogs(true);
+    try {
+      const res = await api.getAdminLogs({
+        limit: 250,
+        level: logLevel || undefined,
+        target: logTarget || undefined,
+        search: logSearch || undefined,
+      });
+      setLogs(res.entries || []);
+      setLogTotal(res.total || 0);
+      setLogTargets(res.targets || []);
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load logs');
+    } finally {
+      setLoadingLogs(false);
+    }
+  }, [logLevel, logTarget, logSearch]);
+
+  const loadBackups = useCallback(async () => {
+    setLoadingBackups(true);
+    try {
+      setBackups(await api.listAdminBackups());
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load backups');
+    } finally {
+      setLoadingBackups(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'overview' || activeTab === 'mcp') loadSystemInfo();
+    if (activeTab === 'users') loadUsers();
+    if (activeTab === 'oidc') loadSettings();
+    if (activeTab === 'logs') loadLogs();
+    if (activeTab === 'exports') loadBackups();
+  }, [activeTab, loadSystemInfo, loadUsers, loadSettings, loadLogs, loadBackups]);
+
+  useEffect(() => {
+    if (activeTab !== 'logs' || !autoRefreshLogs) return;
+    const id = setInterval(() => {
+      loadLogs();
+    }, 3000);
+    return () => clearInterval(id);
+  }, [activeTab, autoRefreshLogs, loadLogs]);
+
+  const copyText = (key: string, text: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    });
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingUser(true);
+    try {
+      await api.createAdminUser({
+        email: newUserEmail.trim(),
+        password: newUserPassword,
+        is_admin: newUserIsAdmin,
+      });
+      setNewUserEmail('');
+      setNewUserPassword('');
+      setNewUserIsAdmin(false);
+      showNotice('ok', 'User created successfully.');
+      loadUsers();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to create user');
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleToggleRole = async (u: AdminUser) => {
+    try {
+      await api.updateAdminUserRole(u.id, !u.is_admin);
+      showNotice('ok', `Updated role for ${u.email}.`);
+      loadUsers();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to update role');
+    }
+  };
+
+  const handleDeleteUser = async (u: AdminUser) => {
+    if (!window.confirm(`Delete user ${u.email} and their data?`)) return;
+    try {
+      await api.deleteAdminUser(u.id);
+      showNotice('ok', `Deleted user ${u.email}.`);
+      loadUsers();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to delete user');
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPasswordUser || !resetPasswordVal.trim()) return;
+    try {
+      await api.resetAdminUserPassword(resetPasswordUser.id, resetPasswordVal);
+      showNotice('ok', `Password reset for ${resetPasswordUser.email}.`);
+      setResetPasswordUser(null);
+      setResetPasswordVal('');
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to reset password');
+    }
+  };
+
+  const handleSaveOidc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setSavingOidc(true);
+    try {
+      const payload: Partial<AdminSettings> & { oidc_client_secret?: string } = {
+        ...settings,
+      };
+      if (secretInput.trim()) {
+        payload.oidc_client_secret = secretInput.trim();
+      }
+      const updated = await api.updateAdminSettings(payload);
+      setSettings(updated);
+      setSecretInput('');
+      showNotice('ok', 'OIDC settings saved and active immediately.');
+      if (onAuthChanged) onAuthChanged();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to save OIDC settings');
+    } finally {
+      setSavingOidc(false);
+    }
+  };
+
+  const handleTestDiscovery = async () => {
+    if (!settings?.oidc_issuer_url?.trim()) {
+      showNotice('err', 'Enter an OIDC Issuer URL first.');
+      return;
+    }
+    setTestingOidc(true);
+    setDiscoveryResult(null);
+    try {
+      const res = await api.testOidcDiscovery(settings.oidc_issuer_url.trim());
+      setDiscoveryResult(res);
+      showNotice('ok', 'OIDC discovery endpoint responded successfully.');
+    } catch (e: any) {
+      showNotice('err', e.message || 'Discovery failed');
+    } finally {
+      setTestingOidc(false);
+    }
+  };
+
+  const handleClearLogs = async () => {
+    if (!window.confirm('Clear all in-memory application logs?')) return;
+    try {
+      await api.clearAdminLogs();
+      showNotice('ok', 'Application logs cleared.');
+      loadLogs();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to clear logs');
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    setCreatingBackup(true);
+    try {
+      const info = await api.createAdminBackup();
+      showNotice('ok', `Backup created: ${info.filename}`);
+      loadBackups();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to create backup');
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
+
+  const handleDeleteBackup = async (filename: string) => {
+    if (!window.confirm(`Delete backup ${filename}?`)) return;
+    try {
+      await api.deleteAdminBackup(filename);
+      showNotice('ok', `Deleted ${filename}`);
+      loadBackups();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to delete backup');
+    }
+  };
+
+  const mcpOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+  const mcpUrl = `${mcpOrigin}${sysInfo?.mcp_endpoint || '/mcp'}`;
+  const mcpClientConfig = JSON.stringify(
+    {
+      mcpServers: {
+        recipemanager: {
+          url: mcpUrl,
+          headers: {
+            Authorization: 'Bearer YOUR_API_TOKEN',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'overview', label: 'Overview', icon: <Activity size={16} /> },
+    { id: 'users', label: 'Users', icon: <Users size={16} /> },
+    { id: 'oidc', label: 'OIDC & Auth', icon: <KeyRound size={16} /> },
+    { id: 'logs', label: 'Logs', icon: <ScrollText size={16} /> },
+    { id: 'exports', label: 'Exports & Backups', icon: <Database size={16} /> },
+    { id: 'mcp', label: 'MCP Server', icon: <Plug size={16} /> },
+  ];
+
+  const cardStyle: React.CSSProperties = {
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border-color)',
+    borderRadius: '14px',
+    padding: '1.25rem',
+  };
+
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    padding: '0.55rem 0.75rem',
+    borderRadius: '8px',
+    border: '1px solid var(--border-color)',
+    background: 'var(--bg-primary)',
+    color: 'var(--text-primary)',
+    fontSize: '0.9rem',
+  };
+
+  const levelColor = (lvl: string) => {
+    switch (lvl.toUpperCase()) {
+      case 'ERROR':
+        return '#ef4444';
+      case 'WARN':
+        return '#f59e0b';
+      case 'DEBUG':
+        return '#8b5cf6';
+      default:
+        return '#10b981';
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: '1120px', margin: '0 auto', paddingBottom: '3rem' }}>
+      {/* Header */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: '1.5rem',
+          flexWrap: 'wrap',
+          gap: '1rem',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <button
+            onClick={onBack}
+            className="btn btn-ghost btn-sm"
+            title="Back to Recipes"
+            style={{ padding: '0.5rem' }}
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <div>
+            <h1
+              style={{
+                fontSize: '1.65rem',
+                fontWeight: 800,
+                color: 'var(--text-primary)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+                margin: 0,
+              }}
+            >
+              <Shield size={24} style={{ color: 'var(--accent)' }} />
+              Administration
+            </h1>
+            <p style={{ color: 'var(--text-secondary)', margin: '0.2rem 0 0', fontSize: '0.9rem' }}>
+              Users, OIDC single sign-on, application logs, backups, exports, and MCP server
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Notice Banner */}
+      {notice && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.6rem',
+            padding: '0.75rem 1rem',
+            marginBottom: '1rem',
+            borderRadius: '10px',
+            border: `1px solid ${notice.type === 'ok' ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'}`,
+            background: notice.type === 'ok' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
+            color: notice.type === 'ok' ? '#10b981' : '#ef4444',
+            fontSize: '0.9rem',
+          }}
+        >
+          {notice.type === 'ok' ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+          <span>{notice.text}</span>
+        </div>
+      )}
+
+      {/* Tab Bar */}
+      <div
+        style={{
+          display: 'flex',
+          gap: '0.4rem',
+          overflowX: 'auto',
+          borderBottom: '1px solid var(--border-color)',
+          paddingBottom: '0.6rem',
+          marginBottom: '1.5rem',
+        }}
+      >
+        {tabs.map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {tab.icon}
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Overview Tab */}
+      {activeTab === 'overview' && (
+        <div style={{ display: 'grid', gap: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              onClick={loadSystemInfo}
+              className="btn btn-secondary btn-sm"
+              disabled={loadingSys}
+            >
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </div>
+          {sysInfo ? (
+            <>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: '0.9rem',
+                }}
+              >
+                {[
+                  { label: 'Recipes', value: `${sysInfo.stats.recipe_count} (${sysInfo.stats.public_recipe_count} public)` },
+                  { label: 'Users', value: `${sysInfo.stats.user_count} (${sysInfo.stats.admin_count} admin)` },
+                  { label: 'Passkeys', value: String(sysInfo.stats.passkey_count) },
+                  { label: 'API Tokens', value: String(sysInfo.stats.api_token_count) },
+                  { label: 'Database Size', value: formatBytes(sysInfo.stats.db_size_bytes) },
+                  { label: 'Buffered Logs', value: String(sysInfo.log_entries) },
+                ].map((stat) => (
+                  <div key={stat.label} style={cardStyle}>
+                    <div style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginBottom: '0.35rem' }}>
+                      {stat.label}
+                    </div>
+                    <div style={{ color: 'var(--text-primary)', fontSize: '1.25rem', fontWeight: 700 }}>
+                      {stat.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div style={cardStyle}>
+                <h3 style={{ margin: '0 0 0.85rem', fontSize: '1rem' }}>System & Capabilities</h3>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: '0.6rem',
+                    fontSize: '0.9rem',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <div>Version: <strong style={{ color: 'var(--text-primary)' }}>v{sysInfo.app_version}</strong></div>
+                  <div>Platform: <strong style={{ color: 'var(--text-primary)' }}>{sysInfo.os}/{sysInfo.arch}</strong></div>
+                  <div>SQLite: <strong style={{ color: 'var(--text-primary)' }}>{sysInfo.stats.sqlite_version}</strong></div>
+                  <div>OIDC: <strong style={{ color: sysInfo.oidc_enabled ? '#10b981' : 'var(--text-secondary)' }}>{sysInfo.oidc_enabled ? `Enabled (${sysInfo.oidc_provider_name || 'SSO'})` : 'Disabled'}</strong></div>
+                  <div>Google OAuth: <strong style={{ color: sysInfo.google_auth_enabled ? '#10b981' : 'var(--text-secondary)' }}>{sysInfo.google_auth_enabled ? 'Enabled' : 'Disabled'}</strong></div>
+                  <div>MCP Server: <strong style={{ color: '#10b981' }}>Enabled ({sysInfo.mcp_endpoint})</strong></div>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div style={cardStyle}>Loading system information...</div>
+          )}
+        </div>
+      )}
+
+      {/* Users Tab */}
+      {activeTab === 'users' && (
+        <div style={{ display: 'grid', gap: '1.25rem' }}>
+          <form onSubmit={handleCreateUser} style={cardStyle}>
+            <h3 style={{ margin: '0 0 0.9rem', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Plus size={16} /> Create User
+            </h3>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', alignItems: 'end' }}>
+              <div>
+                <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Email</label>
+                <input
+                  type="email"
+                  required
+                  value={newUserEmail}
+                  onChange={(e) => setNewUserEmail(e.target.value)}
+                  placeholder="chef@example.com"
+                  style={inputStyle}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Password (min 8 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  placeholder="••••••••"
+                  style={inputStyle}
+                />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.9rem', paddingBottom: '0.45rem' }}>
+                <input
+                  type="checkbox"
+                  checked={newUserIsAdmin}
+                  onChange={(e) => setNewUserIsAdmin(e.target.checked)}
+                />
+                Administrator
+              </label>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={creatingUser}>
+                {creatingUser ? 'Creating...' : 'Create User'}
+              </button>
+            </div>
+          </form>
+
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Registered Users ({users.length})</h3>
+              <button type="button" onClick={loadUsers} className="btn btn-ghost btn-sm" disabled={loadingUsers}>
+                <RefreshCw size={14} /> Refresh
+              </button>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)' }}>
+                    <th style={{ padding: '0.6rem' }}>Email</th>
+                    <th style={{ padding: '0.6rem' }}>Role</th>
+                    <th style={{ padding: '0.6rem' }}>Auth</th>
+                    <th style={{ padding: '0.6rem' }}>Passkeys</th>
+                    <th style={{ padding: '0.6rem', textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((u) => {
+                    const isSelf = currentUser?.id === u.id;
+                    return (
+                      <tr key={u.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '0.65rem', fontWeight: 600 }}>
+                          {u.email} {isSelf && <span style={{ fontSize: '0.75rem', color: 'var(--accent)' }}>(you)</span>}
+                        </td>
+                        <td style={{ padding: '0.65rem' }}>
+                          <span
+                            style={{
+                              padding: '0.15rem 0.5rem',
+                              borderRadius: '999px',
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              background: u.is_admin ? 'rgba(99,102,241,0.18)' : 'rgba(148,163,184,0.15)',
+                              color: u.is_admin ? '#818cf8' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {u.is_admin ? 'Admin' : 'User'}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.65rem', color: 'var(--text-secondary)' }}>
+                          {u.has_password ? 'Password' : 'SSO / OIDC'}
+                        </td>
+                        <td style={{ padding: '0.65rem' }}>{u.passkey_count}</td>
+                        <td style={{ padding: '0.65rem', textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={isSelf && u.is_admin}
+                              onClick={() => handleToggleRole(u)}
+                              title={u.is_admin ? 'Demote to User' : 'Promote to Admin'}
+                            >
+                              {u.is_admin ? 'Demote' : 'Make Admin'}
+                            </button>
+                            {u.has_password && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => {
+                                  setResetPasswordUser(u);
+                                  setResetPasswordVal('');
+                                }}
+                              >
+                                Reset PW
+                              </button>
+                            )}
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ color: '#ef4444' }}
+                                onClick={() => handleDeleteUser(u)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {resetPasswordUser && (
+            <form onSubmit={handleResetPassword} style={cardStyle}>
+              <h4 style={{ margin: '0 0 0.75rem' }}>Reset password for {resetPasswordUser.email}</h4>
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="New password"
+                  value={resetPasswordVal}
+                  onChange={(e) => setResetPasswordVal(e.target.value)}
+                  style={{ ...inputStyle, maxWidth: '300px' }}
+                />
+                <button type="submit" className="btn btn-primary btn-sm">Update Password</button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setResetPasswordUser(null)}>Cancel</button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* OIDC Settings Tab */}
+      {activeTab === 'oidc' && (
+        <div style={cardStyle}>
+          {settings ? (
+            <form onSubmit={handleSaveOidc} style={{ display: 'grid', gap: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem' }}>OpenID Connect (OIDC) Settings</h3>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                    Saved directly in SQLite and applied immediately without restarting.
+                  </p>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.oidc_enabled}
+                    onChange={(e) => setSettings({ ...settings, oidc_enabled: e.target.checked })}
+                  />
+                  Enable OIDC Login
+                </label>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.85rem' }}>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Provider Name</label>
+                  <input
+                    type="text"
+                    value={settings.oidc_provider_name}
+                    onChange={(e) => setSettings({ ...settings, oidc_provider_name: e.target.value })}
+                    placeholder="Pocket ID"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Admin Group Claim</label>
+                  <input
+                    type="text"
+                    value={settings.oidc_admin_group}
+                    onChange={(e) => setSettings({ ...settings, oidc_admin_group: e.target.value })}
+                    placeholder="admins"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Issuer URL</label>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <input
+                    type="url"
+                    value={settings.oidc_issuer_url}
+                    onChange={(e) => setSettings({ ...settings, oidc_issuer_url: e.target.value })}
+                    placeholder="https://pocketid.example.com"
+                    style={{ ...inputStyle, flex: 1, minWidth: '240px' }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleTestDiscovery}
+                    disabled={testingOidc}
+                  >
+                    <Sparkles size={14} /> {testingOidc ? 'Testing...' : 'Test Discovery'}
+                  </button>
+                </div>
+                {discoveryResult && (
+                  <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: '#10b981', background: 'rgba(16,185,129,0.08)', padding: '0.5rem 0.75rem', borderRadius: '8px' }}>
+                    <div><strong>Auth:</strong> {discoveryResult.authorization_endpoint}</div>
+                    <div><strong>Token:</strong> {discoveryResult.token_endpoint}</div>
+                    {discoveryResult.userinfo_endpoint && (
+                      <div><strong>Userinfo:</strong> {discoveryResult.userinfo_endpoint}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.85rem' }}>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Client ID</label>
+                  <input
+                    type="text"
+                    value={settings.oidc_client_id}
+                    onChange={(e) => setSettings({ ...settings, oidc_client_id: e.target.value })}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    Client Secret {settings.oidc_client_secret_configured ? `(saved: ${settings.oidc_client_secret_masked})` : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={secretInput}
+                    onChange={(e) => setSecretInput(e.target.value)}
+                    placeholder={settings.oidc_client_secret_configured ? 'Leave blank to keep current secret' : 'Enter client secret'}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Redirect URI</label>
+                  <input
+                    type="url"
+                    value={settings.oidc_redirect_uri}
+                    onChange={(e) => setSettings({ ...settings, oidc_redirect_uri: e.target.value })}
+                    placeholder="https://recipes.example.com/login/oidc/callback"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Scopes</label>
+                  <input
+                    type="text"
+                    value={settings.oidc_scopes}
+                    onChange={(e) => setSettings({ ...settings, oidc_scopes: e.target.value })}
+                    placeholder="openid email profile groups"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={savingOidc}>
+                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save OIDC Settings'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div>Loading OIDC settings...</div>
+          )}
+        </div>
+      )}
+
+      {/* Logs Tab */}
+      {activeTab === 'logs' && (
+        <div style={{ display: 'grid', gap: '1rem' }}>
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', marginBottom: '0.9rem' }}>
+              <div style={{ position: 'relative', flex: 1, minWidth: '200px' }}>
+                <Search size={14} style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
+                <input
+                  type="text"
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="Search logs..."
+                  style={{ ...inputStyle, paddingLeft: '2rem' }}
+                />
+              </div>
+              <select
+                value={logLevel}
+                onChange={(e) => setLogLevel(e.target.value)}
+                style={{ ...inputStyle, width: 'auto' }}
+              >
+                <option value="">All Levels</option>
+                <option value="ERROR">ERROR</option>
+                <option value="WARN">WARN</option>
+                <option value="INFO">INFO</option>
+                <option value="DEBUG">DEBUG</option>
+              </select>
+              <select
+                value={logTarget}
+                onChange={(e) => setLogTarget(e.target.value)}
+                style={{ ...inputStyle, width: 'auto', maxWidth: '220px' }}
+              >
+                <option value="">All Modules</option>
+                {logTargets.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={autoRefreshLogs}
+                  onChange={(e) => setAutoRefreshLogs(e.target.checked)}
+                />
+                Auto
+              </label>
+              <button type="button" onClick={loadLogs} className="btn btn-secondary btn-sm" disabled={loadingLogs}>
+                <RefreshCw size={14} /> Refresh
+              </button>
+              <button type="button" onClick={handleClearLogs} className="btn btn-ghost btn-sm" style={{ color: '#ef4444' }}>
+                <Trash2 size={14} /> Clear
+              </button>
+            </div>
+
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
+              Showing {logs.length} of {logTotal} buffered entries
+            </div>
+
+            <div
+              style={{
+                maxHeight: '520px',
+                overflowY: 'auto',
+                background: 'var(--bg-primary)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '10px',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: '0.78rem',
+              }}
+            >
+              {logs.length === 0 ? (
+                <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                  No log entries match your filters.
+                </div>
+              ) : (
+                logs.map((entry) => (
+                  <div
+                    key={entry.id}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '175px 62px 170px 1fr',
+                      gap: '0.6rem',
+                      padding: '0.45rem 0.7rem',
+                      borderBottom: '1px solid var(--border-color)',
+                      alignItems: 'start',
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-secondary)' }}>{entry.timestamp}</span>
+                    <span style={{ color: levelColor(entry.level), fontWeight: 700 }}>{entry.level}</span>
+                    <span style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.target}>
+                      {entry.target}
+                    </span>
+                    <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word' }}>{entry.message}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Exports & Backups Tab */}
+      {activeTab === 'exports' && (
+        <div style={{ display: 'grid', gap: '1.25rem' }}>
+          <div style={cardStyle}>
+            <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>Export Options</h3>
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <a
+                href={api.getUserExportUrl()}
+                download
+                className="btn btn-secondary btn-sm"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <Download size={14} /> Export My Data (JSON)
+              </a>
+              <a
+                href={api.getAdminExportAllRecipesUrl()}
+                download
+                className="btn btn-primary btn-sm"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <Download size={14} /> Export All Recipes (ZIP)
+              </a>
+            </div>
+          </div>
+
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>SQLite Database Backups</h3>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button type="button" onClick={loadBackups} className="btn btn-ghost btn-sm" disabled={loadingBackups}>
+                  <RefreshCw size={14} /> Refresh
+                </button>
+                <button type="button" onClick={handleCreateBackup} className="btn btn-primary btn-sm" disabled={creatingBackup}>
+                  <Database size={14} /> {creatingBackup ? 'Creating...' : 'Create Backup'}
+                </button>
+              </div>
+            </div>
+            {backups.length === 0 ? (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', margin: 0 }}>
+                No backups created yet. Click &ldquo;Create Backup&rdquo; to snapshot the SQLite database safely via <code>VACUUM INTO</code>.
+              </p>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)' }}>
+                      <th style={{ padding: '0.55rem' }}>Filename</th>
+                      <th style={{ padding: '0.55rem' }}>Size</th>
+                      <th style={{ padding: '0.55rem' }}>Created</th>
+                      <th style={{ padding: '0.55rem', textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {backups.map((b) => (
+                      <tr key={b.filename} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '0.6rem', fontFamily: 'monospace' }}>{b.filename}</td>
+                        <td style={{ padding: '0.6rem' }}>{formatBytes(b.size_bytes)}</td>
+                        <td style={{ padding: '0.6rem', color: 'var(--text-secondary)' }}>{formatUnixTimestamp(b.created_at)}</td>
+                        <td style={{ padding: '0.6rem', textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                            <a
+                              href={api.getAdminBackupDownloadUrl(b.filename)}
+                              download
+                              className="btn btn-ghost btn-sm"
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <Download size={14} />
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ color: '#ef4444' }}
+                              onClick={() => handleDeleteBackup(b.filename)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MCP Server Tab */}
+      {activeTab === 'mcp' && (
+        <div style={{ display: 'grid', gap: '1.25rem' }}>
+          <div style={cardStyle}>
+            <h3 style={{ margin: '0 0 0.5rem', fontSize: '1.05rem' }}>Model Context Protocol (MCP) Server</h3>
+            <p style={{ margin: '0 0 1rem', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+              Connect AI assistants directly to Recipe Manager using Streamable HTTP (JSON-RPC 2.0). Authenticate with a personal API token from your profile menu (<code>Authorization: Bearer &lt;token&gt;</code>) or the <code>API_TOKEN</code> environment variable.
+            </p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+              <code style={{ padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', fontSize: '0.88rem' }}>
+                {mcpUrl}
+              </code>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => copyText('url', mcpUrl)}>
+                {copiedKey === 'url' ? <Check size={14} /> : <Copy size={14} />}
+                {copiedKey === 'url' ? 'Copied' : 'Copy URL'}
+              </button>
+            </div>
+
+            <div style={{ marginBottom: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>MCP Client Config</span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText('cfg', mcpClientConfig)}>
+                {copiedKey === 'cfg' ? <Check size={14} /> : <Copy size={14} />}
+                {copiedKey === 'cfg' ? 'Copied' : 'Copy JSON'}
+              </button>
+            </div>
+            <pre
+              style={{
+                margin: 0,
+                padding: '0.9rem',
+                borderRadius: '10px',
+                background: 'var(--bg-primary)',
+                border: '1px solid var(--border-color)',
+                overflowX: 'auto',
+                fontSize: '0.82rem',
+              }}
+            >
+              {mcpClientConfig}
+            </pre>
+          </div>
+
+          <div style={cardStyle}>
+            <h4 style={{ margin: '0 0 0.65rem' }}>Available MCP Tools (18)</h4>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', fontSize: '0.8rem' }}>
+              {[
+                'list_recipes', 'get_recipe', 'create_recipe', 'update_recipe', 'delete_recipe',
+                'toggle_favorite', 'get_recipe_notes', 'save_recipe_notes',
+                'get_meal_plan', 'add_to_meal_plan', 'remove_from_meal_plan',
+                'get_shopping_list', 'generate_shopping_list',
+                'get_cooking_temps', 'get_spices', 'import_recipe_from_url',
+                'get_system_info (admin)', 'get_application_logs (admin)',
+              ].map((t) => (
+                <code
+                  key={t}
+                  style={{
+                    padding: '0.25rem 0.55rem',
+                    borderRadius: '6px',
+                    background: 'var(--bg-primary)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                >
+                  {t}
+                </code>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -52,11 +52,16 @@ pub fn router(_state: AppState) -> Router<AppState> {
             "/recipes/{id}/notes",
             get(get_recipe_notes_api).post(save_recipe_notes_api),
         )
+        .route("/recipes/{id}/favorite", post(toggle_recipe_favorite_api))
         .route("/ferment", get(calculate_fermentation))
         .route("/temps", get(get_cooking_temps))
         .route("/spices", get(get_spices))
         .route("/log7", get(calculate_log7))
         .route("/import", post(import_recipe))
+        .route("/import/photo", post(crate::import_photo))
+        .route("/import/paprika", post(crate::import_paprika))
+        .route("/uploads/image", post(crate::upload_image))
+        .route("/uploads/csv", post(crate::upload_csv))
         .route(
             "/shopping-list",
             get(get_shopping_list)
@@ -90,11 +95,40 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/auth/tokens/{id}", delete(delete_user_api_token))
         .route("/user/export", get(export_user_data_api))
-        .route("/admin/users", get(admin_list_users))
+        .route(
+            "/admin/users",
+            get(admin_list_users).post(admin_create_user),
+        )
         .route("/admin/users/{id}", delete(admin_delete_user))
+        .route(
+            "/admin/users/{id}/role",
+            post(admin_update_user_role).put(admin_update_user_role),
+        )
         .route(
             "/admin/users/{id}/reset-password",
             post(admin_reset_password),
+        )
+        .route("/admin/logs", get(admin_get_logs).delete(admin_clear_logs))
+        .route(
+            "/admin/settings",
+            get(admin_get_settings)
+                .post(admin_update_settings)
+                .put(admin_update_settings),
+        )
+        .route("/admin/settings/oidc/test", post(admin_test_oidc_discovery))
+        .route("/admin/system-info", get(admin_system_info))
+        .route(
+            "/admin/backups",
+            get(admin_list_backups).post(admin_create_backup),
+        )
+        .route(
+            "/admin/backups/{filename}",
+            get(admin_download_backup).delete(admin_delete_backup),
+        )
+        .route("/admin/export/recipes", get(admin_export_all_recipes))
+        .route(
+            "/mcp",
+            post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
         )
 }
 
@@ -1034,7 +1068,7 @@ async fn calculate_fermentation(
     Ok(Json(FermentResult { estimated_hours }))
 }
 
-async fn get_cooking_temps() -> impl IntoResponse {
+pub(crate) async fn get_cooking_temps() -> impl IntoResponse {
     info!("API get_cooking_temps");
     let temps = vec![
         CookingTempGroup {
@@ -1546,11 +1580,12 @@ pub async fn get_current_user_api(
         None
     };
 
+    let eff_oidc = state.effective_oidc();
     let config = serde_json::json!({
         "app_base": state.app_base,
         "google_auth_enabled": state.google_oauth.is_some(),
-        "oidc_auth_enabled": state.oidc.is_some(),
-        "oidc_provider_name": state.oidc.as_ref().map(|o| o.provider_name.clone()).unwrap_or_default(),
+        "oidc_auth_enabled": eff_oidc.is_some(),
+        "oidc_provider_name": eff_oidc.as_ref().map(|o| o.provider_name.clone()).unwrap_or_default(),
     });
 
     Json(serde_json::json!({
@@ -1728,6 +1763,452 @@ pub async fn admin_reset_password(
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
+// ---------------------------------------------------------------------------
+// REST favorite toggle
+// ---------------------------------------------------------------------------
+
+pub async fn toggle_recipe_favorite_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if id.trim().is_empty() || id.len() > MAX_ID_LEN {
+        return Err(ApiError::BadRequest("Invalid recipe ID.".into()));
+    }
+    let uid = user.id.clone();
+    let rid = id.clone();
+    let is_fav = blocking(move || storage::toggle_recipe_favorite(&uid, &rid))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to toggle favorite: {e}")))?;
+    Ok(Json(serde_json::json!({ "id": id, "favorite": is_fav })))
+}
+
+// ---------------------------------------------------------------------------
+// Extended Admin APIs (Users, Logs, OIDC Settings, System Info, Backups/Export)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct AdminCreateUserPayload {
+    pub email: String,
+    pub password: String,
+    #[serde(default)]
+    pub is_admin: bool,
+}
+
+pub async fn admin_create_user(
+    user: CurrentUser,
+    Json(payload): Json<AdminCreateUserPayload>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let email = payload.email.trim().to_lowercase();
+    if email.is_empty() || !email.contains('@') {
+        return Err(ApiError::BadRequest(
+            "A valid email address is required.".into(),
+        ));
+    }
+    if payload.password.trim().len() < 8 {
+        return Err(ApiError::BadRequest(
+            "Password must be at least 8 characters long.".into(),
+        ));
+    }
+    let check_email = email.clone();
+    if blocking(move || storage::find_user_by_email(&check_email))
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::BadRequest(
+            "A user with that email already exists.".into(),
+        ));
+    }
+    let password_hash = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
+        .map_err(|e| ApiError::Internal(format!("Failed to hash password: {e}")))?;
+    let new_user = crate::models::User {
+        id: uuid::Uuid::new_v4().to_string(),
+        email: email.clone(),
+        password_hash,
+        created_at: String::new(),
+        is_admin: payload.is_admin,
+    };
+    let created = new_user.clone();
+    blocking(move || storage::save_user(&created))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to create user: {e}")))?;
+    info!(
+        "Admin {} created user {} (is_admin={})",
+        user.id, new_user.email, new_user.is_admin
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "id": new_user.id,
+            "email": new_user.email,
+            "is_admin": new_user.is_admin,
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateRolePayload {
+    pub is_admin: bool,
+}
+
+pub async fn admin_update_user_role(
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(payload): Json<AdminUpdateRolePayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    if user.id == id && !payload.is_admin {
+        return Err(ApiError::BadRequest(
+            "Cannot remove administrator privileges from your own account.".into(),
+        ));
+    }
+    let target_id = id.clone();
+    let updated = blocking(move || storage::update_user_admin(&target_id, payload.is_admin))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to update user role: {e}")))?;
+    if updated == 0 {
+        return Err(ApiError::NotFound);
+    }
+    info!(
+        "Admin {} updated role for user {} -> is_admin={}",
+        user.id, id, payload.is_admin
+    );
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "id": id,
+        "is_admin": payload.is_admin,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminLogsQuery {
+    pub limit: Option<usize>,
+    pub level: Option<String>,
+    pub target: Option<String>,
+    pub search: Option<String>,
+}
+
+pub async fn admin_get_logs(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<AdminLogsQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let limit = query.limit.unwrap_or(200).clamp(1, 2000);
+    let entries = state.log_buffer.get_entries(
+        limit,
+        query.level.as_deref(),
+        query.target.as_deref(),
+        query.search.as_deref(),
+    );
+    let total = state.log_buffer.count();
+    let targets = state.log_buffer.targets();
+    Ok(Json(serde_json::json!({
+        "entries": entries,
+        "total": total,
+        "targets": targets,
+    })))
+}
+
+pub async fn admin_clear_logs(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    state.log_buffer.clear();
+    state.log_buffer.push(
+        "INFO",
+        "recipemanager::logs",
+        "Application logs cleared by administrator",
+    );
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+fn mask_secret(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= 8 {
+        "••••••••".to_string()
+    } else {
+        let prefix: String = chars[..4].iter().collect();
+        let suffix: String = chars[chars.len() - 4..].iter().collect();
+        format!("{prefix}••••{suffix}")
+    }
+}
+
+pub async fn admin_get_settings(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let eff = state.effective_oidc();
+    let env_fallback = state.oidc.as_ref();
+    let db_enabled = storage::get_setting("oidc_enabled");
+    let enabled = match db_enabled.as_deref() {
+        Some("true") | Some("1") => true,
+        Some("false") | Some("0") => false,
+        _ => eff.is_some(),
+    };
+    let secret = storage::get_setting("oidc_client_secret")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            env_fallback
+                .map(|e| e.client_secret.clone())
+                .filter(|s| !s.is_empty())
+        });
+    let oidc_secret_configured = secret.is_some();
+    let oidc_secret_masked = secret.as_deref().map(mask_secret);
+
+    let get_val = |key: &str, fallback: Option<&str>| -> String {
+        storage::get_setting(key)
+            .filter(|s| !s.is_empty())
+            .or_else(|| fallback.map(|s| s.to_string()))
+            .unwrap_or_default()
+    };
+
+    Ok(Json(serde_json::json!({
+        "oidc_enabled": enabled,
+        "oidc_provider_name": get_val("oidc_provider_name", env_fallback.map(|e| e.provider_name.as_str())),
+        "oidc_issuer_url": get_val("oidc_issuer_url", env_fallback.and_then(|e| e.issuer_url.as_deref())),
+        "oidc_client_id": get_val("oidc_client_id", env_fallback.map(|e| e.client_id.as_str())),
+        "oidc_client_secret_configured": oidc_secret_configured,
+        "oidc_client_secret_masked": oidc_secret_masked,
+        "oidc_redirect_uri": get_val("oidc_redirect_uri", env_fallback.map(|e| e.redirect_uri.as_str())),
+        "oidc_scopes": get_val("oidc_scopes", env_fallback.map(|e| e.scopes.as_str()).or(Some("openid email profile"))),
+        "oidc_admin_group": get_val("oidc_admin_group", env_fallback.map(|e| e.admin_group.as_str()).or(Some("admins"))),
+        "oidc_auth_url": get_val("oidc_auth_url", env_fallback.and_then(|e| e.auth_url.as_deref())),
+        "oidc_token_url": get_val("oidc_token_url", env_fallback.and_then(|e| e.token_url.as_deref())),
+        "oidc_userinfo_url": get_val("oidc_userinfo_url", env_fallback.and_then(|e| e.userinfo_url.as_deref())),
+        "oidc_env_configured": env_fallback.is_some(),
+        "google_auth_enabled": state.google_oauth.is_some(),
+        "mcp_endpoint": format!("{}/mcp", state.app_base.trim_end_matches('/')),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateSettingsPayload {
+    pub oidc_enabled: Option<bool>,
+    pub oidc_provider_name: Option<String>,
+    pub oidc_issuer_url: Option<String>,
+    pub oidc_client_id: Option<String>,
+    pub oidc_client_secret: Option<String>,
+    pub oidc_redirect_uri: Option<String>,
+    pub oidc_scopes: Option<String>,
+    pub oidc_admin_group: Option<String>,
+    pub oidc_auth_url: Option<String>,
+    pub oidc_token_url: Option<String>,
+    pub oidc_userinfo_url: Option<String>,
+}
+
+pub async fn admin_update_settings(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(payload): Json<AdminUpdateSettingsPayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+
+    let save_opt = |key: &str, val: Option<String>| -> ApiResult<()> {
+        if let Some(v) = val {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                storage::delete_setting(key).map_err(|e| {
+                    ApiError::Internal(format!("Failed to clear setting {key}: {e}"))
+                })?;
+            } else {
+                storage::set_setting(key, trimmed).map_err(|e| {
+                    ApiError::Internal(format!("Failed to save setting {key}: {e}"))
+                })?;
+            }
+        }
+        Ok(())
+    };
+
+    if let Some(enabled) = payload.oidc_enabled {
+        storage::set_setting("oidc_enabled", if enabled { "true" } else { "false" })
+            .map_err(|e| ApiError::Internal(format!("Failed to save oidc_enabled: {e}")))?;
+    }
+    save_opt("oidc_provider_name", payload.oidc_provider_name)?;
+    save_opt("oidc_issuer_url", payload.oidc_issuer_url)?;
+    save_opt("oidc_client_id", payload.oidc_client_id)?;
+    // Only overwrite secret if non-empty (so blank leaves existing secret intact)
+    if let Some(secret) = payload.oidc_client_secret {
+        let trimmed = secret.trim();
+        if !trimmed.is_empty() && !trimmed.contains("••••") {
+            storage::set_setting("oidc_client_secret", trimmed).map_err(|e| {
+                ApiError::Internal(format!("Failed to save oidc_client_secret: {e}"))
+            })?;
+        }
+    }
+    save_opt("oidc_redirect_uri", payload.oidc_redirect_uri)?;
+    save_opt("oidc_scopes", payload.oidc_scopes)?;
+    save_opt("oidc_admin_group", payload.oidc_admin_group)?;
+    save_opt("oidc_auth_url", payload.oidc_auth_url)?;
+    save_opt("oidc_token_url", payload.oidc_token_url)?;
+    save_opt("oidc_userinfo_url", payload.oidc_userinfo_url)?;
+
+    info!("Admin {} updated OIDC/system settings", user.id);
+    admin_get_settings(State(state), user).await
+}
+
+#[derive(Deserialize)]
+pub struct TestOidcPayload {
+    pub issuer_url: String,
+}
+
+pub async fn admin_test_oidc_discovery(
+    user: CurrentUser,
+    Json(payload): Json<TestOidcPayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let issuer = payload.issuer_url.trim();
+    if issuer.is_empty() {
+        return Err(ApiError::BadRequest("Issuer URL is required.".into()));
+    }
+    let doc = crate::fetch_oidc_discovery(issuer)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "authorization_endpoint": doc.authorization_endpoint,
+        "token_endpoint": doc.token_endpoint,
+        "userinfo_endpoint": doc.userinfo_endpoint,
+    })))
+}
+
+pub async fn admin_system_info(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let stats = blocking(storage::get_system_stats).await?;
+    let eff_oidc = state.effective_oidc();
+    Ok(Json(serde_json::json!({
+        "app_version": crate::APP_VERSION,
+        "app_base": state.app_base,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "log_entries": state.log_buffer.count(),
+        "oidc_enabled": eff_oidc.is_some(),
+        "oidc_provider_name": eff_oidc.as_ref().map(|o| o.provider_name.clone()),
+        "google_auth_enabled": state.google_oauth.is_some(),
+        "api_token_env_enabled": state.api_token.is_some(),
+        "mcp_enabled": true,
+        "mcp_endpoint": format!("{}/mcp", state.app_base.trim_end_matches('/')),
+        "stats": stats,
+    })))
+}
+
+pub async fn admin_list_backups(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let backups = blocking(storage::list_db_backups).await?;
+    Ok(Json(serde_json::json!({ "backups": backups })))
+}
+
+pub async fn admin_create_backup(
+    user: CurrentUser,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let info = blocking(storage::create_db_backup)
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to create backup: {e}")))?;
+    info!(
+        "Admin {} created database backup {}",
+        user.id, info.filename
+    );
+    Ok((StatusCode::CREATED, Json(serde_json::json!(info))))
+}
+
+pub async fn admin_download_backup(
+    user: CurrentUser,
+    Path(filename): Path<String>,
+) -> ApiResult<Response> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let fname = filename.clone();
+    let path = blocking(move || storage::resolve_db_backup_path(&fname))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput => ApiError::BadRequest(e.to_string()),
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(e.to_string()),
+        })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| ApiError::Internal(format!("Failed to read backup file: {e}")))?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .body(axum::body::Body::from(bytes))
+        .map_err(|e| ApiError::Internal(format!("Failed to build response: {e}")))
+}
+
+pub async fn admin_delete_backup(
+    user: CurrentUser,
+    Path(filename): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let fname = filename.clone();
+    let deleted = blocking(move || storage::delete_db_backup(&fname))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput => ApiError::BadRequest(e.to_string()),
+            _ => ApiError::Internal(e.to_string()),
+        })?;
+    if !deleted {
+        return Err(ApiError::NotFound);
+    }
+    info!("Admin {} deleted backup {}", user.id, filename);
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+pub async fn admin_export_all_recipes(user: CurrentUser) -> ApiResult<Response> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let zip_bytes = blocking(storage::export_all_recipes_zip)
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to export recipes ZIP: {e}")))?;
+    info!(
+        "Admin {} exported all recipes archive ({} bytes)",
+        user.id,
+        zip_bytes.len()
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"recipemanager-all-recipes.zip\"",
+        )
+        .body(axum::body::Body::from(zip_bytes))
+        .map_err(|e| ApiError::Internal(format!("Failed to build response: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1765,6 +2246,7 @@ mod tests {
             reg_states,
             auth_states,
             api_token: Some(TEST_TOKEN.to_string()),
+            log_buffer: crate::logs::LogBuffer::new(200),
         }
     }
 

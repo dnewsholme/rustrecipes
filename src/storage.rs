@@ -176,6 +176,16 @@ pub fn db_init(
         [],
     )?;
 
+    // Create system_settings table for persistent runtime configuration (e.g. OIDC)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS system_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )",
+        [],
+    )?;
+
     // Seed default admin user if no users exist and admin_email is provided
     let mut stmt = conn.prepare("SELECT COUNT(*) FROM users")?;
     let count: i64 = stmt.query_row([], |row| row.get(0))?;
@@ -1396,6 +1406,246 @@ pub fn update_user_password(id: &str, password_hash: &str) -> Result<(), std::io
     )
     .map(|_| ())
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+pub fn update_user_admin(id: &str, is_admin: bool) -> Result<usize, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let flag: i64 = if is_admin { 1 } else { 0 };
+    conn.execute(
+        "UPDATE users SET is_admin = ?1 WHERE id = ?2",
+        rusqlite::params![flag, id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+pub fn get_setting(key: &str) -> Option<String> {
+    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    conn.query_row(
+        "SELECT value FROM system_settings WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+pub fn set_setting(key: &str, value: &str) -> Result<(), std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute(
+        "INSERT INTO system_settings (key, value, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+        rusqlite::params![key, value],
+    )
+    .map(|_| ())
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+pub fn delete_setting(key: &str) -> Result<(), std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute("DELETE FROM system_settings WHERE key = ?1", [key])
+        .map(|_| ())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SystemStats {
+    pub recipe_count: i64,
+    pub public_recipe_count: i64,
+    pub user_count: i64,
+    pub admin_count: i64,
+    pub passkey_count: i64,
+    pub api_token_count: i64,
+    pub db_size_bytes: u64,
+    pub db_path: String,
+    pub sqlite_version: String,
+}
+
+pub fn get_system_stats() -> SystemStats {
+    let db_path = get_db_path();
+    let db_size_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let conn = match rusqlite::Connection::open(&db_path) {
+        Ok(c) => c,
+        Err(_) => {
+            return SystemStats {
+                recipe_count: 0,
+                public_recipe_count: 0,
+                user_count: 0,
+                admin_count: 0,
+                passkey_count: 0,
+                api_token_count: 0,
+                db_size_bytes,
+                db_path,
+                sqlite_version: String::new(),
+            };
+        }
+    };
+    let count_sql = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    let sqlite_version: String = conn
+        .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    SystemStats {
+        recipe_count: count_sql("SELECT COUNT(*) FROM recipes"),
+        public_recipe_count: count_sql("SELECT COUNT(*) FROM recipes WHERE is_public = 1"),
+        user_count: count_sql("SELECT COUNT(*) FROM users"),
+        admin_count: count_sql("SELECT COUNT(*) FROM users WHERE is_admin = 1"),
+        passkey_count: count_sql("SELECT COUNT(*) FROM user_passkeys"),
+        api_token_count: count_sql("SELECT COUNT(*) FROM user_api_tokens"),
+        db_size_bytes,
+        db_path,
+        sqlite_version,
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BackupFileInfo {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+fn backups_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        PathBuf::from("target/test_backups")
+    }
+    #[cfg(not(test))]
+    {
+        PathBuf::from("data/backups")
+    }
+}
+
+pub fn list_db_backups() -> Vec<BackupFileInfo> {
+    let dir = backups_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".db") && !name.ends_with(".zip") {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified_secs = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        items.push(BackupFileInfo {
+            filename: name.to_string(),
+            size_bytes,
+            created_at: format!("{modified_secs}"),
+        });
+    }
+    items.sort_by(|a, b| b.filename.cmp(&a.filename));
+    items
+}
+
+pub fn create_db_backup() -> Result<BackupFileInfo, std::io::Error> {
+    let dir = backups_dir();
+    std::fs::create_dir_all(&dir)?;
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let filename = format!("recipes_backup_{}.db", dur.as_secs());
+    let dest = dir.join(&filename);
+    let dest_str = dest.to_string_lossy().replace('\'', "''");
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute_batch(&format!("VACUUM INTO '{dest_str}'"))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    Ok(BackupFileInfo {
+        filename,
+        size_bytes,
+        created_at: format!("{}", dur.as_secs()),
+    })
+}
+
+pub fn delete_db_backup(filename: &str) -> Result<bool, std::io::Error> {
+    // Reject path traversal
+    if filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || (!filename.ends_with(".db") && !filename.ends_with(".zip"))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid backup filename",
+        ));
+    }
+    let path = backups_dir().join(filename);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
+}
+
+pub fn resolve_db_backup_path(filename: &str) -> Result<PathBuf, std::io::Error> {
+    if filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || (!filename.ends_with(".db") && !filename.ends_with(".zip"))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid backup filename",
+        ));
+    }
+    let path = backups_dir().join(filename);
+    if !path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Backup not found",
+        ));
+    }
+    Ok(path)
+}
+
+pub fn export_all_recipes_zip() -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    use std::io::Write;
+    let recipes = list_recipes_for_user(None);
+    // For full admin export, query every recipe regardless of visibility
+    let conn = rusqlite::Connection::open(get_db_path())?;
+    let mut stmt = conn.prepare("SELECT id FROM recipes ORDER BY title ASC")?;
+    let ids: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .filter_map(|r| r.ok())
+        .collect();
+    let _ = recipes;
+
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for id in ids {
+            // Read via direct query using owner_id bypass
+            let owner: Option<String> = conn
+                .query_row("SELECT owner_id FROM recipes WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })
+                .ok();
+            if let Some(recipe) = read_recipe_for_user(&id, owner.as_deref()) {
+                let json = serde_json::to_string_pretty(&recipe)?;
+                zip.start_file(format!("recipes/{}.json", recipe.id), options)?;
+                zip.write_all(json.as_bytes())?;
+            }
+        }
+        zip.finish()?;
+    }
+    Ok(buf)
 }
 
 pub fn save_passkey(passkey: &crate::models::UserPasskey) -> Result<(), std::io::Error> {

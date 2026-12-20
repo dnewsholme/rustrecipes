@@ -1,0 +1,865 @@
+//! MCP (Model Context Protocol) server: Streamable HTTP transport, JSON-RPC 2.0 over
+//! `POST /mcp` (and `POST /api/v1/mcp`).
+//!
+//! Hand-rolled (no external SDK). Authenticates via the same Bearer API token
+//! (`API_TOKEN` or user-scoped `rm_...` token) or session cookie as the REST API.
+
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use axum_extra::extract::cookie::PrivateCookieJar;
+use serde_json::{Value, json};
+
+use crate::{AppState, models::Recipe, storage};
+
+/// MCP revisions supporting the `initialize` handshake, newest first.
+pub const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PARSE_ERROR: i64 = -32700;
+pub const INVALID_REQUEST: i64 = -32600;
+pub const METHOD_NOT_FOUND: i64 = -32601;
+pub const INVALID_PARAMS: i64 = -32602;
+
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+impl RpcError {
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    fn params(message: impl Into<String>) -> Self {
+        Self::new(INVALID_PARAMS, message)
+    }
+}
+
+fn json_response(status: StatusCode, value: Value) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        value.to_string(),
+    )
+        .into_response()
+}
+
+fn rpc_ok(id: Value, result: Value) -> Response {
+    json_response(
+        StatusCode::OK,
+        json!({"jsonrpc": "2.0", "id": id, "result": result}),
+    )
+}
+
+fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
+    json_response(
+        StatusCode::OK,
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}}),
+    )
+}
+
+fn tool_text(value: &Value) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        }],
+        "isError": false
+    })
+}
+
+fn tool_error(msg: impl Into<String>) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": msg.into()
+        }],
+        "isError": true
+    })
+}
+
+/// `GET /mcp`: server-initiated SSE streams are not offered.
+pub async fn mcp_get_not_allowed() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "POST")],
+        "",
+    )
+        .into_response()
+}
+
+#[derive(Clone)]
+struct McpCaller {
+    id: String,
+    is_admin: bool,
+}
+
+fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
+    // 1. Bearer token (env API_TOKEN or user-scoped DB token)
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(token) = auth.strip_prefix("Bearer ").map(str::trim) {
+            if !token.is_empty() {
+                if let Some(ref env_tok) = state.api_token {
+                    if token == env_tok {
+                        let admin_id = storage::list_users()
+                            .into_iter()
+                            .find(|u| u.is_admin)
+                            .map(|u| u.id)
+                            .unwrap_or_else(|| "api-token-admin".to_string());
+                        return Some(McpCaller {
+                            id: admin_id,
+                            is_admin: true,
+                        });
+                    }
+                }
+                if let Some(user) = storage::find_user_by_api_token(token) {
+                    return Some(McpCaller {
+                        id: user.id,
+                        is_admin: user.is_admin,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Signed session cookie
+    let jar: PrivateCookieJar = PrivateCookieJar::from_headers(headers, state.key.clone());
+    if let Some(c) = jar.get("admin_session") {
+        let val = c.value();
+        if val == "true" {
+            let admin_id = storage::list_users()
+                .into_iter()
+                .find(|u| u.is_admin)
+                .map(|u| u.id)
+                .unwrap_or_default();
+            if !admin_id.is_empty() {
+                return Some(McpCaller {
+                    id: admin_id,
+                    is_admin: true,
+                });
+            }
+        } else if let Some(uid) = storage::resolve_session_user_id(val) {
+            let is_admin = storage::is_user_admin(&uid);
+            return Some(McpCaller { id: uid, is_admin });
+        }
+    }
+
+    None
+}
+
+/// `POST /mcp`: JSON-RPC 2.0 entry point.
+pub async fn handle_mcp(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let value: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return rpc_err(Value::Null, PARSE_ERROR, format!("Parse error: {e}")),
+    };
+    if value.is_array() {
+        return rpc_err(
+            Value::Null,
+            INVALID_REQUEST,
+            "JSON-RPC batch requests are not supported",
+        );
+    }
+    let Some(obj) = value.as_object() else {
+        return rpc_err(
+            Value::Null,
+            INVALID_REQUEST,
+            "Request must be a JSON object",
+        );
+    };
+    let id = obj.get("id").cloned().filter(|v| !v.is_null());
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return rpc_err(
+            id.unwrap_or(Value::Null),
+            INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"",
+        );
+    }
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return rpc_err(id.unwrap_or(Value::Null), INVALID_REQUEST, "Missing method");
+    };
+
+    // Notifications (no id) get 202 Accepted with empty body.
+    let Some(id) = id else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+
+    let caller = resolve_caller(&state, &headers);
+    let outcome: Result<Value, RpcError> = match method {
+        "initialize" => Ok(initialize_result(&params)),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_catalog() })),
+        "tools/call" => tools_call(&state, caller.as_ref(), params).await,
+        _ => Err(RpcError::new(
+            METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
+        )),
+    };
+
+    match outcome {
+        Ok(result) => rpc_ok(id, result),
+        Err(e) => rpc_err(id, e.code, e.message),
+    }
+}
+
+fn initialize_result(params: &Value) -> Value {
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    let version = match requested {
+        Some(v) if SUPPORTED_VERSIONS.contains(&v) => v,
+        _ => SUPPORTED_VERSIONS[0],
+    };
+    json!({
+        "protocolVersion": version,
+        "capabilities": {
+            "tools": { "listChanged": false }
+        },
+        "serverInfo": {
+            "name": "recipemanager",
+            "version": crate::APP_VERSION
+        },
+        "instructions": "Manage recipes, meal plans, shopping lists, cooking temperatures, notes, and (for admins) logs and system stats in Recipe Manager. Mutating and user-scoped tools require a Bearer API token or signed session cookie."
+    })
+}
+
+pub fn tool_catalog() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "list_recipes",
+            "description": "List recipes visible to the caller with optional search, tag, or favorite filter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "search": { "type": "string", "description": "Substring search against title, description, or ingredients." },
+                    "tag": { "type": "string", "description": "Filter by tag name (case-insensitive)." },
+                    "favorites_only": { "type": "boolean", "description": "If true, only return favorited recipes." },
+                    "limit": { "type": "integer", "description": "Max recipes to return (default 50, max 200)." }
+                }
+            }
+        }),
+        json!({
+            "name": "get_recipe",
+            "description": "Get full details of a recipe by ID, including structured ingredients, steps, and markdown.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Recipe ID / slug." }
+                }
+            }
+        }),
+        json!({
+            "name": "create_recipe",
+            "description": "Create a new recipe (requires authentication).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title", "markdown"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "ingredients": { "type": "array", "items": { "type": "string" } },
+                    "markdown": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "servings": { "type": "integer" },
+                    "prep_time": { "type": "string" },
+                    "cook_time": { "type": "string" },
+                    "source_url": { "type": "string" },
+                    "is_public": { "type": "boolean", "description": "Default true." }
+                }
+            }
+        }),
+        json!({
+            "name": "update_recipe",
+            "description": "Update an existing recipe owned by the caller (or any recipe for admins).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "ingredients": { "type": "array", "items": { "type": "string" } },
+                    "markdown": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "servings": { "type": "integer" },
+                    "prep_time": { "type": "string" },
+                    "cook_time": { "type": "string" },
+                    "is_public": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "delete_recipe",
+            "description": "Delete a recipe owned by the caller (or any recipe for admins).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "toggle_favorite",
+            "description": "Toggle a recipe's favorite status for the authenticated user.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "get_recipe_notes",
+            "description": "Read the authenticated user's private notes for a recipe.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "save_recipe_notes",
+            "description": "Save private notes for a recipe (requires authentication).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "notes"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "notes": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_meal_plan",
+            "description": "Get the authenticated user's current meal plan.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "add_to_meal_plan",
+            "description": "Add one or more recipe IDs to the authenticated user's meal plan.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["recipe_ids"],
+                "properties": {
+                    "recipe_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }),
+        json!({
+            "name": "remove_from_meal_plan",
+            "description": "Remove a recipe from the authenticated user's meal plan.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["recipe_id"],
+                "properties": { "recipe_id": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "get_shopping_list",
+            "description": "Get the authenticated user's current shopping list.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "generate_shopping_list",
+            "description": "Generate/combine a shopping list from the specified recipe IDs.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["recipe_ids"],
+                "properties": {
+                    "recipe_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }),
+        json!({
+            "name": "get_cooking_temps",
+            "description": "Get reference safe internal cooking temperatures.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "get_spices",
+            "description": "List reference spices and flavor profiles.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "import_recipe_from_url",
+            "description": "Import a recipe from an external HTTP/HTTPS URL (SSRF-protected, requires authentication).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": { "url": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "get_system_info",
+            "description": "Get Recipe Manager version, database counts, and configuration status (admin only).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "get_application_logs",
+            "description": "Read recent application logs with optional level/search filtering (admin only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": "Max entries (default 50, max 500)." },
+                    "level": { "type": "string", "description": "Minimum log level: ERROR, WARN, INFO, DEBUG." },
+                    "search": { "type": "string", "description": "Substring filter." }
+                }
+            }
+        }),
+    ]
+}
+
+fn require_auth(caller: Option<&McpCaller>) -> Result<&McpCaller, Value> {
+    caller.ok_or_else(|| {
+        tool_error("Unauthorized: provide an Authorization: Bearer <token> header or signed session cookie.")
+    })
+}
+
+fn require_admin(caller: Option<&McpCaller>) -> Result<&McpCaller, Value> {
+    let c = require_auth(caller)?;
+    if !c.is_admin {
+        return Err(tool_error("Forbidden: administrator privileges required."));
+    }
+    Ok(c)
+}
+
+async fn tools_call(
+    state: &AppState,
+    caller: Option<&McpCaller>,
+    params: Value,
+) -> Result<Value, RpcError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::params("Missing tool name"))?;
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    let result = match name {
+        "list_recipes" => {
+            let uid = caller.map(|c| c.id.clone());
+            let search = args
+                .get("search")
+                .and_then(Value::as_str)
+                .map(|s| s.to_lowercase());
+            let tag = args
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(|s| s.to_lowercase());
+            let favorites_only = args
+                .get("favorites_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200) as usize;
+
+            let recipes = storage::list_recipes_for_user(uid.as_deref());
+            let filtered: Vec<Value> = recipes
+                .into_iter()
+                .filter(|r| {
+                    if favorites_only && !r.favorite {
+                        return false;
+                    }
+                    if let Some(ref t) = tag {
+                        if !r.tags.iter().any(|rt| rt.to_lowercase() == *t) {
+                            return false;
+                        }
+                    }
+                    if let Some(ref s) = search {
+                        let in_title = r.title.to_lowercase().contains(s);
+                        let in_desc = r
+                            .description
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(s);
+                        let in_ing = r.ingredients.iter().any(|i| i.to_lowercase().contains(s));
+                        if !in_title && !in_desc && !in_ing {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .take(limit)
+                .map(|r| {
+                    json!({
+                        "id": r.id,
+                        "title": r.title,
+                        "description": r.description,
+                        "tags": r.tags,
+                        "servings": r.servings,
+                        "prep_time": r.prep_time,
+                        "cook_time": r.cook_time,
+                        "favorite": r.favorite,
+                        "is_public": r.is_public,
+                    })
+                })
+                .collect();
+            tool_text(&json!({ "recipes": filtered, "count": filtered.len() }))
+        }
+        "get_recipe" => {
+            let Some(id) = args.get("id").and_then(Value::as_str) else {
+                return Err(RpcError::params("Missing required argument: id"));
+            };
+            let uid = caller.map(|c| c.id.as_str());
+            match storage::read_recipe_for_user(id, uid) {
+                Some(r) => tool_text(&serde_json::to_value(r).unwrap_or(Value::Null)),
+                None => tool_error(format!("Recipe not found: {id}")),
+            }
+        }
+        "create_recipe" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(title) = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: title"));
+                };
+                let markdown = args
+                    .get("markdown")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut id = slug::slugify(title);
+                if id.is_empty() {
+                    id = uuid::Uuid::new_v4().to_string();
+                }
+                if storage::read_recipe_for_user(&id, Some(&c.id)).is_some() {
+                    id = format!("{}-{}", id, &uuid::Uuid::new_v4().to_string()[..6]);
+                }
+                let recipe = Recipe {
+                    id: id.clone(),
+                    title: title.to_string(),
+                    description: args
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    image: args
+                        .get("image")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    source_url: args
+                        .get("source_url")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    tags: args
+                        .get("tags")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    servings: args
+                        .get("servings")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as u32),
+                    prep_time: args
+                        .get("prep_time")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    cook_time: args
+                        .get("cook_time")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    ingredients: args
+                        .get("ingredients")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    markdown,
+                    is_public: args
+                        .get("is_public")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    owner_id: c.id.clone(),
+                    ..Default::default()
+                };
+                match storage::save_recipe(&recipe) {
+                    Ok(_) => tool_text(
+                        &json!({ "created": true, "id": recipe.id, "title": recipe.title }),
+                    ),
+                    Err(e) => tool_error(format!("Failed to save recipe: {e}")),
+                }
+            }
+        },
+        "update_recipe" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                let Some(mut recipe) = storage::read_recipe_for_user(id, Some(&c.id)) else {
+                    return Ok(rpc_tool_not_found(id));
+                };
+                if recipe.owner_id != c.id && !c.is_admin {
+                    return Ok(tool_error("Forbidden: you do not own this recipe."));
+                }
+                if let Some(v) = args.get("title").and_then(Value::as_str) {
+                    recipe.title = v.trim().to_string();
+                }
+                if let Some(v) = args.get("description").and_then(Value::as_str) {
+                    recipe.description = Some(v.to_string());
+                }
+                if let Some(v) = args.get("markdown").and_then(Value::as_str) {
+                    recipe.markdown = v.to_string();
+                }
+                if let Some(arr) = args.get("ingredients").and_then(Value::as_array) {
+                    recipe.ingredients = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                }
+                if let Some(arr) = args.get("tags").and_then(Value::as_array) {
+                    recipe.tags = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                }
+                if let Some(v) = args.get("servings").and_then(Value::as_u64) {
+                    recipe.servings = Some(v as u32);
+                }
+                if let Some(v) = args.get("prep_time").and_then(Value::as_str) {
+                    recipe.prep_time = Some(v.to_string());
+                }
+                if let Some(v) = args.get("cook_time").and_then(Value::as_str) {
+                    recipe.cook_time = Some(v.to_string());
+                }
+                if let Some(v) = args.get("is_public").and_then(Value::as_bool) {
+                    recipe.is_public = v;
+                }
+                match storage::save_recipe(&recipe) {
+                    Ok(_) => tool_text(&json!({ "updated": true, "id": recipe.id })),
+                    Err(e) => tool_error(format!("Failed to update recipe: {e}")),
+                }
+            }
+        },
+        "delete_recipe" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                let Some(existing) = storage::read_recipe_for_user(id, Some(&c.id)) else {
+                    return Ok(rpc_tool_not_found(id));
+                };
+                if existing.owner_id != c.id && !c.is_admin {
+                    return Ok(tool_error("Forbidden: you do not own this recipe."));
+                }
+                match storage::delete_recipe(id) {
+                    Ok(_) => tool_text(&json!({ "deleted": true, "id": id })),
+                    Err(e) => tool_error(format!("Failed to delete recipe: {e}")),
+                }
+            }
+        },
+        "toggle_favorite" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                match storage::toggle_recipe_favorite(&c.id, id) {
+                    Ok(fav) => tool_text(&json!({ "id": id, "favorite": fav })),
+                    Err(e) => tool_error(format!("Failed to toggle favorite: {e}")),
+                }
+            }
+        },
+        "get_recipe_notes" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                let notes = storage::get_recipe_notes(&c.id, id).unwrap_or_default();
+                tool_text(&json!({ "id": id, "notes": notes }))
+            }
+        },
+        "save_recipe_notes" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                let notes = args.get("notes").and_then(Value::as_str).unwrap_or("");
+                match storage::save_recipe_notes(&c.id, id, notes) {
+                    Ok(_) => tool_text(&json!({ "saved": true, "id": id })),
+                    Err(e) => tool_error(format!("Failed to save notes: {e}")),
+                }
+            }
+        },
+        "get_meal_plan" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let items = storage::read_meal_plan(&c.id);
+                tool_text(&serde_json::to_value(items).unwrap_or(json!([])))
+            }
+        },
+        "add_to_meal_plan" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let ids: Vec<String> = args
+                    .get("recipe_ids")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match storage::add_meal_plan_items(&c.id, &ids) {
+                    Ok(_) => tool_text(&json!({ "added": ids })),
+                    Err(e) => tool_error(format!("Failed to add to meal plan: {e}")),
+                }
+            }
+        },
+        "remove_from_meal_plan" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(rid) = args.get("recipe_id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: recipe_id"));
+                };
+                match storage::delete_meal_plan_item(&c.id, rid) {
+                    Ok(deleted) => tool_text(&json!({ "removed": deleted > 0, "recipe_id": rid })),
+                    Err(e) => tool_error(format!("Failed to remove from meal plan: {e}")),
+                }
+            }
+        },
+        "get_shopping_list" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let items = storage::read_shopping_list(&c.id).unwrap_or_default();
+                tool_text(&serde_json::to_value(items).unwrap_or(json!([])))
+            }
+        },
+        "generate_shopping_list" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let ids: Vec<String> = args
+                    .get("recipe_ids")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut recipes = Vec::new();
+                for id in &ids {
+                    if let Some(r) = storage::read_recipe_for_user(id, Some(&c.id)) {
+                        recipes.push(r);
+                    }
+                }
+                let items = crate::conversions::combine_shopping_items_with_recipes(
+                    vec![],
+                    recipes,
+                    None,
+                    "metric",
+                );
+                let _ = storage::save_shopping_list(&c.id, &items);
+                tool_text(&serde_json::to_value(items).unwrap_or(json!([])))
+            }
+        },
+        "get_cooking_temps" => {
+            use axum::response::IntoResponse;
+            let resp = crate::api::get_cooking_temps().await.into_response();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let val: Value = serde_json::from_slice(&bytes).unwrap_or(json!([]));
+            tool_text(&val)
+        }
+        "get_spices" => {
+            let spices = storage::list_spices();
+            tool_text(&serde_json::to_value(spices).unwrap_or(json!([])))
+        }
+        "import_recipe_from_url" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(url) = args.get("url").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: url"));
+                };
+                match crate::importer::import_recipe_from_url(url).await {
+                    Ok(mut recipe) => {
+                        recipe.owner_id = c.id.clone();
+                        match storage::save_recipe(&recipe) {
+                            Ok(_) => tool_text(&json!({
+                                "imported": true,
+                                "id": recipe.id,
+                                "title": recipe.title,
+                                "source_url": url
+                            })),
+                            Err(e) => tool_error(format!("Imported but failed to save: {e}")),
+                        }
+                    }
+                    Err(e) => tool_error(format!("Import failed: {e}")),
+                }
+            }
+        },
+        "get_system_info" => match require_admin(caller) {
+            Err(e) => e,
+            Ok(_) => {
+                let stats = storage::get_system_stats();
+                tool_text(&json!({
+                    "app_version": crate::APP_VERSION,
+                    "oidc_enabled": state.effective_oidc().is_some(),
+                    "log_entries": state.log_buffer.count(),
+                    "stats": stats,
+                }))
+            }
+        },
+        "get_application_logs" => match require_admin(caller) {
+            Err(e) => e,
+            Ok(_) => {
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .clamp(1, 500) as usize;
+                let level = args.get("level").and_then(Value::as_str);
+                let search = args.get("search").and_then(Value::as_str);
+                let entries = state.log_buffer.get_entries(limit, level, None, search);
+                tool_text(&json!({ "entries": entries, "count": entries.len() }))
+            }
+        },
+        other => {
+            return Err(RpcError::new(
+                METHOD_NOT_FOUND,
+                format!("Unknown tool: {other}"),
+            ));
+        }
+    };
+
+    Ok(result)
+}
+
+fn rpc_tool_not_found(id: &str) -> Value {
+    tool_error(format!("Recipe not found: {id}"))
+}
