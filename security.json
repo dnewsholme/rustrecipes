@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "label": "security",
-  "message": "0 secrets, 0 critical, 2 high, 2 total",
-  "color": "f59e0b"
+  "message": "0 secrets, 0 critical, 0 high, 0 total",
+  "color": "10b981"
 }
