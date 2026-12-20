@@ -148,6 +148,75 @@ pub fn db_init(
         [],
     )?;
 
+    // #3 Read-only private recipe share links
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_shares (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT UNIQUE NOT NULL,
+            recipe_id TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            expires_at INTEGER,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE,
+            FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    // #4 Cooking history & personal ratings
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_cook_log (
+            id TEXT PRIMARY KEY,
+            recipe_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            rating INTEGER,
+            note TEXT NOT NULL DEFAULT '',
+            made_at INTEGER NOT NULL,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    // #6 Shared households for meal plan & shopping list
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS households (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            invite_code TEXT UNIQUE NOT NULL,
+            created_at INTEGER NOT NULL
+        )",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS household_members (
+            user_id TEXT PRIMARY KEY,
+            household_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            joined_at INTEGER NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(household_id) REFERENCES households(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    // #9 Persistent MCP audit trail / activity feed
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS mcp_activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp INTEGER NOT NULL,
+            user_id TEXT NOT NULL,
+            auth_method TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            tool_name TEXT,
+            summary TEXT NOT NULL,
+            status TEXT NOT NULL,
+            elapsed_ms INTEGER
+        )",
+        [],
+    )?;
+
     // Create recipes table
     conn.execute(
         "CREATE TABLE IF NOT EXISTS recipes (
@@ -2496,6 +2565,621 @@ pub fn revoke_oauth_token(raw_token: &str) {
             [&token_hash],
         );
     }
+}
+
+// ===========================================================================
+// #1 Connected OAuth Apps Manager helpers
+// ===========================================================================
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct OAuthClientSummary {
+    pub client_id: String,
+    pub client_name: String,
+    pub redirect_uris: Vec<String>,
+    pub token_endpoint_auth_method: String,
+    pub created_at: i64,
+    pub active_token_count: usize,
+    pub last_token_issued_at: Option<i64>,
+}
+
+pub fn list_oauth_clients_with_counts() -> Vec<OAuthClientSummary> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let now = unix_now_secs();
+    let mut stmt = match conn.prepare(
+        "SELECT c.client_id, c.client_name, c.redirect_uris_json, c.token_endpoint_auth_method, c.created_at, \
+                COUNT(CASE WHEN t.refresh_expires_at >= ?1 THEN 1 END), MAX(t.created_at) \
+         FROM oauth_clients c \
+         LEFT JOIN oauth_tokens t ON t.client_id = c.client_id \
+         GROUP BY c.client_id \
+         ORDER BY c.created_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([now], |row| {
+        let uris_json: String = row.get(2)?;
+        let redirect_uris: Vec<String> = serde_json::from_str(&uris_json).unwrap_or_default();
+        Ok(OAuthClientSummary {
+            client_id: row.get(0)?,
+            client_name: row.get(1)?,
+            redirect_uris,
+            token_endpoint_auth_method: row.get(3)?,
+            created_at: row.get(4)?,
+            active_token_count: row.get::<_, i64>(5)? as usize,
+            last_token_issued_at: row.get(6)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn revoke_oauth_client(client_id: &str) -> Result<usize, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.execute(
+        "DELETE FROM oauth_auth_codes WHERE client_id = ?1",
+        [client_id],
+    );
+    let _ = conn.execute("DELETE FROM oauth_tokens WHERE client_id = ?1", [client_id]);
+    conn.execute(
+        "DELETE FROM oauth_clients WHERE client_id = ?1",
+        [client_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct UserOAuthGrant {
+    pub id: String,
+    pub client_id: String,
+    pub client_name: String,
+    pub scope: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+pub fn list_oauth_grants_for_user(user_id: &str) -> Vec<UserOAuthGrant> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let now = unix_now_secs();
+    let mut stmt = match conn.prepare(
+        "SELECT t.id, t.client_id, c.client_name, t.scope, t.created_at, t.refresh_expires_at \
+         FROM oauth_tokens t \
+         JOIN oauth_clients c ON c.client_id = t.client_id \
+         WHERE t.user_id = ?1 AND t.refresh_expires_at >= ?2 \
+         ORDER BY t.created_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map(rusqlite::params![user_id, now], |row| {
+        Ok(UserOAuthGrant {
+            id: row.get(0)?,
+            client_id: row.get(1)?,
+            client_name: row.get(2)?,
+            scope: row.get(3)?,
+            created_at: row.get(4)?,
+            expires_at: row.get(5)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn revoke_oauth_grant(
+    grant_id: &str,
+    user_id: &str,
+    is_admin: bool,
+) -> Result<usize, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    if is_admin {
+        conn.execute("DELETE FROM oauth_tokens WHERE id = ?1", [grant_id])
+    } else {
+        conn.execute(
+            "DELETE FROM oauth_tokens WHERE id = ?1 AND user_id = ?2",
+            [grant_id, user_id],
+        )
+    }
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+// ===========================================================================
+// #3 Recipe Sharing Links (Read-Only Private Share Tokens)
+// ===========================================================================
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RecipeShareInfo {
+    pub id: String,
+    pub recipe_id: String,
+    pub created_by: String,
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+}
+
+pub fn create_recipe_share(
+    recipe_id: &str,
+    created_by: &str,
+    ttl_days: Option<i64>,
+) -> Result<(RecipeShareInfo, String), std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let id = uuid::Uuid::new_v4().to_string();
+    let raw_token = format!(
+        "rms_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let token_hash = hash_api_token(&raw_token);
+    let now = unix_now_secs();
+    let expires_at = ttl_days.filter(|d| *d > 0).map(|d| now + d * 86_400);
+    conn.execute(
+        "INSERT INTO recipe_shares (id, token_hash, recipe_id, created_by, expires_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![&id, &token_hash, recipe_id, created_by, expires_at, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok((
+        RecipeShareInfo {
+            id,
+            recipe_id: recipe_id.to_string(),
+            created_by: created_by.to_string(),
+            expires_at,
+            created_at: now,
+        },
+        raw_token,
+    ))
+}
+
+pub fn list_recipe_shares(recipe_id: &str) -> Vec<RecipeShareInfo> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let mut stmt = match conn.prepare(
+        "SELECT id, recipe_id, created_by, expires_at, created_at \
+         FROM recipe_shares WHERE recipe_id = ?1 ORDER BY created_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([recipe_id], |row| {
+        Ok(RecipeShareInfo {
+            id: row.get(0)?,
+            recipe_id: row.get(1)?,
+            created_by: row.get(2)?,
+            expires_at: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn delete_recipe_share(share_id: &str, recipe_id: &str) -> Result<usize, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    conn.execute(
+        "DELETE FROM recipe_shares WHERE id = ?1 AND recipe_id = ?2",
+        [share_id, recipe_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+pub fn resolve_recipe_share_token(raw_token: &str) -> Option<String> {
+    let trimmed = raw_token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let token_hash = hash_api_token(trimmed);
+    let now = unix_now_secs();
+    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let (recipe_id, expires_at): (String, Option<i64>) = conn
+        .query_row(
+            "SELECT recipe_id, expires_at FROM recipe_shares WHERE token_hash = ?1",
+            [&token_hash],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    if let Some(exp) = expires_at
+        && exp < now
+    {
+        return None;
+    }
+    Some(recipe_id)
+}
+
+// ===========================================================================
+// #4 Cooking History & Personal Ratings ("Made It" Log)
+// ===========================================================================
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CookLogEntry {
+    pub id: String,
+    pub recipe_id: String,
+    pub user_id: String,
+    pub rating: Option<i32>,
+    pub note: String,
+    pub made_at: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RecipeCookSummary {
+    pub recipe_id: String,
+    pub cook_count: usize,
+    pub last_made_at: i64,
+    pub avg_rating: Option<f64>,
+}
+
+pub fn add_cook_log(
+    recipe_id: &str,
+    user_id: &str,
+    rating: Option<i32>,
+    note: &str,
+) -> Result<CookLogEntry, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = unix_now_secs();
+    let clamped_rating = rating.map(|r| r.clamp(1, 5));
+    let clean_note = note.trim().to_string();
+    conn.execute(
+        "INSERT INTO recipe_cook_log (id, recipe_id, user_id, rating, note, made_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![&id, recipe_id, user_id, clamped_rating, &clean_note, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(CookLogEntry {
+        id,
+        recipe_id: recipe_id.to_string(),
+        user_id: user_id.to_string(),
+        rating: clamped_rating,
+        note: clean_note,
+        made_at: now,
+    })
+}
+
+pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let mut stmt = match conn.prepare(
+        "SELECT id, recipe_id, user_id, rating, note, made_at \
+         FROM recipe_cook_log WHERE recipe_id = ?1 AND user_id = ?2 ORDER BY made_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([recipe_id, user_id], |row| {
+        Ok(CookLogEntry {
+            id: row.get(0)?,
+            recipe_id: row.get(1)?,
+            user_id: row.get(2)?,
+            rating: row.get(3)?,
+            note: row.get(4)?,
+            made_at: row.get(5)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn delete_cook_log(log_id: &str, user_id: &str) -> Result<usize, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    conn.execute(
+        "DELETE FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
+        [log_id, user_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+pub fn get_user_cook_summaries(user_id: &str) -> Vec<RecipeCookSummary> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let mut stmt = match conn.prepare(
+        "SELECT recipe_id, COUNT(*), MAX(made_at), AVG(rating) \
+         FROM recipe_cook_log WHERE user_id = ?1 GROUP BY recipe_id ORDER BY MAX(made_at) DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([user_id], |row| {
+        Ok(RecipeCookSummary {
+            recipe_id: row.get(0)?,
+            cook_count: row.get::<_, i64>(1)? as usize,
+            last_made_at: row.get(2)?,
+            avg_rating: row.get(3)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+// ===========================================================================
+// #6 Shared Household helpers (Meal Plan & Shopping List collaboration)
+// ===========================================================================
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct HouseholdMemberInfo {
+    pub user_id: String,
+    pub email: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct HouseholdInfo {
+    pub id: String,
+    pub name: String,
+    pub invite_code: String,
+    pub members: Vec<HouseholdMemberInfo>,
+}
+
+/// Returns the shared scope ID for a user's meal plan & shopping list:
+/// the household ID (`hh_<uuid>`) if they belong to a household, otherwise `user_id`.
+pub fn resolve_household_scope(user_id: &str) -> String {
+    let Ok(conn) = rusqlite::Connection::open(get_db_path()) else {
+        return user_id.to_string();
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    conn.query_row(
+        "SELECT household_id FROM household_members WHERE user_id = ?1",
+        [user_id],
+        |row| row.get::<_, String>(0),
+    )
+    .unwrap_or_else(|_| user_id.to_string())
+}
+
+pub fn get_user_household(user_id: &str) -> Option<HouseholdInfo> {
+    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let (id, name, invite_code): (String, String, String) = conn
+        .query_row(
+            "SELECT h.id, h.name, h.invite_code \
+             FROM households h \
+             JOIN household_members m ON m.household_id = h.id \
+             WHERE m.user_id = ?1",
+            [user_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.user_id, COALESCE(u.email, m.user_id), m.role \
+             FROM household_members m \
+             LEFT JOIN users u ON u.id = m.user_id \
+             WHERE m.household_id = ?1 \
+             ORDER BY m.joined_at ASC",
+        )
+        .ok()?;
+    let members: Vec<HouseholdMemberInfo> = stmt
+        .query_map([&id], |row| {
+            Ok(HouseholdMemberInfo {
+                user_id: row.get(0)?,
+                email: row.get(1)?,
+                role: row.get(2)?,
+            })
+        })
+        .map(|iter| iter.flatten().collect())
+        .unwrap_or_default();
+    Some(HouseholdInfo {
+        id,
+        name,
+        invite_code,
+        members,
+    })
+}
+
+pub fn create_household(user_id: &str, name: &str) -> Result<HouseholdInfo, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let id = format!("hh_{}", uuid::Uuid::new_v4().as_simple());
+    let invite_code = uuid::Uuid::new_v4().as_simple().to_string()[..10].to_uppercase();
+    let clean_name = if name.trim().is_empty() {
+        "My Household".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT INTO households (id, name, invite_code, created_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![&id, &clean_name, &invite_code, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO household_members (user_id, household_id, role, joined_at) VALUES (?1, ?2, 'owner', ?3)",
+        rusqlite::params![user_id, &id, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    get_user_household(user_id)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "failed to load household"))
+}
+
+pub fn join_household_by_code(
+    user_id: &str,
+    invite_code: &str,
+) -> Result<HouseholdInfo, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let code = invite_code.trim().to_uppercase();
+    let household_id: String = conn
+        .query_row(
+            "SELECT id FROM households WHERE UPPER(invite_code) = ?1",
+            [&code],
+            |row| row.get(0),
+        )
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Invalid household invite code",
+            )
+        })?;
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT OR REPLACE INTO household_members (user_id, household_id, role, joined_at) VALUES (?1, ?2, 'member', ?3)",
+        rusqlite::params![user_id, &household_id, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    get_user_household(user_id)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "failed to load household"))
+}
+
+pub fn leave_household(user_id: &str) -> Result<(), std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.execute(
+        "DELETE FROM household_members WHERE user_id = ?1",
+        [user_id],
+    );
+    let _ = conn.execute(
+        "DELETE FROM households WHERE id NOT IN (SELECT DISTINCT household_id FROM household_members)",
+        [],
+    );
+    Ok(())
+}
+
+// ===========================================================================
+// #9 Persistent MCP Activity Feed / Audit Trail
+// ===========================================================================
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct McpActivityEntry {
+    pub id: i64,
+    pub timestamp: i64,
+    pub user_id: String,
+    pub auth_method: String,
+    pub event_type: String,
+    pub tool_name: Option<String>,
+    pub summary: String,
+    pub status: String,
+    pub elapsed_ms: Option<i64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_mcp_activity(
+    user_id: &str,
+    auth_method: &str,
+    event_type: &str,
+    tool_name: Option<&str>,
+    summary: &str,
+    status: &str,
+    elapsed_ms: Option<i64>,
+) {
+    let Ok(conn) = rusqlite::Connection::open(get_db_path()) else {
+        return;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let now = unix_now_secs();
+    let _ = conn.execute(
+        "INSERT INTO mcp_activity_log (timestamp, user_id, auth_method, event_type, tool_name, summary, status, elapsed_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            now,
+            user_id,
+            auth_method,
+            event_type,
+            tool_name,
+            summary,
+            status,
+            elapsed_ms
+        ],
+    );
+    // Keep last 500 events
+    let _ = conn.execute(
+        "DELETE FROM mcp_activity_log WHERE id NOT IN (SELECT id FROM mcp_activity_log ORDER BY id DESC LIMIT 500)",
+        [],
+    );
+}
+
+pub fn list_mcp_activity(
+    limit: usize,
+    event_type: Option<&str>,
+    search: Option<&str>,
+) -> Vec<McpActivityEntry> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let cap = limit.clamp(1, 500) as i64;
+    let mut stmt = match conn.prepare(
+        "SELECT id, timestamp, user_id, auth_method, event_type, tool_name, summary, status, elapsed_ms \
+         FROM mcp_activity_log ORDER BY id DESC LIMIT ?1",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let ev_filter = event_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(|s| s.to_lowercase());
+    let search_filter = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
+
+    stmt.query_map([cap], |row| {
+        Ok(McpActivityEntry {
+            id: row.get(0)?,
+            timestamp: row.get(1)?,
+            user_id: row.get(2)?,
+            auth_method: row.get(3)?,
+            event_type: row.get(4)?,
+            tool_name: row.get(5)?,
+            summary: row.get(6)?,
+            status: row.get(7)?,
+            elapsed_ms: row.get(8)?,
+        })
+    })
+    .map(|iter| {
+        iter.flatten()
+            .filter(|e| {
+                if let Some(ref f) = ev_filter
+                    && e.event_type.to_lowercase() != *f
+                {
+                    return false;
+                }
+                if let Some(ref s) = search_filter {
+                    let hay = format!(
+                        "{} {} {} {}",
+                        e.summary,
+                        e.tool_name.as_deref().unwrap_or(""),
+                        e.user_id,
+                        e.status
+                    )
+                    .to_lowercase();
+                    if !hay.contains(s) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 pub fn get_recipe_notes(user_id: &str, recipe_id: &str) -> Option<String> {

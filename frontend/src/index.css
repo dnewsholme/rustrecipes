@@ -816,3 +816,53 @@ body {
   align-items: center;
   justify-content: center;
 }
+
+/* Clean Print Stylesheet (#8) */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .app-sidebar,
+  .mobile-bottom-nav,
+  header,
+  .no-print,
+  button,
+  .shopping-list-bar,
+  #timer-panel,
+  #temps-panel {
+    display: none !important;
+  }
+
+  .app-shell {
+    display: block !important;
+    min-height: auto !important;
+  }
+
+  .main-content {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .card {
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0.5rem 0 !important;
+    break-inside: avoid;
+  }
+
+  img {
+    max-height: 260px !important;
+    object-fit: cover !important;
+    page-break-inside: avoid;
+  }
+
+  a {
+    color: #111827 !important;
+    text-decoration: none !important;
+  }
+}

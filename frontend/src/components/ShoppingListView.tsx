@@ -1,7 +1,48 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, CheckCircle2, Circle, Sparkles, ChevronLeft } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, Circle, Sparkles, ChevronLeft, Users } from 'lucide-react';
 import type { ShoppingListItem } from '../types';
 import { api } from '../api';
+
+const AISLE_ORDER = [
+  'Produce',
+  'Meat & Fish',
+  'Dairy & Eggs',
+  'Bakery',
+  'Pantry',
+  'Spices & Herbs',
+  'Frozen',
+  'Drinks',
+  'Other',
+];
+
+function categorizeIngredient(rawName: string): string {
+  const s = rawName.toLowerCase();
+  if (/(chicken|beef|pork|lamb|salmon|cod|tuna|shrimp|prawn|bacon|sausage|turkey|steak|mince|ham|duck|fish)/.test(s)) {
+    return 'Meat & Fish';
+  }
+  if (/(milk|butter|cheese|cream|yogurt|yoghurt|egg|mozzarella|parmesan|cheddar|feta|ricotta|creme fraiche|ghee)/.test(s)) {
+    return 'Dairy & Eggs';
+  }
+  if (/(onion|garlic|tomato|potato|carrot|pepper|lemon|lime|apple|banana|lettuce|spinach|kale|broccoli|cucumber|mushroom|zucchini|courgette|aubergine|eggplant|celery|leek|shallot|avocado|ginger|chilli|chili|herb|parsley|coriander|cilantro|basil|thyme|rosemary|mint|spring onion|scallion|berry|orange)/.test(s)) {
+    return 'Produce';
+  }
+  if (/(bread|bun|roll|bagel|tortilla|pita|naan|baguette|sourdough|wrap|croissant|ciabatta)/.test(s)) {
+    return 'Bakery';
+  }
+  if (/(frozen|ice cream|peas|sweetcorn)/.test(s)) {
+    return 'Frozen';
+  }
+  if (/(juice|wine|beer|coffee|tea|soda|water|broth|stock|coconut milk)/.test(s)) {
+    return 'Drinks';
+  }
+  if (/(salt|pepper|cumin|paprika|turmeric|cinnamon|oregano|thyme|rosemary|coriander|cardamom|clove|nutmeg|curry|chili powder|cayenne|garam masala|mustard seed|bay leaf|spice|seasoning)/.test(s)) {
+    return 'Spices & Herbs';
+  }
+  if (/(flour|sugar|rice|pasta|noodle|oil|vinegar|soy sauce|honey|syrup|lentil|bean|chickpea|tin|can|sauce|paste|ketchup|mayo|mustard|baking|yeast|oat|cereal|nut|seed|almond|peanut|chocolate|cocoa|cornstarch|cornflour)/.test(s)) {
+    return 'Pantry';
+  }
+  return 'Other';
+}
 
 export function formatShoppingItemForDisplay(rawText: string, unitSystem: 'metric' | 'imperial'): string {
   const trimmed = rawText.trim();
@@ -115,9 +156,23 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
   const [spices, setSpices] = useState<Set<string>>(new Set());
   const [excludeSpices, setExcludeSpices] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [groupByAisle, setGroupByAisle] = useState<boolean>(() => {
+    return localStorage.getItem('shopping_group_by_aisle') !== 'false';
+  });
+  const [household, setHousehold] = useState<any | null>(null);
+  const [showHousehold, setShowHousehold] = useState(false);
+  const [hhName, setHhName] = useState('');
+  const [hhCode, setHhCode] = useState('');
+  const [hhError, setHhError] = useState<string | null>(null);
   const [unitSystem, setUnitSystem] = useState<'metric' | 'imperial'>(() => {
     return (localStorage.getItem('shopping_unit_system') as 'metric' | 'imperial') || 'metric';
   });
+
+  const handleToggleGroupByAisle = () => {
+    const next = !groupByAisle;
+    setGroupByAisle(next);
+    localStorage.setItem('shopping_group_by_aisle', String(next));
+  };
 
   const handleToggleUnitSystem = () => {
     const next = unitSystem === 'metric' ? 'imperial' : 'metric';
@@ -147,6 +202,7 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
     api.getSpices().then((list) => {
       setSpices(new Set(list.map((s) => s.toLowerCase())));
     }).catch(() => {});
+    api.getHousehold().then((res) => setHousehold(res.household)).catch(() => {});
   }, []);
 
   const saveList = async (updated: ShoppingListItem[]) => {
@@ -311,6 +367,20 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
             <span>Exclude Spices</span>
           </label>
 
+          <button
+            type="button"
+            onClick={handleToggleGroupByAisle}
+            className={`btn btn-sm ${groupByAisle ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            {groupByAisle ? 'Grouped by Aisle' : 'Group by Aisle'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowHousehold((v) => !v)}
+            className="btn btn-secondary btn-sm"
+          >
+            <Users size={14} /> {household ? household.name : 'Household'}
+          </button>
           {checkedItems.length > 0 && (
             <button onClick={handleClearChecked} className="btn btn-secondary btn-sm">
               Clear Completed ({checkedItems.length})
@@ -323,6 +393,84 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
           )}
         </div>
       </div>
+
+      {/* Shared Household Panel (#6) */}
+      {showHousehold && (
+        <div className="card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+            <strong style={{ fontSize: '0.95rem' }}>Shared Household (Meal Plan & Shopping List)</strong>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowHousehold(false)}>Close</button>
+          </div>
+          {hhError && (
+            <div style={{ color: 'var(--danger)', fontSize: '0.85rem', marginBottom: '0.5rem' }}>{hhError}</div>
+          )}
+          {household ? (
+            <div style={{ display: 'grid', gap: '0.5rem', fontSize: '0.88rem' }}>
+              <div>
+                Household: <strong>{household.name}</strong> &middot; Invite Code:{' '}
+                <code style={{ padding: '0.15rem 0.45rem', background: 'var(--bg-input)', borderRadius: '6px' }}>
+                  {household.invite_code}
+                </code>
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                Members: {(household.members || []).map((m: any) => m.email).join(', ')}
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={async () => {
+                    await api.leaveHousehold();
+                    setHousehold(null);
+                    loadList();
+                  }}
+                >
+                  Leave Household
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setHhError(null);
+                  try {
+                    const res = await api.createHousehold(hhName || 'My Household');
+                    setHousehold(res.household);
+                    setHhName('');
+                    loadList();
+                  } catch (err: any) {
+                    setHhError(err.message || 'Failed to create household');
+                  }
+                }}
+                style={{ display: 'flex', gap: '0.4rem' }}
+              >
+                <input className="input" placeholder="Household name" value={hhName} onChange={(e) => setHhName(e.target.value)} style={{ width: '160px' }} />
+                <button type="submit" className="btn btn-primary btn-sm">Create</button>
+              </form>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setHhError(null);
+                  try {
+                    const res = await api.joinHousehold(hhCode);
+                    setHousehold(res.household);
+                    setHhCode('');
+                    loadList();
+                  } catch (err: any) {
+                    setHhError(err.message || 'Invalid invite code');
+                  }
+                }}
+                style={{ display: 'flex', gap: '0.4rem' }}
+              >
+                <input className="input" placeholder="Invite code" value={hhCode} onChange={(e) => setHhCode(e.target.value)} style={{ width: '140px' }} />
+                <button type="submit" className="btn btn-secondary btn-sm">Join</button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Add Item Input Form */}
       <form onSubmit={handleAddItem} className="card" style={{ padding: '0.75rem 1rem', display: 'flex', gap: '0.75rem', marginBottom: '1.5rem' }}>
@@ -358,6 +506,85 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
             <li style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
               No ingredients found
             </li>
+          ) : groupByAisle ? (
+            (() => {
+              const groups = new Map<string, Array<{ item: ShoppingListItem; idx: number }>>();
+              visibleItems.forEach((item, idx) => {
+                const cat = item.checked ? 'Completed' : categorizeIngredient(item.name);
+                if (!groups.has(cat)) groups.set(cat, []);
+                groups.get(cat)!.push({ item, idx });
+              });
+              const orderedKeys = [...AISLE_ORDER.filter((k) => groups.has(k)), ...(groups.has('Completed') ? ['Completed'] : [])];
+              return orderedKeys.map((cat) => (
+                <li key={cat} style={{ marginBottom: '0.75rem' }}>
+                  <div
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.06em',
+                      color: cat === 'Completed' ? 'var(--text-muted)' : 'var(--accent)',
+                      padding: '0.25rem 0.5rem 0.35rem',
+                    }}
+                  >
+                    {cat} ({groups.get(cat)!.length})
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                    {groups.get(cat)!.map(({ item, idx }) => {
+                      const spiceMatch = isSpiceInPantry(item.name);
+                      return (
+                        <div
+                          key={`${item.name}-${idx}`}
+                          className={`shopping-item ${item.checked ? 'purchased' : ''}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '0.65rem 0.75rem',
+                            borderRadius: 'var(--radius-md)',
+                            background: item.checked ? 'transparent' : 'var(--bg-input)',
+                            transition: 'var(--transition)',
+                            cursor: 'pointer',
+                          }}
+                          onClick={() => handleToggle(idx)}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, userSelect: 'none' }}>
+                            {item.checked ? <CheckCircle2 size={20} color="var(--success)" /> : <Circle size={20} color="var(--text-muted)" />}
+                            <span
+                              className="shopping-item-name"
+                              style={{
+                                fontSize: '0.95rem',
+                                color: item.checked ? 'var(--text-muted)' : 'var(--text-primary)',
+                                textDecoration: item.checked ? 'line-through' : 'none',
+                              }}
+                            >
+                              {formatShoppingItemForDisplay(item.name, unitSystem)}
+                            </span>
+                            {spiceMatch && !item.checked && (
+                              <span className="badge" title="Pantry spice detected" style={{ fontSize: '0.7rem' }}>
+                                <Sparkles size={12} color="var(--accent)" />
+                                Pantry
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteItem(item);
+                            }}
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: '0.3rem', color: 'var(--text-muted)' }}
+                            title="Delete item"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </li>
+              ));
+            })()
           ) : (
             visibleItems.map((item, idx) => {
               const spiceMatch = isSpiceInPantry(item.name);

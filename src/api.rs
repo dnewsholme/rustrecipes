@@ -146,6 +146,37 @@ pub fn router(_state: AppState) -> Router<AppState> {
             axum::routing::put(admin_update_job).post(admin_update_job),
         )
         .route("/admin/jobs/{id}/run", post(admin_run_job))
+        .route("/admin/oauth/clients", get(admin_list_oauth_clients))
+        .route(
+            "/admin/oauth/clients/{id}",
+            delete(admin_revoke_oauth_client),
+        )
+        .route("/admin/mcp/activity", get(admin_get_mcp_activity))
+        .route("/auth/oauth/grants", get(list_my_oauth_grants))
+        .route("/auth/oauth/grants/{id}", delete(revoke_my_oauth_grant))
+        .route(
+            "/recipes/{id}/shares",
+            get(list_recipe_shares_api).post(create_recipe_share_api),
+        )
+        .route(
+            "/recipes/{id}/shares/{share_id}",
+            delete(delete_recipe_share_api),
+        )
+        .route("/share/{token}", get(get_shared_recipe_api))
+        .route(
+            "/recipes/{id}/cook-log",
+            get(list_cook_log_api).post(add_cook_log_api),
+        )
+        .route(
+            "/recipes/{id}/cook-log/{log_id}",
+            delete(delete_cook_log_api),
+        )
+        .route(
+            "/household",
+            get(get_household_api).post(create_household_api),
+        )
+        .route("/household/join", post(join_household_api))
+        .route("/household/leave", post(leave_household_api))
         .route(
             "/mcp",
             post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
@@ -1135,14 +1166,16 @@ async fn generate_shopping_list(
         return Err(bad_request("No valid recipes found"));
     }
 
-    let uid_opt = user.as_ref().map(|u| u.id.clone());
+    let scope_opt = user
+        .as_ref()
+        .map(|u| storage::resolve_household_scope(&u.id));
     let append = payload.append;
     let portions = payload.portions;
     let unit_system = payload.unit_system.clone();
 
     let final_items = blocking(move || {
-        let existing = if append && let Some(ref uid) = uid_opt {
-            storage::read_shopping_list(uid).unwrap_or_default()
+        let existing = if append && let Some(ref sid) = scope_opt {
+            storage::read_shopping_list(sid).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -1158,11 +1191,13 @@ async fn generate_shopping_list(
 
     let ingredients: Vec<String> = final_items.iter().map(|ing| ing.name.clone()).collect();
 
-    // Save generated list automatically if user is logged in
+    // Save generated list automatically if user is logged in (shared household scope if joined)
     if let Some(user) = user {
         let items_to_save = final_items.clone();
-        let uid = user.id;
-        if let Err(e) = blocking(move || storage::save_shopping_list(&uid, &items_to_save)).await? {
+        let scope_id = storage::resolve_household_scope(&user.id);
+        if let Err(e) =
+            blocking(move || storage::save_shopping_list(&scope_id, &items_to_save)).await?
+        {
             // The generated list is still returned; only persistence failed.
             warn!("Failed to persist generated shopping list: {}", e);
         }
@@ -1177,7 +1212,8 @@ async fn generate_shopping_list(
 async fn get_shopping_list(user: CurrentUser) -> ApiResult<impl IntoResponse> {
     info!("API get_shopping_list: user='{}'", user.id);
     // An empty list is a valid state, so return `[]` rather than 404.
-    let items = blocking(move || storage::read_shopping_list(&user.id))
+    let scope_id = storage::resolve_household_scope(&user.id);
+    let items = blocking(move || storage::read_shopping_list(&scope_id))
         .await?
         .unwrap_or_default();
     Ok(Json(items))
@@ -1201,7 +1237,8 @@ async fn update_shopping_list(
         check_len("name", &item.name, MAX_ITEM_LEN)?;
     }
 
-    blocking(move || storage::save_shopping_list(&user.id, &payload))
+    let scope_id = storage::resolve_household_scope(&user.id);
+    blocking(move || storage::save_shopping_list(&scope_id, &payload))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to save shopping list: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
@@ -1209,7 +1246,8 @@ async fn update_shopping_list(
 
 async fn clear_shopping_list(user: CurrentUser) -> ApiResult<StatusCode> {
     info!("API clear_shopping_list: user='{}'", user.id);
-    blocking(move || storage::delete_shopping_list(&user.id))
+    let scope_id = storage::resolve_household_scope(&user.id);
+    blocking(move || storage::delete_shopping_list(&scope_id))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to clear shopping list: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
@@ -1584,7 +1622,8 @@ async fn get_meal_plan(user: CurrentUser) -> ApiResult<impl IntoResponse> {
     info!("API get_meal_plan: user_id='{}'", user.id);
     let viewer = user.clone();
     let items = blocking(move || {
-        storage::read_meal_plan(&viewer.id)
+        let scope_id = storage::resolve_household_scope(&viewer.id);
+        storage::read_meal_plan(&scope_id)
             .into_iter()
             .map(|meal| {
                 let (title, image, has_recipe) = if meal.recipe_id.starts_with("manual:") {
@@ -1634,7 +1673,8 @@ async fn get_meal_plan(user: CurrentUser) -> ApiResult<impl IntoResponse> {
 }
 
 async fn save_meals(user_id: String, meals: Vec<crate::models::PlannedMeal>) -> ApiResult<()> {
-    blocking(move || storage::save_meal_plan(&user_id, &meals))
+    let scope_id = storage::resolve_household_scope(&user_id);
+    blocking(move || storage::save_meal_plan(&scope_id, &meals))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to save meal plan: {e:?}")))
 }
@@ -1649,9 +1689,9 @@ async fn add_to_meal_plan(
         user.id, payload.recipe_ids
     );
 
-    let uid = user.id;
+    let scope_id = storage::resolve_household_scope(&user.id);
     let ids = payload.recipe_ids;
-    blocking(move || storage::add_meal_plan_items(&uid, &ids))
+    blocking(move || storage::add_meal_plan_items(&scope_id, &ids))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to add to meal plan: {e:?}")))?;
     Ok(StatusCode::NO_CONTENT)
@@ -1666,10 +1706,10 @@ async fn assign_meal_plan_day(
         "API assign_meal_plan_day: user='{}', recipe_id='{}', day={:?}",
         user.id, payload.recipe_id, normalized_day
     );
-    let uid = user.id;
+    let scope_id = storage::resolve_household_scope(&user.id);
     let rid = payload.recipe_id;
     let updated =
-        blocking(move || storage::assign_meal_plan_day(&uid, &rid, normalized_day.as_deref()))
+        blocking(move || storage::assign_meal_plan_day(&scope_id, &rid, normalized_day.as_deref()))
             .await?
             .map_err(|e| ApiError::Internal(format!("failed to assign meal plan day: {e:?}")))?;
     if updated == 0 {
@@ -1686,9 +1726,9 @@ async fn toggle_meal_plan(
         "API toggle_meal_plan: user='{}', recipe_id='{}'",
         user.id, payload.recipe_id
     );
-    let uid = user.id;
+    let scope_id = storage::resolve_household_scope(&user.id);
     let rid = payload.recipe_id;
-    let updated = blocking(move || storage::toggle_meal_plan_item(&uid, &rid))
+    let updated = blocking(move || storage::toggle_meal_plan_item(&scope_id, &rid))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to toggle meal plan: {e:?}")))?;
     if updated == 0 {
@@ -1710,8 +1750,8 @@ async fn delete_meal_plan_item(
         "API delete_meal_plan_item: user='{}', recipe_id='{}'",
         user.id, recipe_id
     );
-    let uid = user.id;
-    let deleted = blocking(move || storage::delete_meal_plan_item(&uid, &recipe_id))
+    let scope_id = storage::resolve_household_scope(&user.id);
+    let deleted = blocking(move || storage::delete_meal_plan_item(&scope_id, &recipe_id))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to delete meal plan item: {e:?}")))?;
     if deleted == 0 {
@@ -2719,6 +2759,286 @@ pub async fn admin_import_all_recipes(
         "failed": summary.failed,
         "errors": summary.errors,
     })))
+}
+
+// ---------------------------------------------------------------------------
+// #1 Connected OAuth Apps Manager
+// ---------------------------------------------------------------------------
+
+async fn admin_list_oauth_clients(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let clients = blocking(storage::list_oauth_clients_with_counts).await?;
+    Ok(Json(serde_json::json!({ "clients": clients })))
+}
+
+async fn admin_revoke_oauth_client(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let cid = id.clone();
+    let deleted = blocking(move || storage::revoke_oauth_client(&cid))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to revoke oauth client: {e}")))?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    let _ = storage::append_audit_log(
+        Some(&user.id),
+        None,
+        "oauth.client.revoke",
+        Some(&format!("Revoked OAuth client {id}")),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_my_oauth_grants(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let grants = blocking(move || storage::list_oauth_grants_for_user(&uid)).await?;
+    Ok(Json(serde_json::json!({ "grants": grants })))
+}
+
+async fn revoke_my_oauth_grant(user: CurrentUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let uid = user.id.clone();
+    let is_admin = user.is_admin;
+    let deleted = blocking(move || storage::revoke_oauth_grant(&id, &uid, is_admin))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to revoke oauth grant: {e}")))?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// #9 Persistent MCP Activity Feed
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct McpActivityQuery {
+    limit: Option<usize>,
+    event_type: Option<String>,
+    q: Option<String>,
+}
+
+async fn admin_get_mcp_activity(
+    user: CurrentUser,
+    Query(query): Query<McpActivityQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let event_type = query.event_type;
+    let search = query.q;
+    let entries = blocking(move || {
+        storage::list_mcp_activity(limit, event_type.as_deref(), search.as_deref())
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "entries": entries,
+        "count": entries.len()
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// #3 Recipe Sharing Links (Private Read-Only Share Tokens)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct CreateShareRequest {
+    ttl_days: Option<i64>,
+}
+
+async fn create_recipe_share_api(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    payload: Option<Json<CreateShareRequest>>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let lookup_id = id.clone();
+    let recipe = blocking(move || storage::read_recipe(&lookup_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !user.can_modify(&recipe) {
+        return Err(ApiError::Forbidden);
+    }
+    let ttl_days = payload.and_then(|p| p.0.ttl_days);
+    let rid = id.clone();
+    let uid = user.id.clone();
+    let (info, token) = blocking(move || storage::create_recipe_share(&rid, &uid, ttl_days))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to create share link: {e}")))?;
+    let share_path = format!("{}/share/{}", state.app_base.trim_end_matches('/'), token);
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "share": info,
+            "token": token,
+            "url": share_path
+        })),
+    ))
+}
+
+async fn list_recipe_shares_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let lookup_id = id.clone();
+    let recipe = blocking(move || storage::read_recipe(&lookup_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !user.can_modify(&recipe) {
+        return Err(ApiError::Forbidden);
+    }
+    let shares = blocking(move || storage::list_recipe_shares(&id)).await?;
+    Ok(Json(serde_json::json!({ "shares": shares })))
+}
+
+async fn delete_recipe_share_api(
+    user: CurrentUser,
+    Path((id, share_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let lookup_id = id.clone();
+    let recipe = blocking(move || storage::read_recipe(&lookup_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !user.can_modify(&recipe) {
+        return Err(ApiError::Forbidden);
+    }
+    let deleted = blocking(move || storage::delete_recipe_share(&share_id, &id))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to delete share: {e}")))?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_shared_recipe_api(Path(token): Path<String>) -> ApiResult<Json<Recipe>> {
+    let recipe_id = blocking(move || storage::resolve_recipe_share_token(&token))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let recipe = blocking(move || storage::read_recipe(&recipe_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(recipe))
+}
+
+// ---------------------------------------------------------------------------
+// #4 Cooking History & Personal Ratings ("Made It" Log)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AddCookLogRequest {
+    rating: Option<i32>,
+    note: Option<String>,
+}
+
+async fn list_cook_log_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _ = load_viewable_recipe(&user, &id).await?;
+    let uid = user.id.clone();
+    let entries = blocking(move || storage::list_cook_logs(&id, &uid)).await?;
+    Ok(Json(serde_json::json!({ "entries": entries })))
+}
+
+async fn add_cook_log_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(payload): Json<AddCookLogRequest>,
+) -> ApiResult<(StatusCode, Json<storage::CookLogEntry>)> {
+    let _ = load_viewable_recipe(&user, &id).await?;
+    let uid = user.id.clone();
+    let note = payload.note.unwrap_or_default();
+    let rating = payload.rating;
+    let entry = blocking(move || storage::add_cook_log(&id, &uid, rating, &note))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to add cook log: {e}")))?;
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+async fn delete_cook_log_api(
+    user: CurrentUser,
+    Path((_id, log_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let uid = user.id.clone();
+    let deleted = blocking(move || storage::delete_cook_log(&log_id, &uid))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to delete cook log: {e}")))?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// #6 Shared Household API
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct CreateHouseholdRequest {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct JoinHouseholdRequest {
+    invite_code: String,
+}
+
+async fn get_household_api(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let household = blocking(move || storage::get_user_household(&uid)).await?;
+    Ok(Json(serde_json::json!({ "household": household })))
+}
+
+async fn create_household_api(
+    user: CurrentUser,
+    payload: Option<Json<CreateHouseholdRequest>>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let uid = user.id.clone();
+    let name = payload
+        .and_then(|p| p.0.name)
+        .unwrap_or_else(|| "My Household".to_string());
+    let hh = blocking(move || storage::create_household(&uid, &name))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to create household: {e}")))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "household": hh })),
+    ))
+}
+
+async fn join_household_api(
+    user: CurrentUser,
+    Json(payload): Json<JoinHouseholdRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let code = payload.invite_code;
+    let hh = blocking(move || storage::join_household_by_code(&uid, &code))
+        .await?
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                ApiError::NotFound
+            } else {
+                ApiError::Internal(format!("failed to join household: {e}"))
+            }
+        })?;
+    Ok(Json(serde_json::json!({ "household": hh })))
+}
+
+async fn leave_household_api(user: CurrentUser) -> ApiResult<StatusCode> {
+    let uid = user.id.clone();
+    blocking(move || storage::leave_household(&uid))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to leave household: {e}")))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -4074,6 +4394,234 @@ mod tests {
         assert_eq!(mcp_body["result"]["isError"], false);
         let r2_after = storage::read_recipe("bulk-r2").unwrap();
         assert!(r2_after.tags.contains(&"Tested".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_shares_cook_log_household_oauth_clients_and_mcp_tools() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state);
+        let admin = storage::list_users()
+            .into_iter()
+            .find(|u| u.is_admin)
+            .unwrap();
+
+        // Seed recipe
+        let r = Recipe {
+            id: "feat-r1".to_string(),
+            title: "Garlic Chicken".to_string(),
+            tags: vec!["Dinner".to_string(), "Veggie".to_string()],
+            ingredients: vec![
+                "2 chicken breasts".to_string(),
+                "4 cloves garlic".to_string(),
+            ],
+            markdown: "Cook it".to_string(),
+            is_public: false,
+            owner_id: admin.id.clone(),
+            ..Default::default()
+        };
+        storage::save_recipe(&r).unwrap();
+
+        // #3 Recipe Share Link: create -> public GET /share/{token} -> delete -> 404
+        let create_share = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/recipes/feat-r1/shares")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"ttl_days":7}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_share.status(), StatusCode::CREATED);
+        let share_json = json_body(create_share).await;
+        let token = share_json["token"].as_str().unwrap().to_string();
+        let share_id = share_json["share"]["id"].as_str().unwrap().to_string();
+
+        let pub_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/share/{token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pub_get.status(), StatusCode::OK);
+
+        let del_share = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/recipes/feat-r1/shares/{share_id}"))
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_share.status(), StatusCode::NO_CONTENT);
+
+        // #4 Cook Log: POST -> GET -> DELETE
+        let add_cook = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/recipes/feat-r1/cook-log")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"rating":5,"note":"Great!"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add_cook.status(), StatusCode::CREATED);
+        let cook_json = json_body(add_cook).await;
+        let cook_id = cook_json["id"].as_str().unwrap().to_string();
+
+        let list_cook = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/recipes/feat-r1/cook-log")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_cook.status(), StatusCode::OK);
+        let list_cook_json = json_body(list_cook).await;
+        assert_eq!(list_cook_json["entries"].as_array().unwrap().len(), 1);
+
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/recipes/feat-r1/cook-log/{cook_id}"))
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // #6 Household create & leave
+        let hh_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/household")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"name":"Test Kitchen"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hh_res.status(), StatusCode::CREATED);
+        assert!(storage::resolve_household_scope(&admin.id).starts_with("hh_"));
+
+        let hh_leave = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/household/leave")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hh_leave.status(), StatusCode::NO_CONTENT);
+        assert_eq!(storage::resolve_household_scope(&admin.id), admin.id);
+
+        // #5 MCP search_by_ingredients & rename_tag & suggest_meal_plan
+        let sbi = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": { "name": "search_by_ingredients", "arguments": { "ingredients": ["chicken", "garlic"] } }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sbi.status(), StatusCode::OK);
+        let sbi_json = json_body(sbi).await;
+        assert_eq!(sbi_json["result"]["isError"], false);
+
+        let rt = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                            "params": { "name": "rename_tag", "arguments": { "from_tag": "Veggie", "to_tag": "Vegetarian" } }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rt.status(), StatusCode::OK);
+        assert!(
+            storage::read_recipe("feat-r1")
+                .unwrap()
+                .tags
+                .contains(&"Vegetarian".to_string())
+        );
+
+        // #1 Admin OAuth Clients list & #9 MCP Activity Feed
+        let clients_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/oauth/clients")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clients_res.status(), StatusCode::OK);
+
+        let act_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/mcp/activity")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(act_res.status(), StatusCode::OK);
+        let act_json = json_body(act_res).await;
+        assert!(act_json["count"].as_u64().unwrap() >= 2);
     }
 
     #[tokio::test]

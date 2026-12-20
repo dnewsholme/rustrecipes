@@ -14,6 +14,8 @@ import {
   ChevronLeft,
   Image as ImageIcon,
   Video,
+  Printer,
+  Share2,
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -81,6 +83,19 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
+
+  // #3 Share link & #4 Cook Log
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [cookLog, setCookLog] = useState<any[]>([]);
+  const [cookRating, setCookRating] = useState<number>(5);
+  const [cookNote, setCookNote] = useState('');
+  const [savingCookLog, setSavingCookLog] = useState(false);
+
+  useEffect(() => {
+    if (auth.user && recipeId) {
+      api.getCookLog(recipeId).then((res) => setCookLog(res.entries || [])).catch(() => {});
+    }
+  }, [auth.user, recipeId]);
 
   // Sourdough calculator inputs
   const [fermentType, setFermentType] = useState<'starter' | 'yeast'>('starter');
@@ -448,6 +463,40 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               style={{ color: recipe.favorite ? '#f59e0b' : 'var(--text-secondary)' }}
             >
               <Star size={18} fill={recipe.favorite ? '#f59e0b' : 'transparent'} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="btn btn-secondary btn-sm no-print"
+            title="Print recipe"
+            style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+          >
+            <Printer size={16} />
+            <span>Print</span>
+          </button>
+
+          {/* Share Link (#3) for Owner/Admin */}
+          {canModify && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await api.createRecipeShare(recipe.id, 7);
+                  const full = `${window.location.origin}${res.url}`;
+                  setShareUrl(full);
+                  navigator.clipboard?.writeText(full).catch(() => {});
+                } catch (err: any) {
+                  alert(err.message || 'Failed to create share link');
+                }
+              }}
+              className="btn btn-secondary btn-sm no-print"
+              title="Create 7-day private share link"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+            >
+              <Share2 size={16} />
+              <span>Share</span>
             </button>
           )}
 
@@ -1081,6 +1130,114 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               allowFullScreen
             />
           </div>
+        </div>
+      )}
+
+      {/* Share Link banner (#3) */}
+      {shareUrl && (
+        <div
+          className="card no-print"
+          style={{
+            padding: '0.85rem 1.25rem',
+            marginBottom: '1.25rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+            borderColor: 'var(--success)',
+          }}
+        >
+          <span style={{ fontSize: '0.88rem' }}>
+            Private 7-day share link created &amp; copied:{' '}
+            <code style={{ padding: '0.15rem 0.4rem', background: 'var(--bg-input)', borderRadius: '6px' }}>{shareUrl}</code>
+          </span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShareUrl(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {/* Cooking History & Personal Ratings (#4) */}
+      {auth.user && (
+        <div className="card no-print" style={{ padding: '1.25rem 1.5rem', marginBottom: '1.5rem' }}>
+          <h3 style={{ margin: '0 0 0.75rem', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <Star size={18} color="#f59e0b" />
+            <span>Made It / Cook Log ({cookLog.length})</span>
+          </h3>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingCookLog(true);
+              try {
+                const entry = await api.addCookLog(recipe.id, cookRating, cookNote);
+                setCookLog((prev) => [entry, ...prev]);
+                setCookNote('');
+              } finally {
+                setSavingCookLog(false);
+              }
+            }}
+            style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: cookLog.length > 0 ? '1rem' : 0 }}
+          >
+            <select
+              className="input"
+              value={cookRating}
+              onChange={(e) => setCookRating(Number(e.target.value))}
+              style={{ width: '110px' }}
+            >
+              {[5, 4, 3, 2, 1].map((n) => (
+                <option key={n} value={n}>{'★'.repeat(n)} ({n})</option>
+              ))}
+            </select>
+            <input
+              className="input"
+              placeholder="Quick note (e.g. needed more garlic)..."
+              value={cookNote}
+              onChange={(e) => setCookNote(e.target.value)}
+              style={{ flex: 1, minWidth: '180px' }}
+            />
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingCookLog}>
+              {savingCookLog ? 'Saving...' : 'Log Cook'}
+            </button>
+          </form>
+          {cookLog.length > 0 && (
+            <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: '0.45rem' }}>
+              {cookLog.map((entry: any) => (
+                <li
+                  key={entry.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: '0.86rem',
+                    padding: '0.45rem 0.65rem',
+                    background: 'var(--bg-input)',
+                    borderRadius: 'var(--radius-sm)',
+                    gap: '0.5rem',
+                  }}
+                >
+                  <div>
+                    <span style={{ color: '#f59e0b', fontWeight: 600 }}>
+                      {entry.rating ? '★'.repeat(entry.rating) : 'Made'}
+                    </span>{' '}
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {new Date(entry.made_at * 1000).toLocaleDateString()}
+                    </span>
+                    {entry.note && <span> — {entry.note}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0.2rem', color: 'var(--text-muted)' }}
+                    onClick={async () => {
+                      await api.deleteCookLog(recipe.id, entry.id);
+                      setCookLog((prev) => prev.filter((x) => x.id !== entry.id));
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

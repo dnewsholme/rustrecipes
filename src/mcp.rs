@@ -316,6 +316,15 @@ pub async fn handle_mcp(
                             elapsed_ms = elapsed_ms,
                             "MCP tool call returned error: {msg}"
                         );
+                        storage::record_mcp_activity(
+                            &caller_ref.id,
+                            caller_ref.auth_method,
+                            "tools/call",
+                            Some(tool_name),
+                            msg,
+                            "error",
+                            Some(elapsed_ms as i64),
+                        );
                     } else {
                         tracing::info!(
                             target: "mcp",
@@ -324,6 +333,15 @@ pub async fn handle_mcp(
                             auth = caller_ref.auth_method,
                             elapsed_ms = elapsed_ms,
                             "MCP tool call succeeded"
+                        );
+                        storage::record_mcp_activity(
+                            &caller_ref.id,
+                            caller_ref.auth_method,
+                            "tools/call",
+                            Some(tool_name),
+                            &format!("Executed {tool_name}"),
+                            "ok",
+                            Some(elapsed_ms as i64),
                         );
                     }
                 }
@@ -336,6 +354,15 @@ pub async fn handle_mcp(
                         elapsed_ms = elapsed_ms,
                         code = e.code,
                         "MCP tool call RPC error: {}", e.message
+                    );
+                    storage::record_mcp_activity(
+                        &caller_ref.id,
+                        caller_ref.auth_method,
+                        "tools/call",
+                        Some(tool_name),
+                        &e.message,
+                        "error",
+                        Some(elapsed_ms as i64),
                     );
                 }
             }
@@ -594,6 +621,69 @@ pub fn tool_catalog() -> Vec<Value> {
                     "limit": { "type": "integer", "description": "Max entries (default 50, max 500)." },
                     "level": { "type": "string", "description": "Minimum log level: ERROR, WARN, INFO, DEBUG." },
                     "search": { "type": "string", "description": "Substring filter." }
+                }
+            }
+        }),
+        json!({
+            "name": "search_by_ingredients",
+            "description": "Find recipes that match a list of pantry ingredients you have on hand, ranked by match ratio.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ingredients"],
+                "properties": {
+                    "ingredients": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer", "description": "Max recipes to return (default 15, max 50)." }
+                }
+            }
+        }),
+        json!({
+            "name": "get_tags",
+            "description": "List all tags across visible recipes with recipe counts.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "rename_tag",
+            "description": "Rename a tag across all modifiable recipes (also merges if the target tag already exists).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["from_tag", "to_tag"],
+                "properties": {
+                    "from_tag": { "type": "string" },
+                    "to_tag": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "suggest_meal_plan",
+            "description": "Suggest recipes for the week prioritizing favorites, highest-rated, and least-recently-made dishes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "count": { "type": "integer", "description": "Number of recipes to suggest (default 5, max 14)." },
+                    "tag": { "type": "string", "description": "Optional tag filter (e.g. Dinner)." }
+                }
+            }
+        }),
+        json!({
+            "name": "log_recipe_cooked",
+            "description": "Record that the user cooked a recipe today, with optional rating (1-5) and note.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+                    "note": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_cook_history",
+            "description": "Get cook log entries for a recipe ID, or summary stats across all recipes if id is omitted.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" }
                 }
             }
         }),
@@ -924,7 +1014,8 @@ async fn tools_call(
         "get_meal_plan" => match require_auth(caller) {
             Err(e) => e,
             Ok(c) => {
-                let items = storage::read_meal_plan(&c.id);
+                let scope_id = storage::resolve_household_scope(&c.id);
+                let items = storage::read_meal_plan(&scope_id);
                 tool_text(&serde_json::to_value(items).unwrap_or(json!([])))
             }
         },
@@ -941,7 +1032,8 @@ async fn tools_call(
                             .collect()
                     })
                     .unwrap_or_default();
-                match storage::add_meal_plan_items(&c.id, &ids) {
+                let scope_id = storage::resolve_household_scope(&c.id);
+                match storage::add_meal_plan_items(&scope_id, &ids) {
                     Ok(_) => tool_text(&json!({ "added": ids })),
                     Err(e) => tool_error(format!("Failed to add to meal plan: {e}")),
                 }
@@ -953,7 +1045,8 @@ async fn tools_call(
                 let Some(rid) = args.get("recipe_id").and_then(Value::as_str) else {
                     return Err(RpcError::params("Missing required argument: recipe_id"));
                 };
-                match storage::delete_meal_plan_item(&c.id, rid) {
+                let scope_id = storage::resolve_household_scope(&c.id);
+                match storage::delete_meal_plan_item(&scope_id, rid) {
                     Ok(deleted) => tool_text(&json!({ "removed": deleted > 0, "recipe_id": rid })),
                     Err(e) => tool_error(format!("Failed to remove from meal plan: {e}")),
                 }
@@ -962,7 +1055,8 @@ async fn tools_call(
         "get_shopping_list" => match require_auth(caller) {
             Err(e) => e,
             Ok(c) => {
-                let items = storage::read_shopping_list(&c.id).unwrap_or_default();
+                let scope_id = storage::resolve_household_scope(&c.id);
+                let items = storage::read_shopping_list(&scope_id).unwrap_or_default();
                 tool_text(&serde_json::to_value(items).unwrap_or(json!([])))
             }
         },
@@ -991,7 +1085,8 @@ async fn tools_call(
                     None,
                     "metric",
                 );
-                let _ = storage::save_shopping_list(&c.id, &items);
+                let scope_id = storage::resolve_household_scope(&c.id);
+                let _ = storage::save_shopping_list(&scope_id, &items);
                 tool_text(&serde_json::to_value(items).unwrap_or(json!([])))
             }
         },
@@ -1055,6 +1150,221 @@ async fn tools_call(
                 let search = args.get("search").and_then(Value::as_str);
                 let entries = state.log_buffer.get_entries(limit, level, None, search);
                 tool_text(&json!({ "entries": entries, "count": entries.len() }))
+            }
+        },
+        "search_by_ingredients" => {
+            let have: Vec<String> = args
+                .get("ingredients")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if have.is_empty() {
+                return Err(RpcError::params("Provide at least one ingredient"));
+            }
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(15)
+                .clamp(1, 50) as usize;
+            let uid = caller.map(|c| c.id.as_str());
+            let mut scored: Vec<(usize, f64, Value)> = Vec::new();
+            for r in storage::list_recipes_for_user(uid) {
+                let mut matched = Vec::new();
+                for h in &have {
+                    if r.ingredients.iter().any(|i| i.to_lowercase().contains(h)) {
+                        matched.push(h.clone());
+                    }
+                }
+                if matched.is_empty() {
+                    continue;
+                }
+                let ratio = matched.len() as f64 / r.ingredients.len().max(1) as f64;
+                scored.push((
+                    matched.len(),
+                    ratio,
+                    json!({
+                        "id": r.id,
+                        "title": r.title,
+                        "tags": r.tags,
+                        "matched_count": matched.len(),
+                        "total_ingredients": r.ingredients.len(),
+                        "matched": matched
+                    }),
+                ));
+            }
+            scored.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            let matches: Vec<Value> = scored.into_iter().take(limit).map(|x| x.2).collect();
+            tool_text(&json!({ "matches": matches, "count": matches.len() }))
+        }
+        "get_tags" => {
+            let uid = caller.map(|c| c.id.as_str());
+            let mut counts: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for r in storage::list_recipes_for_user(uid) {
+                for t in r.tags {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        *counts.entry(trimmed.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+            let tags: Vec<Value> = counts
+                .into_iter()
+                .map(|(name, count)| json!({ "name": name, "count": count }))
+                .collect();
+            tool_text(&json!({ "tags": tags, "count": tags.len() }))
+        }
+        "rename_tag" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(from_tag) = args
+                    .get("from_tag")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: from_tag"));
+                };
+                let Some(to_tag) = args
+                    .get("to_tag")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: to_tag"));
+                };
+                let mut updated = 0usize;
+                for r in storage::list_recipes_for_user(Some(&c.id)) {
+                    if r.owner_id != c.id && !c.is_admin {
+                        continue;
+                    }
+                    if !r.tags.iter().any(|t| t.eq_ignore_ascii_case(from_tag)) {
+                        continue;
+                    }
+                    if let Some(mut full) = storage::read_recipe(&r.id) {
+                        let mut new_tags: Vec<String> = Vec::new();
+                        for t in full.tags {
+                            let target = if t.eq_ignore_ascii_case(from_tag) {
+                                to_tag.to_string()
+                            } else {
+                                t
+                            };
+                            if !new_tags.iter().any(|e| e.eq_ignore_ascii_case(&target)) {
+                                new_tags.push(target);
+                            }
+                        }
+                        full.tags = new_tags;
+                        if storage::save_recipe(&full).is_ok() {
+                            updated += 1;
+                        }
+                    }
+                }
+                tool_text(&json!({
+                    "from_tag": from_tag,
+                    "to_tag": to_tag,
+                    "updated_recipes": updated
+                }))
+            }
+        },
+        "suggest_meal_plan" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let count = args
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5)
+                    .clamp(1, 14) as usize;
+                let tag_filter = args
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty());
+                let summaries: std::collections::HashMap<String, storage::RecipeCookSummary> =
+                    storage::get_user_cook_summaries(&c.id)
+                        .into_iter()
+                        .map(|s| (s.recipe_id.clone(), s))
+                        .collect();
+                let mut candidates: Vec<(i64, Value)> = storage::list_recipes_for_user(Some(&c.id))
+                    .into_iter()
+                    .filter(|r| {
+                        if let Some(ref tf) = tag_filter {
+                            r.tags.iter().any(|t| t.to_lowercase() == *tf)
+                        } else {
+                            true
+                        }
+                    })
+                    .map(|r| {
+                        let sum = summaries.get(&r.id);
+                        let last_made = sum.map(|s| s.last_made_at).unwrap_or(0);
+                        let avg_rating = sum.and_then(|s| s.avg_rating);
+                        let mut score: i64 = 0;
+                        if r.favorite {
+                            score += 100;
+                        }
+                        if let Some(ar) = avg_rating {
+                            score += (ar * 20.0) as i64;
+                        }
+                        if last_made == 0 {
+                            score += 50; // Never cooked yet
+                        }
+                        // Prefer least-recently-made
+                        let recency_penalty = last_made / 86_400;
+                        (
+                            score - recency_penalty,
+                            json!({
+                                "id": r.id,
+                                "title": r.title,
+                                "tags": r.tags,
+                                "favorite": r.favorite,
+                                "cook_count": sum.map(|s| s.cook_count).unwrap_or(0),
+                                "last_made_at": sum.map(|s| s.last_made_at),
+                                "avg_rating": avg_rating
+                            }),
+                        )
+                    })
+                    .collect();
+                candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+                let suggestions: Vec<Value> =
+                    candidates.into_iter().take(count).map(|x| x.1).collect();
+                tool_text(&json!({ "suggestions": suggestions, "count": suggestions.len() }))
+            }
+        },
+        "log_recipe_cooked" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                if storage::read_recipe_for_user(id, Some(&c.id)).is_none() {
+                    return Ok(rpc_tool_not_found(id));
+                }
+                let rating = args.get("rating").and_then(Value::as_i64).map(|r| r as i32);
+                let note = args.get("note").and_then(Value::as_str).unwrap_or("");
+                match storage::add_cook_log(id, &c.id, rating, note) {
+                    Ok(entry) => tool_text(&serde_json::to_value(entry).unwrap_or(Value::Null)),
+                    Err(e) => tool_error(format!("Failed to log cook event: {e}")),
+                }
+            }
+        },
+        "get_cook_history" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                if let Some(id) = args.get("id").and_then(Value::as_str) {
+                    let entries = storage::list_cook_logs(id, &c.id);
+                    tool_text(&json!({ "id": id, "entries": entries }))
+                } else {
+                    let summaries = storage::get_user_cook_summaries(&c.id);
+                    tool_text(&json!({ "summaries": summaries }))
+                }
             }
         },
         other => {

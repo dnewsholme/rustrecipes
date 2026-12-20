@@ -602,4 +602,90 @@ export const api = {
       method: 'POST',
     });
   },
+
+  // #1 Connected OAuth Apps
+  async getAdminOAuthClients(): Promise<{ clients: any[] }> {
+    return request<{ clients: any[] }>('/admin/oauth/clients');
+  },
+
+  async revokeAdminOAuthClient(id: string): Promise<void> {
+    await request<void>(`/admin/oauth/clients/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // #9 MCP Activity Feed
+  async getAdminMcpActivity(params: {
+    limit?: number;
+    event_type?: string;
+    q?: string;
+  } = {}): Promise<{ entries: any[]; count: number }> {
+    const qs = new URLSearchParams();
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.event_type) qs.set('event_type', params.event_type);
+    if (params.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ entries: any[]; count: number }>(`/admin/mcp/activity${suffix}`);
+  },
+
+  // #3 Recipe Share Links
+  async createRecipeShare(id: string, ttl_days = 7): Promise<{ share: any; token: string; url: string }> {
+    return request<{ share: any; token: string; url: string }>(
+      `/recipes/${encodeURIComponent(id)}/shares`,
+      { method: 'POST', body: JSON.stringify({ ttl_days }) }
+    );
+  },
+
+  async listRecipeShares(id: string): Promise<{ shares: any[] }> {
+    return request<{ shares: any[] }>(`/recipes/${encodeURIComponent(id)}/shares`);
+  },
+
+  async deleteRecipeShare(id: string, shareId: string): Promise<void> {
+    await request<void>(
+      `/recipes/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  // #4 Cook Log & Ratings
+  async getCookLog(id: string): Promise<{ entries: any[] }> {
+    return request<{ entries: any[] }>(`/recipes/${encodeURIComponent(id)}/cook-log`);
+  },
+
+  async addCookLog(id: string, rating: number | null, note: string): Promise<any> {
+    return request<any>(`/recipes/${encodeURIComponent(id)}/cook-log`, {
+      method: 'POST',
+      body: JSON.stringify({ rating, note }),
+    });
+  },
+
+  async deleteCookLog(id: string, logId: string): Promise<void> {
+    await request<void>(
+      `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  // #6 Shared Household
+  async getHousehold(): Promise<{ household: any | null }> {
+    return request<{ household: any | null }>('/household');
+  },
+
+  async createHousehold(name: string): Promise<{ household: any }> {
+    return request<{ household: any }>('/household', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  },
+
+  async joinHousehold(invite_code: string): Promise<{ household: any }> {
+    return request<{ household: any }>('/household/join', {
+      method: 'POST',
+      body: JSON.stringify({ invite_code }),
+    });
+  },
+
+  async leaveHousehold(): Promise<void> {
+    await request<void>('/household/leave', { method: 'POST' });
+  },
 };

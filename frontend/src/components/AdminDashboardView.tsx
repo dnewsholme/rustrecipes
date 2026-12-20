@@ -222,8 +222,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   }, []);
 
+  const [oauthClients, setOauthClients] = useState<any[]>([]);
+  const [mcpActivity, setMcpActivity] = useState<any[]>([]);
+  const [loadingMcpExtra, setLoadingMcpExtra] = useState(false);
+
+  const loadMcpExtras = useCallback(async () => {
+    setLoadingMcpExtra(true);
+    try {
+      const [clientsRes, activityRes] = await Promise.all([
+        api.getAdminOAuthClients(),
+        api.getAdminMcpActivity({ limit: 50 }),
+      ]);
+      setOauthClients(clientsRes.clients || []);
+      setMcpActivity(activityRes.entries || []);
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load MCP OAuth & activity');
+    } finally {
+      setLoadingMcpExtra(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'overview' || activeTab === 'mcp') loadSystemInfo();
+    if (activeTab === 'mcp') loadMcpExtras();
     if (activeTab === 'users') loadUsers();
     if (activeTab === 'oidc') loadSettings();
     if (activeTab === 'logs') {
@@ -232,7 +253,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
     if (activeTab === 'exports') loadBackups();
     if (activeTab === 'jobs') loadJobs();
-  }, [activeTab, logsSubTab, loadSystemInfo, loadUsers, loadSettings, loadLogs, loadAuditLogs, loadBackups, loadJobs]);
+  }, [activeTab, logsSubTab, loadSystemInfo, loadMcpExtras, loadUsers, loadSettings, loadLogs, loadAuditLogs, loadBackups, loadJobs]);
 
   useEffect(() => {
     if (activeTab !== 'logs' || logsSubTab !== 'app' || !autoRefreshLogs) return;
@@ -1271,13 +1292,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
 
           <div style={cardStyle}>
-            <h4 style={{ margin: '0 0 0.65rem' }}>Available MCP Tools (18)</h4>
+            <h4 style={{ margin: '0 0 0.65rem' }}>Available MCP Tools (25)</h4>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', fontSize: '0.8rem' }}>
               {[
-                'list_recipes', 'get_recipe', 'create_recipe', 'update_recipe', 'delete_recipe',
+                'list_recipes', 'get_recipe', 'create_recipe', 'update_recipe', 'bulk_update_recipes', 'delete_recipe',
                 'toggle_favorite', 'get_recipe_notes', 'save_recipe_notes',
-                'get_meal_plan', 'add_to_meal_plan', 'remove_from_meal_plan',
+                'get_meal_plan', 'add_to_meal_plan', 'remove_from_meal_plan', 'suggest_meal_plan',
                 'get_shopping_list', 'generate_shopping_list',
+                'search_by_ingredients', 'get_tags', 'rename_tag',
+                'log_recipe_cooked', 'get_cook_history',
                 'get_cooking_temps', 'get_spices', 'import_recipe_from_url',
                 'get_system_info (admin)', 'get_application_logs (admin)',
               ].map((t) => (
@@ -1294,6 +1317,106 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </code>
               ))}
             </div>
+          </div>
+
+          {/* Connected OAuth Apps (#1) */}
+          <div style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <h4 style={{ margin: 0 }}>Connected OAuth Apps ({oauthClients.length})</h4>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadMcpExtras} disabled={loadingMcpExtra}>
+                <RefreshCw size={14} /> Refresh
+              </button>
+            </div>
+            {oauthClients.length === 0 ? (
+              <div style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>No OAuth MCP clients registered yet.</div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
+                      <th style={{ padding: '0.45rem 0.5rem' }}>Client</th>
+                      <th style={{ padding: '0.45rem 0.5rem' }}>Active Tokens</th>
+                      <th style={{ padding: '0.45rem 0.5rem' }}>Last Token</th>
+                      <th style={{ padding: '0.45rem 0.5rem', textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {oauthClients.map((c: any) => (
+                      <tr key={c.client_id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '0.5rem' }}>
+                          <div style={{ fontWeight: 600 }}>{c.client_name}</div>
+                          <code style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{c.client_id}</code>
+                        </td>
+                        <td style={{ padding: '0.5rem' }}>{c.active_token_count}</td>
+                        <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>
+                          {c.last_token_issued_at ? new Date(c.last_token_issued_at * 1000).toLocaleString() : 'Never'}
+                        </td>
+                        <td style={{ padding: '0.5rem', textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={async () => {
+                              try {
+                                await api.revokeAdminOAuthClient(c.client_id);
+                                showNotice('ok', `Revoked OAuth client "${c.client_name}".`);
+                                loadMcpExtras();
+                              } catch (err: any) {
+                                showNotice('err', err.message || 'Failed to revoke client');
+                              }
+                            }}
+                          >
+                            Revoke
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* MCP Activity Feed (#9) */}
+          <div style={cardStyle}>
+            <h4 style={{ margin: '0 0 0.75rem' }}>Recent MCP Activity ({mcpActivity.length})</h4>
+            {mcpActivity.length === 0 ? (
+              <div style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>No MCP tool calls recorded yet.</div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>Time</th>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>Tool</th>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>Auth</th>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>Status</th>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>Duration</th>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mcpActivity.map((ev: any) => (
+                      <tr key={ev.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                        <td style={{ padding: '0.4rem 0.5rem', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                          {new Date(ev.timestamp * 1000).toLocaleString()}
+                        </td>
+                        <td style={{ padding: '0.4rem 0.5rem' }}><code>{ev.tool_name || ev.event_type}</code></td>
+                        <td style={{ padding: '0.4rem 0.5rem' }}>{ev.auth_method}</td>
+                        <td style={{ padding: '0.4rem 0.5rem' }}>
+                          <span style={{ color: ev.status === 'ok' ? '#10b981' : '#ef4444', fontWeight: 600 }}>
+                            {ev.status}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.4rem 0.5rem', color: 'var(--text-secondary)' }}>
+                          {ev.elapsed_ms != null ? `${ev.elapsed_ms}ms` : '—'}
+                        </td>
+                        <td style={{ padding: '0.4rem 0.5rem', color: 'var(--text-secondary)' }}>{ev.summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

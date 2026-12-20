@@ -2015,6 +2015,7 @@ async fn main() {
         .route("/cooking-temps/", get(default_index))
         .route("/recipe/{id}", get(default_index))
         .route("/recipe/{id}/edit", get(default_index))
+        .route("/share/{token}", get(default_index))
         .route("/admin", get(default_index))
         .route("/admin/", get(default_index))
         .route("/about", get(default_index))
