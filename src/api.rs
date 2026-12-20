@@ -62,6 +62,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/import/paprika", post(crate::import_paprika))
         .route("/uploads/image", post(crate::upload_image))
         .route("/uploads/csv", post(crate::upload_csv))
+        .route("/images/thumb/{filename}", get(get_image_thumbnail))
         .route(
             "/shopping-list",
             get(get_shopping_list)
@@ -1786,6 +1787,23 @@ pub async fn admin_reset_password(
 // ---------------------------------------------------------------------------
 // REST favorite toggle
 // ---------------------------------------------------------------------------
+
+pub async fn get_image_thumbnail(Path(filename): Path<String>) -> ApiResult<Response> {
+    let fname = filename.clone();
+    let bytes = blocking(move || storage::generate_or_get_thumbnail(&fname))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput => ApiError::BadRequest(e.to_string()),
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(format!("Failed to generate thumbnail: {e}")),
+        })?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/webp")
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .body(axum::body::Body::from(bytes))
+        .map_err(|e| ApiError::Internal(format!("Failed to build thumbnail response: {e}")))
+}
 
 pub async fn toggle_recipe_favorite_api(
     user: CurrentUser,

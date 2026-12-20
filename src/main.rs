@@ -2056,6 +2056,7 @@ async fn main() {
         .fallback(spa_fallback)
         .with_state(state)
         .layer(axum::middleware::from_fn(add_security_headers))
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn(csrf_header_check))
         .layer(TraceLayer::new_for_http())
         .layer(DefaultBodyLimit::max(1024 * 1024 * 250)); // 250 MB limit
@@ -2130,7 +2131,9 @@ pub(crate) fn is_cookie_secure() -> bool {
 }
 
 async fn add_security_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
     let mut response = next.run(req).await;
+    let is_success = response.status().is_success();
     let headers = response.headers_mut();
     headers.insert(
         "X-Frame-Options",
@@ -2147,6 +2150,17 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
     headers.insert("Content-Security-Policy", axum::http::HeaderValue::from_static(
         "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self' https: http:;"
     ));
+    if is_success
+        && !headers.contains_key(axum::http::header::CACHE_CONTROL)
+        && (path.contains("/assets/")
+            || path.contains("/uploads/")
+            || path.contains("/images/thumb/"))
+    {
+        headers.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
     response
 }
 

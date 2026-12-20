@@ -1,7 +1,7 @@
 import React from 'react';
 import { Star, Clock, Utensils } from 'lucide-react';
 import type { Recipe } from '../types';
-import { resolveMediaUrl, getAppBase } from '../api';
+import { resolveMediaUrl, resolveThumbUrl, getAppBase } from '../api';
 
 interface RecipeCardProps {
   recipe: Recipe;
@@ -12,7 +12,7 @@ interface RecipeCardProps {
   onToggleSelect?: (id: string) => void;
 }
 
-export const RecipeCard: React.FC<RecipeCardProps> = ({
+export const RecipeCard: React.FC<RecipeCardProps> = React.memo(({
   recipe,
   onSelect,
   onToggleFavorite,
@@ -22,9 +22,11 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
 }) => {
   const [showAllTags, setShowAllTags] = React.useState(false);
   const [imgError, setImgError] = React.useState(false);
+  const [useFullFallback, setUseFullFallback] = React.useState(false);
 
   React.useEffect(() => {
     setImgError(false);
+    setUseFullFallback(false);
   }, [recipe.image]);
 
   const cardTags = (recipe.tags || []).map((t) => t.toLowerCase());
@@ -75,12 +77,19 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
       <div style={{ position: 'relative', width: '100%', height: 196, background: 'var(--bg-secondary)', overflow: 'hidden' }}>
         {recipe.image && !imgError ? (
           <img
-            src={resolveMediaUrl(recipe.image)}
+            src={useFullFallback ? resolveMediaUrl(recipe.image) : resolveThumbUrl(recipe.image)}
             alt={recipe.title}
             style={{ width: '100%', height: '100%', objectFit: 'cover', transition: 'transform 0.3s ease' }}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
+            onError={() => {
+              if (!useFullFallback) {
+                setUseFullFallback(true);
+              } else {
+                setImgError(true);
+              }
+            }}
           />
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
@@ -215,4 +224,4 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
       </div>
     </div>
   );
-};
+});

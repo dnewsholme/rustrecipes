@@ -38,6 +38,12 @@ pub fn db_init(
     let _ = std::fs::create_dir_all("target");
 
     let conn = rusqlite::Connection::open(get_db_path())?;
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size = -16000;",
+    );
 
     // Create users table
     conn.execute(
@@ -685,7 +691,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         let favorite_int: i32 = row.get(13)?;
         let owner_email: Option<String> = row.get(16)?;
 
-        let mut recipe = Recipe {
+        let recipe = Recipe {
             id: row.get(0)?,
             title: row.get(1)?,
             description: row.get(2)?,
@@ -706,11 +712,6 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
             owner_email,
             ..Default::default()
         };
-
-        let parser = Parser::new(&recipe.markdown);
-        let mut html_output = String::new();
-        html::push_html(&mut html_output, parser);
-        recipe.html = Some(ammonia::clean(&html_output));
 
         Ok(recipe)
     };
@@ -1867,6 +1868,12 @@ pub fn export_all_recipes_zip() -> Result<Vec<u8>, Box<dyn std::error::Error + S
     let recipes = list_recipes_for_user(None);
     // For full admin export, query every recipe regardless of visibility
     let conn = rusqlite::Connection::open(get_db_path())?;
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size = -16000;",
+    );
     let mut stmt = conn.prepare("SELECT id FROM recipes ORDER BY title ASC")?;
     let ids: Vec<String> = stmt
         .query_map([], |row| row.get(0))?
@@ -2095,6 +2102,12 @@ pub fn save_recipe_notes(
 
 pub fn export_user_data(user_id: &str) -> Result<crate::models::UserDataExport, rusqlite::Error> {
     let conn = rusqlite::Connection::open(get_db_path())?;
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size = -16000;",
+    );
     let user = find_user_by_id(user_id);
     let recipes = list_recipes_for_user(Some(user_id))
         .into_iter()
@@ -2157,6 +2170,54 @@ pub fn process_image(data: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>>
     let mut cursor = Cursor::new(&mut buf);
     img.write_to(&mut cursor, ImageFormat::WebP)?;
 
+    Ok(buf)
+}
+
+/// Generates (or serves from cache) a 480px-max WebP thumbnail for a local upload filename.
+/// Leaves the full-resolution image in `data/uploads/` untouched for detail/hero views.
+pub fn generate_or_get_thumbnail(filename: &str) -> Result<Vec<u8>, std::io::Error> {
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid image filename",
+        ));
+    }
+
+    let thumbs_dir = std::path::Path::new("data/uploads/thumbs");
+    let thumb_path = thumbs_dir.join(format!("{filename}.webp"));
+    if thumb_path.is_file() {
+        return std::fs::read(&thumb_path);
+    }
+
+    let src_path = std::path::Path::new("data/uploads").join(filename);
+    if !src_path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Image not found",
+        ));
+    }
+
+    let src_bytes = std::fs::read(&src_path)?;
+    let img = image::load_from_memory(&src_bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let (w, h) = img.dimensions();
+    let thumb = if w > 480 || h > 480 {
+        img.resize(480, 480, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+
+    let mut buf = Vec::new();
+    thumb
+        .write_to(&mut Cursor::new(&mut buf), ImageFormat::WebP)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    let _ = std::fs::create_dir_all(thumbs_dir);
+    let _ = std::fs::write(&thumb_path, &buf);
     Ok(buf)
 }
 

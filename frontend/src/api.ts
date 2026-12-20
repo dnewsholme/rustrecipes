@@ -97,6 +97,20 @@ export function resolveMediaUrl(url: string | null | undefined): string {
   return path;
 }
 
+/**
+ * Returns a 480px WebP thumbnail URL for local uploads (keeping full-res for detail/hero views),
+ * or falls back to resolveMediaUrl for external/data URLs.
+ */
+export function resolveThumbUrl(url: string | null | undefined): string {
+  const full = resolveMediaUrl(url);
+  if (!full || full.startsWith('data:')) return full;
+  const uploadMatch = full.match(/\/uploads\/([^/?#]+)$/);
+  if (uploadMatch && uploadMatch[1]) {
+    return `${getApiBase()}/images/thumb/${encodeURIComponent(uploadMatch[1])}`;
+  }
+  return full;
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {

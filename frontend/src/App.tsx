@@ -328,13 +328,17 @@ export const App: React.FC = () => {
   };
 
   const handleToggleFavorite = async (id: string) => {
+    // Optimistically flip immediately for snappy feedback; revert on failure.
+    setRecipes((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, favorite: !r.favorite } : r))
+    );
     try {
       await api.toggleFavorite(id);
+    } catch (err) {
+      console.error('Failed to toggle favorite', err);
       setRecipes((prev) =>
         prev.map((r) => (r.id === id ? { ...r, favorite: !r.favorite } : r))
       );
-    } catch (err) {
-      console.error('Failed to toggle favorite', err);
     }
   };
 
@@ -589,6 +593,8 @@ export const App: React.FC = () => {
                     src={resolveMediaUrl(featured.image)}
                     alt={featured.title}
                     className="featured-hero-img"
+                    decoding="async"
+                    fetchPriority="high"
                     referrerPolicy="no-referrer"
                   />
                   <div className="featured-hero-overlay">
