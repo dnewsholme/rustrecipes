@@ -51,21 +51,15 @@ test.describe('Multi-User Isolation', () => {
 
     // Go to home and add it to User A's meal planner
     await pageA.goto('/');
-    
-    // Expand meal planner if collapsed
-    const plannerContentA = pageA.locator('#meal-planner-content');
-    const toggleBtnA = pageA.locator('#toggle-meal-planner-collapse');
-    if (await toggleBtnA.isVisible() && await plannerContentA.isHidden()) {
-      await toggleBtnA.click();
-    }
 
     // Add recipe to planned meals
     const checkboxA = pageA.locator(`.recipe-select-checkbox[value="${userARecipeId}"]`);
     await checkboxA.check();
     await pageA.locator('button:has-text("Add to Planned Meals")').click();
 
-    // Verify it exists in User A's planner
-    const plannedItemsA = pageA.locator('#meal-planner-list li.meal-planner-item');
+    // Verify it exists in User A's planner on /meal-plan
+    await pageA.goto('/meal-plan');
+    const plannedItemsA = pageA.locator('.meal-plan-card');
     await expect(plannedItemsA).toHaveCount(1);
     await expect(plannedItemsA.first()).toContainText('User A Recipe');
 
@@ -77,16 +71,12 @@ test.describe('Multi-User Isolation', () => {
     await registerAndLogin(pageB, userBEmail);
     await expect(pageB.locator('header')).toContainText(userBEmail);
 
-    // Verify User B's meal planner is COMPLETELY EMPTY (No leak of User A's meal planner)
-    const plannerContentB = pageB.locator('#meal-planner-content');
-    const toggleBtnB = pageB.locator('#toggle-meal-planner-collapse');
-    if (await toggleBtnB.isVisible() && await plannerContentB.isHidden()) {
-      await toggleBtnB.click();
-    }
-    const plannedItemsB = pageB.locator('#meal-planner-list li.meal-planner-item');
+    // Verify User B's meal planner on /meal-plan is COMPLETELY EMPTY (No leak of User A's meal planner)
+    await pageB.goto('/meal-plan');
+    const plannedItemsB = pageB.locator('.meal-plan-card');
     await expect(plannedItemsB).toHaveCount(0);
-    const mealListB = pageB.locator('#meal-planner-list');
-    await expect(mealListB).toContainText('No meals planned yet');
+
+    await pageB.goto('/');
 
     // Verify User B does NOT see User A's recipe by default (since public recipes from others are filtered out)
     const recipeCardB = pageB.locator(`.recipe-card:has-text("User A Recipe")`).first();
