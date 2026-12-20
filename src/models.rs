@@ -320,4 +320,17 @@ mod tests {
         assert_eq!(recipe.youtube_id(), None);
         assert!(!recipe.has_video());
     }
+
+    #[test]
+    fn test_recipe_helpers_and_defaults() {
+        let mut recipe = Recipe::default();
+        assert!(!recipe.has_video());
+        assert!(!recipe.has_combustion());
+
+        recipe.combustion_csv = Some("data/uploads/probe.csv".to_string());
+        assert!(recipe.has_combustion());
+
+        recipe.combustion_csv = Some("   ".to_string());
+        assert!(!recipe.has_combustion());
+    }
 }

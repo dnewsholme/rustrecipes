@@ -2522,4 +2522,58 @@ mod tests {
             .unwrap();
         assert_eq!(meal_count, 0);
     }
+
+    #[test]
+    fn test_settings_audit_log_backups_zip_and_thumb_validation() {
+        db_init("", "admin@example.com").unwrap();
+
+        // Settings CRUD
+        set_setting("cov_test_key", "cov_value").unwrap();
+        assert_eq!(get_setting("cov_test_key").as_deref(), Some("cov_value"));
+        delete_setting("cov_test_key").unwrap();
+        assert!(get_setting("cov_test_key").is_none());
+
+        // Audit log append & list
+        append_audit_log(
+            Some("u1"),
+            Some("admin@example.com"),
+            "cov.action",
+            Some("detail text"),
+        )
+        .unwrap();
+        let logs = list_audit_logs(20);
+        assert!(logs.iter().any(|l| l.action == "cov.action"));
+
+        // System stats
+        let stats = get_system_stats();
+        assert!(!stats.sqlite_version.is_empty());
+
+        // Backup path traversal rejections
+        assert!(resolve_db_backup_path("../etc/passwd").is_err());
+        assert!(resolve_db_backup_path("bad/name.db").is_err());
+        assert!(delete_db_backup("../evil.db").is_err());
+        assert!(delete_db_backup("not_a_db.txt").is_err());
+
+        // Create, list, resolve, delete backup
+        let info = create_db_backup().unwrap();
+        assert!(info.filename.ends_with(".db"));
+        assert!(resolve_db_backup_path(&info.filename).is_ok());
+        assert!(
+            list_db_backups()
+                .iter()
+                .any(|b| b.filename == info.filename)
+        );
+        assert!(delete_db_backup(&info.filename).unwrap());
+
+        // Export & re-import recipes ZIP
+        let zip_bytes = export_all_recipes_zip().unwrap();
+        let admin_id = list_users().into_iter().next().unwrap().id;
+        let summary = import_all_recipes_zip(&zip_bytes, &admin_id).unwrap();
+        assert_eq!(summary.failed, 0);
+
+        // Thumbnail path traversal & missing file
+        assert!(generate_or_get_thumbnail("../secret.png").is_err());
+        assert!(generate_or_get_thumbnail("").is_err());
+        assert!(generate_or_get_thumbnail("does-not-exist-12345.webp").is_err());
+    }
 }

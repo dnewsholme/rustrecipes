@@ -122,4 +122,80 @@ mod tests {
         assert!(!limiter.allow("ip1"));
         assert!(limiter.allow("ip2"));
     }
+
+    #[tokio::test]
+    async fn test_rate_limit_middleware_blocks_excess_auth_and_mcp() {
+        use axum::{Router, body::Body, routing::post};
+        use tower::ServiceExt;
+
+        let auth_lim = RateLimiter::new(1, 60);
+        let api_lim = RateLimiter::new(1, 60);
+        let app = Router::new()
+            .route("/api/v1/auth/login", post(|| async { "ok" }))
+            .route("/mcp", post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(move |req, next| {
+                let a = auth_lim.clone();
+                let b = api_lim.clone();
+                rate_limit_middleware(req, next, a, b)
+            }));
+
+        // First login succeeds
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header("x-forwarded-for", "1.2.3.4, 5.6.7.8")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        // Second login from same IP is 429
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header("x-forwarded-for", "1.2.3.4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(r2.headers().get(header::RETRY_AFTER).unwrap(), "60");
+
+        // MCP uses separate limiter and supports x-real-ip
+        let m1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("x-real-ip", "9.9.9.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(m1.status(), StatusCode::OK);
+
+        let m2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("x-real-ip", "9.9.9.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(m2.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
 }

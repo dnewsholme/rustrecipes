@@ -863,3 +863,343 @@ async fn tools_call(
 fn rpc_tool_not_found(id: &str) -> Value {
     tool_error(format!("Recipe not found: {id}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, http::Request, routing::post};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn mcp_test_state() -> AppState {
+        let _ = storage::db_init("", "admin@example.com");
+        let rp_origin = url::Url::parse("http://localhost:3000").unwrap();
+        let webauthn = std::sync::Arc::new(
+            webauthn_rs::WebauthnBuilder::new("localhost", &rp_origin)
+                .unwrap()
+                .build()
+                .unwrap(),
+        );
+        AppState {
+            key: axum_extra::extract::cookie::Key::generate(),
+            password_hash: String::new(),
+            app_base: "",
+            google_oauth: None,
+            oidc: None,
+            webauthn,
+            reg_states: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+            auth_states: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+            api_token: Some("mcp-test-tok".to_string()),
+            log_buffer: crate::logs::LogBuffer::new(100),
+        }
+    }
+
+    async fn call_mcp(app: &Router, auth: Option<&str>, payload: Value) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Content-Type", "application/json");
+        if let Some(a) = auth {
+            builder = builder.header("Authorization", a);
+        }
+        let req = builder.body(Body::from(payload.to_string())).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let val = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, val)
+    }
+
+    #[tokio::test]
+    async fn test_mcp_protocol_errors_and_notifications() {
+        let state = mcp_test_state();
+        let app = Router::new()
+            .route("/mcp", post(handle_mcp).get(mcp_get_not_allowed))
+            .with_state(state);
+
+        // GET /mcp -> 405
+        let get_res = app
+            .clone()
+            .oneshot(Request::builder().uri("/mcp").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // Invalid JSON -> PARSE_ERROR
+        let bad_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .body(Body::from("{not json"))
+            .unwrap();
+        let bad_res = app.clone().oneshot(bad_req).await.unwrap();
+        let bad_bytes = bad_res.into_body().collect().await.unwrap().to_bytes();
+        let bad_json: Value = serde_json::from_slice(&bad_bytes).unwrap();
+        assert_eq!(bad_json["error"]["code"], PARSE_ERROR);
+
+        // Batch request -> INVALID_REQUEST
+        let (_, batch) = call_mcp(&app, None, json!([{"jsonrpc": "2.0"}])).await;
+        assert_eq!(batch["error"]["code"], INVALID_REQUEST);
+
+        // Missing method -> INVALID_REQUEST
+        let (_, no_method) = call_mcp(&app, None, json!({"jsonrpc": "2.0", "id": 1})).await;
+        assert_eq!(no_method["error"]["code"], INVALID_REQUEST);
+
+        // Notification (no id) -> 202 Accepted
+        let (st, _) = call_mcp(
+            &app,
+            None,
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+
+        // ping
+        let (_, ping) = call_mcp(
+            &app,
+            None,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        )
+        .await;
+        assert!(ping["result"].is_object());
+
+        // Unknown method -> METHOD_NOT_FOUND
+        let (_, unk) = call_mcp(
+            &app,
+            None,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "bogus/method"}),
+        )
+        .await;
+        assert_eq!(unk["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_full_recipe_notes_mealplan_shopping_and_admin_tools() {
+        let state = mcp_test_state();
+        state.log_buffer.push("INFO", "mcp_test", "hello mcp log");
+        let app = Router::new()
+            .route("/mcp", post(handle_mcp))
+            .with_state(state);
+        let auth = Some("Bearer mcp-test-tok");
+
+        // create_recipe
+        let (_, created) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "create_recipe",
+                    "arguments": {
+                        "title": "MCP Coverage Toast",
+                        "ingredients": ["2 slices bread", "10 g butter"],
+                        "markdown": "Toast bread and butter.",
+                        "tags": ["breakfast"],
+                        "servings": 1,
+                        "prep_time": "2 min",
+                        "cook_time": "3 min"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(created["result"]["isError"], false);
+        let text = created["result"]["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        let rid = parsed["id"].as_str().unwrap().to_string();
+
+        // get_recipe
+        let (_, got) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "get_recipe", "arguments": { "id": rid } }
+            }),
+        )
+        .await;
+        assert_eq!(got["result"]["isError"], false);
+
+        // update_recipe
+        let (_, upd) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "update_recipe", "arguments": { "id": rid, "description": "Crispy!" } }
+            }),
+        )
+        .await;
+        assert_eq!(upd["result"]["isError"], false);
+
+        // toggle_favorite
+        let (_, fav) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": { "name": "toggle_favorite", "arguments": { "id": rid } }
+            }),
+        )
+        .await;
+        assert_eq!(fav["result"]["isError"], false);
+
+        // save & get notes
+        let (_, sn) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": { "name": "save_recipe_notes", "arguments": { "id": rid, "notes": "Use sourdough" } }
+            }),
+        )
+        .await;
+        assert_eq!(sn["result"]["isError"], false);
+        let (_, gn) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": { "name": "get_recipe_notes", "arguments": { "id": rid } }
+            }),
+        )
+        .await;
+        assert_eq!(gn["result"]["isError"], false);
+
+        // meal plan add/get/remove
+        let (_, mp_add) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": "add_to_meal_plan", "arguments": { "recipe_ids": [rid] } }
+            }),
+        )
+        .await;
+        assert_eq!(mp_add["result"]["isError"], false);
+        let (_, mp_get) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": { "name": "get_meal_plan", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(mp_get["result"]["isError"], false);
+        let (_, mp_rm) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": { "name": "remove_from_meal_plan", "arguments": { "recipe_id": rid } }
+            }),
+        )
+        .await;
+        assert_eq!(mp_rm["result"]["isError"], false);
+
+        // shopping list generate & get
+        let (_, sl_gen) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": { "name": "generate_shopping_list", "arguments": { "recipe_ids": [rid] } }
+            }),
+        )
+        .await;
+        assert_eq!(sl_gen["result"]["isError"], false);
+        let (_, sl_get) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": { "name": "get_shopping_list", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(sl_get["result"]["isError"], false);
+
+        // temps & spices
+        let (_, temps) = call_mcp(
+            &app,
+            None,
+            json!({
+                "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                "params": { "name": "get_cooking_temps", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(temps["result"]["isError"], false);
+        let (_, spices) = call_mcp(
+            &app,
+            None,
+            json!({
+                "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                "params": { "name": "get_spices", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(spices["result"]["isError"], false);
+
+        // admin tools
+        let (_, sys) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+                "params": { "name": "get_system_info", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(sys["result"]["isError"], false);
+        let (_, logs) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 15, "method": "tools/call",
+                "params": { "name": "get_application_logs", "arguments": { "limit": 10, "level": "INFO" } }
+            }),
+        )
+        .await;
+        assert_eq!(logs["result"]["isError"], false);
+
+        // list_recipes with filters & delete_recipe
+        let (_, listed) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 16, "method": "tools/call",
+                "params": { "name": "list_recipes", "arguments": { "search": "Toast", "tag": "breakfast", "favorites_only": true } }
+            }),
+        )
+        .await;
+        assert_eq!(listed["result"]["isError"], false);
+
+        let (_, del) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+                "params": { "name": "delete_recipe", "arguments": { "id": rid } }
+            }),
+        )
+        .await;
+        assert_eq!(del["result"]["isError"], false);
+
+        // unknown tool -> METHOD_NOT_FOUND
+        let (_, unk_tool) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 18, "method": "tools/call",
+                "params": { "name": "no_such_tool", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(unk_tool["error"]["code"], METHOD_NOT_FOUND);
+    }
+}

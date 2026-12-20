@@ -159,3 +159,40 @@ pub fn spawn_scheduler() {
     });
     info!("Background job scheduler started (SQLite backup every 24h by default)");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_jobs_list_update_clamping_and_run() {
+        storage::db_init("", "admin@example.com").unwrap();
+
+        assert!(get_job_view("nonexistent").is_none());
+        assert!(update_job("nonexistent", Some(true), None).is_err());
+        assert!(run_job_now("nonexistent", "tester").is_err());
+
+        let jobs = list_jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, JOB_SQLITE_BACKUP);
+
+        // Disable and clamp interval high/low
+        let updated = update_job(JOB_SQLITE_BACKUP, Some(false), Some(9999)).unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.interval_hours, 720);
+        assert!(updated.next_run_epoch.is_none());
+
+        let clamped_low = update_job(JOB_SQLITE_BACKUP, Some(true), Some(0)).unwrap();
+        assert!(clamped_low.enabled);
+        assert_eq!(clamped_low.interval_hours, 1);
+        assert!(clamped_low.next_run_epoch.is_some());
+
+        // Run now creates backup and records status ok
+        let ran = run_job_now(JOB_SQLITE_BACKUP, "tester").unwrap();
+        assert_eq!(ran.last_status.as_deref(), Some("ok"));
+        assert!(ran.last_run_epoch.is_some());
+
+        // Restore defaults
+        let _ = update_job(JOB_SQLITE_BACKUP, Some(true), Some(24));
+    }
+}

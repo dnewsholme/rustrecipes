@@ -224,3 +224,61 @@ impl<S: tracing::Subscriber> Layer<S> for LogBufferLayer {
             .push(meta.level().as_str(), meta.target(), &full_message);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_log_buffer_push_filter_evict_and_clear() {
+        let buf = LogBuffer::new(3);
+        assert_eq!(buf.count(), 0);
+        assert!(buf.targets().is_empty());
+
+        buf.push("debug", "mod_a", "debug msg");
+        buf.push("info", "mod_a", "hello world");
+        buf.push("warn", "mod_b", "disk almost full");
+        assert_eq!(buf.count(), 3);
+
+        // Evicts oldest ("debug msg") when max_entries (3) is reached
+        buf.push("error", "mod_c", "boom happened");
+        assert_eq!(buf.count(), 3);
+
+        let all = buf.get_entries(10, None, None, None);
+        assert_eq!(all.len(), 3);
+        // Reverse chronological order
+        assert_eq!(all[0].level, "ERROR");
+        assert_eq!(all[0].message, "boom happened");
+        assert_eq!(all[2].level, "INFO");
+
+        // Level filter
+        let warns = buf.get_entries(10, Some("WARN"), None, None);
+        assert_eq!(warns.len(), 2);
+        let errs = buf.get_entries(10, Some("ERROR"), None, None);
+        assert_eq!(errs.len(), 1);
+
+        // Target filter
+        let mod_b = buf.get_entries(10, None, Some("mod_b"), None);
+        assert_eq!(mod_b.len(), 1);
+        assert_eq!(mod_b[0].target, "mod_b");
+
+        // Search filter
+        let found = buf.get_entries(10, None, None, Some("BOOM"));
+        assert_eq!(found.len(), 1);
+
+        // Targets list is sorted & deduplicated
+        assert_eq!(buf.targets(), vec!["mod_a", "mod_b", "mod_c"]);
+
+        buf.clear();
+        assert_eq!(buf.count(), 0);
+    }
+
+    #[test]
+    fn test_format_unix_secs_rfc3339() {
+        assert_eq!(format_unix_secs_rfc3339(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            format_unix_secs_rfc3339(1_700_000_000, 123),
+            "2023-11-14T22:13:20.123Z"
+        );
+    }
+}
