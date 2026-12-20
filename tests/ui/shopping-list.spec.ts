@@ -328,11 +328,11 @@ test.describe('Shopping List', () => {
     // 3. Click "Add to Shopping List" once
     const addBtn = page.locator('button:has-text("Add to Shopping List")');
     await expect(addBtn).toBeVisible();
-    const [dialog1] = await Promise.all([
-      page.waitForEvent('dialog'),
+    await Promise.all([
+      page.waitForResponse((res) => res.url().includes('/api/v1/shopping-list') && res.request().method() === 'POST' && res.ok()),
       addBtn.click(),
     ]);
-    await dialog1.accept();
+    await expect(page.locator('[role="status"]')).toContainText('shopping list');
 
     // 4. Navigate to shopping list
     await page.goto('/shopping-list');
@@ -365,18 +365,17 @@ test.describe('Shopping List', () => {
     const recipeCard = page.locator('.recipe-card').filter({ has: page.locator('h3', { hasText: 'TEST-Test Recipe' }) }).first();
     await recipeCard.locator('h3').click();
     await page.waitForURL(/\/recipe\//);
-    const [dialog2] = await Promise.all([
-      page.waitForEvent('dialog'),
+    await Promise.all([
+      page.waitForResponse((res) => res.url().includes('/api/v1/shopping-list') && res.request().method() === 'POST' && res.ok()),
       page.locator('button:has-text("Add to Shopping List")').click(),
     ]);
-    await dialog2.accept();
+    await expect(page.locator('[role="status"]')).toContainText('shopping list');
 
     // 3. Add TEST-Test Recipe a second time to verify quantities sum together
-    const [dialog3] = await Promise.all([
-      page.waitForEvent('dialog'),
+    await Promise.all([
+      page.waitForResponse((res) => res.url().includes('/api/v1/shopping-list') && res.request().method() === 'POST' && res.ok()),
       page.locator('button:has-text("Add to Shopping List")').click(),
     ]);
-    await dialog3.accept();
 
     // 4. View shopping list
     await page.goto('/shopping-list');

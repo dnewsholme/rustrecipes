@@ -77,7 +77,7 @@ test.describe('Meal Planner', () => {
 
     // Remove manual entry ("Burger Night")
     const manualCard = mealCards.filter({ hasText: 'Burger Night' });
-    await manualCard.locator('button[title="Remove from plan"]').click();
+    await manualCard.locator('button[title="Remove from meal plan"]').click();
 
     await expect(mealCards).toHaveCount(1);
     await expect(mealCards.first()).toContainText(recipeTitle);
@@ -88,7 +88,7 @@ test.describe('Meal Planner', () => {
     await expect(mealCards.first()).toContainText(recipeTitle);
 
     // Remove remaining recipe
-    await mealCards.first().locator('button[title="Remove from plan"]').click();
+    await mealCards.first().locator('button[title="Remove from meal plan"]').click();
     await expect(mealCards).toHaveCount(0);
   });
 
