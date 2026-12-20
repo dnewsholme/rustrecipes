@@ -52,7 +52,7 @@ COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 FROM debian:bookworm-slim
 
 # Install runtime dependencies (OpenSSL is needed for HTTPS requests)
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for running the application
 RUN groupadd -r appuser -g 1000 && useradd -r -g appuser -u 1000 -d /app -s /sbin/nologin appuser
@@ -79,9 +79,9 @@ EXPOSE 3000
 ENV HOST=0.0.0.0
 ENV PORT=3000
 
-# Health check
+# Health check using built-in TCP probe (no curl needed in runtime image)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:3000/api/v1/temps || exit 1
+    CMD ["/app/recipemanager", "--healthcheck"]
 
 # Run the binary
 CMD ["./recipemanager"]

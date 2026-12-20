@@ -1582,6 +1582,11 @@ pub fn create_db_backup() -> Result<BackupFileInfo, std::io::Error> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute_batch(&format!("VACUUM INTO '{dest_str}'"))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600));
+    }
     let size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     Ok(BackupFileInfo {
         filename,

@@ -9,6 +9,7 @@ mod mcp;
 mod models;
 pub mod openapi;
 mod passkeys;
+mod rate_limit;
 mod storage;
 
 use askama::Template;
@@ -1768,6 +1769,15 @@ pub(crate) async fn logout_oidc_backchannel(
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().any(|a| a == "--healthcheck") {
+        let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
+        let addr = format!("127.0.0.1:{port}");
+        match std::net::TcpStream::connect(&addr) {
+            Ok(_) => std::process::exit(0),
+            Err(_) => std::process::exit(1),
+        }
+    }
+
     let log_buffer = logs::LogBuffer::new(2000);
     {
         use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -2052,9 +2062,16 @@ async fn main() {
         app = app.nest(base, sub_app);
     }
 
+    let auth_limiter = rate_limit::RateLimiter::new(20, 60);
+    let api_limiter = rate_limit::RateLimiter::new(60, 60);
     let app = app
         .fallback(spa_fallback)
         .with_state(state)
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let a = auth_limiter.clone();
+            let b = api_limiter.clone();
+            rate_limit::rate_limit_middleware(req, next, a, b)
+        }))
         .layer(axum::middleware::from_fn(add_security_headers))
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn(csrf_header_check))
@@ -2147,9 +2164,24 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
         "Referrer-Policy",
         axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
-    headers.insert("Content-Security-Policy", axum::http::HeaderValue::from_static(
-        "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self' https: http:;"
-    ));
+    headers.insert(
+        "Content-Security-Policy",
+        axum::http::HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+        ),
+    );
+    headers.insert(
+        "Strict-Transport-Security",
+        axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    headers.insert(
+        "Permissions-Policy",
+        axum::http::HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
+    );
+    headers.insert(
+        "Cross-Origin-Opener-Policy",
+        axum::http::HeaderValue::from_static("same-origin"),
+    );
     if is_success
         && !headers.contains_key(axum::http::header::CACHE_CONTROL)
         && (path.contains("/assets/")
