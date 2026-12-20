@@ -688,4 +688,21 @@ export const api = {
   async leaveHousehold(): Promise<void> {
     await request<void>('/household/leave', { method: 'POST' });
   },
+
+  // #3 Public read-only shared recipe fetch
+  async getSharedRecipe(token: string): Promise<Recipe> {
+    return request<Recipe>(`/share/${encodeURIComponent(token)}`);
+  },
+
+  // #5 Tag Management
+  async listTags(): Promise<{ tags: Array<{ name: string; count: number }>; count: number }> {
+    return request<{ tags: Array<{ name: string; count: number }>; count: number }>('/tags');
+  },
+
+  async renameTag(from_tag: string, to_tag: string): Promise<{ from_tag: string; to_tag: string; updated_recipes: number }> {
+    return request<{ from_tag: string; to_tag: string; updated_recipes: number }>('/tags/rename', {
+      method: 'POST',
+      body: JSON.stringify({ from_tag, to_tag }),
+    });
+  },
 };

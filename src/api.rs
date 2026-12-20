@@ -177,6 +177,8 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/household/join", post(join_household_api))
         .route("/household/leave", post(leave_household_api))
+        .route("/tags", get(list_tags_api))
+        .route("/tags/rename", post(rename_tag_api))
         .route(
             "/mcp",
             post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
@@ -482,6 +484,11 @@ struct RecipeSummary {
     favorite: bool,
     has_video: bool,
     has_combustion: bool,
+    cook_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_made_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avg_rating: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -534,7 +541,20 @@ async fn list_recipes(
         "API list_recipes: user={:?}, q={:?}, tag={:?}",
         user_id, query.q, query.tag
     );
+    let uid_for_cook = user_id.clone();
     let recipes = blocking(move || storage::list_recipes_for_user(user_id.as_deref())).await?;
+    let cook_summaries: std::collections::HashMap<String, storage::RecipeCookSummary> =
+        if let Some(uid) = uid_for_cook {
+            blocking(move || {
+                storage::get_user_cook_summaries(&uid)
+                    .into_iter()
+                    .map(|s| (s.recipe_id.clone(), s))
+                    .collect()
+            })
+            .await?
+        } else {
+            std::collections::HashMap::new()
+        };
 
     let q = query
         .q
@@ -578,6 +598,7 @@ async fn list_recipes(
             let has_combustion = r.has_combustion();
             let favorite = r.favorite;
 
+            let cook = cook_summaries.get(&r.id);
             RecipeSummary {
                 id: r.id,
                 title: r.title,
@@ -592,6 +613,9 @@ async fn list_recipes(
                 favorite,
                 has_video,
                 has_combustion,
+                cook_count: cook.map(|c| c.cook_count).unwrap_or(0),
+                last_made_at: cook.map(|c| c.last_made_at),
+                avg_rating: cook.and_then(|c| c.avg_rating),
             }
         })
         .collect();
@@ -3071,6 +3095,90 @@ async fn leave_household_api(user: CurrentUser) -> ApiResult<StatusCode> {
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to leave household: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// #5 Tag Management REST API (List, Rename / Merge)
+// ---------------------------------------------------------------------------
+
+async fn list_tags_api(MaybeUser(user): MaybeUser) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.map(|u| u.id);
+    let tags = blocking(move || {
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for r in storage::list_recipes_for_user(uid.as_deref()) {
+            for t in r.tags {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    *counts.entry(trimmed.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .map(|(name, count)| serde_json::json!({ "name": name, "count": count }))
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({ "tags": tags, "count": tags.len() }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RenameTagRequest {
+    from_tag: String,
+    to_tag: String,
+}
+
+async fn rename_tag_api(
+    user: CurrentUser,
+    Json(payload): Json<RenameTagRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let from_tag = payload.from_tag.trim().to_string();
+    let to_tag = payload.to_tag.trim().to_string();
+    if from_tag.is_empty() || to_tag.is_empty() {
+        return Err(bad_request("from_tag and to_tag are required"));
+    }
+    let uid = user.id.clone();
+    let is_admin = user.is_admin;
+    let from_c = from_tag.clone();
+    let to_c = to_tag.clone();
+    let updated = blocking(move || {
+        let mut count = 0usize;
+        for r in storage::list_recipes_for_user(Some(&uid)) {
+            if r.owner_id != uid && !is_admin {
+                continue;
+            }
+            if !r.tags.iter().any(|t| t.eq_ignore_ascii_case(&from_c)) {
+                continue;
+            }
+            if let Some(mut full) = storage::read_recipe(&r.id) {
+                let mut new_tags: Vec<String> = Vec::new();
+                for t in full.tags {
+                    let target = if t.eq_ignore_ascii_case(&from_c) {
+                        to_c.clone()
+                    } else {
+                        t
+                    };
+                    if !new_tags.iter().any(|e| e.eq_ignore_ascii_case(&target)) {
+                        new_tags.push(target);
+                    }
+                }
+                full.tags = new_tags;
+                if storage::save_recipe(&full).is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        count
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "from_tag": from_tag,
+        "to_tag": to_tag,
+        "updated_recipes": updated
+    })))
 }
 
 #[cfg(test)]

@@ -47,6 +47,9 @@ export interface Recipe {
   leaven_amount?: number | null;
   total_flour?: number;
   total_water?: number;
+  cook_count?: number;
+  last_made_at?: number | null;
+  avg_rating?: number | null;
 }
 
 export interface RecipeInput {

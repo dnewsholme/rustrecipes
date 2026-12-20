@@ -30,8 +30,10 @@ export function extractYouTubeId(urlOrId?: string | null): string | null {
   if (/^[0-9A-Za-z_-]{11}$/.test(str)) {
     return str;
   }
-  const match = str.match(/(?:[?&]v=|youtu\.be\/|embed\/|shorts\/|\/v\/|v=|\/)([0-9A-Za-z_-]{11})/i);
-  return match ? match[1] : null;
+  const ytMatch = str.match(
+    /(?:^|\/\/)(?:(?:www|m|music)\.)?(?:youtu\.be\/|(?:youtube(?:-nocookie)?\.com)\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/|live\/|v\/))([0-9A-Za-z_-]{11})(?:[?&#/]|$)/i
+  );
+  return ytMatch ? ytMatch[1] : null;
 }
 
 interface RecipeDetailProps {
@@ -86,6 +88,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // #3 Share link & #4 Cook Log
   const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [shares, setShares] = useState<any[]>([]);
   const [cookLog, setCookLog] = useState<any[]>([]);
   const [cookRating, setCookRating] = useState<number>(5);
   const [cookNote, setCookNote] = useState('');
@@ -94,6 +97,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   useEffect(() => {
     if (auth.user && recipeId) {
       api.getCookLog(recipeId).then((res) => setCookLog(res.entries || [])).catch(() => {});
+      api.listRecipeShares(recipeId).then((res) => setShares(res.shares || [])).catch(() => {});
     }
   }, [auth.user, recipeId]);
 
@@ -411,7 +415,14 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   }
 
   const canModify = auth.user && (auth.user.is_admin || auth.user.id === recipe.owner_id);
-  const youtubeId = recipe.youtube_id || extractYouTubeId(recipe.video_url) || extractYouTubeId(recipe.source_url);
+  const youtubeId =
+    extractYouTubeId(recipe.video_url) ||
+    (recipe.source_url && /youtu\.?be/i.test(recipe.source_url)
+      ? extractYouTubeId(recipe.source_url)
+      : null) ||
+    (recipe.youtube_id && /^[0-9A-Za-z_-]{11}$/.test(recipe.youtube_id) && (recipe.video_url || (recipe.source_url && /youtu\.?be/i.test(recipe.source_url)))
+      ? recipe.youtube_id
+      : null);
 
   return (
     <div className="recipe-content" style={{ display: 'flex', flexDirection: 'column', gap: '2rem', animation: 'fadeIn 0.2s ease-out' }}>
@@ -486,6 +497,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                   const res = await api.createRecipeShare(recipe.id, 7);
                   const full = `${window.location.origin}${res.url}`;
                   setShareUrl(full);
+                  setShares((prev) => [res.share, ...prev]);
                   navigator.clipboard?.writeText(full).catch(() => {});
                 } catch (err: any) {
                   alert(err.message || 'Failed to create share link');
@@ -1153,6 +1165,47 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             <code style={{ padding: '0.15rem 0.4rem', background: 'var(--bg-input)', borderRadius: '6px' }}>{shareUrl}</code>
           </span>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShareUrl(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {/* Active Share Links Manager (#2) */}
+      {canModify && shares.length > 0 && (
+        <div className="card no-print" style={{ padding: '1rem 1.25rem', marginBottom: '1.25rem' }}>
+          <div style={{ fontSize: '0.88rem', fontWeight: 600, marginBottom: '0.5rem' }}>
+            Active Share Links ({shares.length})
+          </div>
+          <div style={{ display: 'grid', gap: '0.35rem' }}>
+            {shares.map((s: any) => (
+              <div
+                key={s.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: '0.82rem',
+                  padding: '0.35rem 0.6rem',
+                  background: 'var(--bg-input)',
+                  borderRadius: 'var(--radius-sm)',
+                }}
+              >
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Created {new Date(s.created_at * 1000).toLocaleDateString()}
+                  {s.expires_at ? ` · Expires ${new Date(s.expires_at * 1000).toLocaleDateString()}` : ' · No expiry'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
+                  onClick={async () => {
+                    await api.deleteRecipeShare(recipe.id, s.id);
+                    setShares((prev) => prev.filter((x) => x.id !== s.id));
+                  }}
+                >
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

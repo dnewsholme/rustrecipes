@@ -65,6 +65,9 @@ export const App: React.FC = () => {
   const [tagSearch, setTagSearch] = useState('');
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
   const [filterTab, setFilterTab] = useState<'all' | 'favorites' | 'mine'>('all');
+  const [sortOrder, setSortOrder] = useState<'default' | 'recent' | 'rating' | 'least-recent'>('default');
+  const [sharedRecipe, setSharedRecipe] = useState<Recipe | null>(null);
+  const [sharedError, setSharedError] = useState<string | null>(null);
   const [showPublic, setShowPublic] = useState(false);
 
   // Multi-select recipe cards
@@ -152,7 +155,18 @@ export const App: React.FC = () => {
         path = '/' + path;
       }
 
-      if (path.startsWith('/recipe/')) {
+      if (path.startsWith('/share/')) {
+        const token = path.replace('/share/', '').replace(/\/+$/, '');
+        if (token) {
+          setSelectedRecipeId(null);
+          setActiveView('shared-recipe');
+          setSharedError(null);
+          setSharedRecipe(null);
+          api.getSharedRecipe(token)
+            .then((r) => setSharedRecipe(r))
+            .catch((e: any) => setSharedError(e?.message || 'Share link invalid or expired'));
+        }
+      } else if (path.startsWith('/recipe/')) {
         const sub = path.replace('/recipe/', '');
         if (sub.endsWith('/edit')) {
           const id = sub.slice(0, -5).replace(/\/+$/, '');
@@ -525,6 +539,19 @@ export const App: React.FC = () => {
     return true;
   });
 
+  const sortedFilteredRecipes = [...filteredRecipes].sort((a, b) => {
+    if (sortOrder === 'recent') {
+      return (b.last_made_at || 0) - (a.last_made_at || 0);
+    }
+    if (sortOrder === 'least-recent') {
+      return (a.last_made_at || 0) - (b.last_made_at || 0);
+    }
+    if (sortOrder === 'rating') {
+      return (b.avg_rating || 0) - (a.avg_rating || 0);
+    }
+    return 0;
+  });
+
   // Dynamic tag visibility set: tags present in currently matching recipes
   const availableTags = new Set<string>();
   filteredRecipes.forEach((r) => {
@@ -856,6 +883,18 @@ export const App: React.FC = () => {
                   <Star size={14} fill={filterTab === 'favorites' ? '#fff' : 'none'} />
                   <span>Favorites</span>
                 </button>
+                <select
+                  aria-label="Sort recipes"
+                  className="input"
+                  value={sortOrder}
+                  onChange={(e) => setSortOrder(e.target.value as any)}
+                  style={{ width: 'auto', padding: '0.35rem 0.6rem', fontSize: '0.82rem' }}
+                >
+                  <option value="default">Sort: Default</option>
+                  <option value="recent">Recently Made</option>
+                  <option value="least-recent">Haven&apos;t Made in a While</option>
+                  <option value="rating">Highest Rated</option>
+                </select>
 
                 {allTags.length > 0 && (
                   <button
@@ -1059,7 +1098,7 @@ export const App: React.FC = () => {
                   gap: '1.5rem',
                 }}
               >
-                {filteredRecipes.map((recipe) => (
+                {sortedFilteredRecipes.map((recipe) => (
                   <RecipeCard
                     key={recipe.id}
                     recipe={recipe}
@@ -1082,6 +1121,70 @@ export const App: React.FC = () => {
             </div>
           }
         >
+        {/* SHARED READ-ONLY RECIPE VIEW (#3) */}
+        {activeView === 'shared-recipe' && (
+          <div style={{ maxWidth: '820px', margin: '0 auto' }}>
+            <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigateTo('recipes')}>
+                Back to Recipes
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+                Print
+              </button>
+            </div>
+            {sharedError ? (
+              <div className="card" style={{ padding: '2rem', textAlign: 'center', color: 'var(--danger)' }}>
+                {sharedError}
+              </div>
+            ) : !sharedRecipe ? (
+              <div className="card" style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                Loading shared recipe...
+              </div>
+            ) : (
+              <div className="card" style={{ padding: '2rem' }}>
+                <div style={{ marginBottom: '0.5rem' }}>
+                  <span className="badge badge-success">Shared Read-Only Recipe</span>
+                </div>
+                <h1 style={{ margin: '0.25rem 0 0.75rem' }}>{sharedRecipe.title}</h1>
+                {sharedRecipe.description && (
+                  <p style={{ color: 'var(--text-secondary)', marginBottom: '1rem' }}>{sharedRecipe.description}</p>
+                )}
+                {sharedRecipe.image && (
+                  <img
+                    src={resolveMediaUrl(sharedRecipe.image)}
+                    alt={sharedRecipe.title}
+                    style={{ width: '100%', maxHeight: '360px', objectFit: 'cover', borderRadius: 'var(--radius-md)', marginBottom: '1.25rem' }}
+                  />
+                )}
+                {sharedRecipe.ingredients?.length > 0 && (
+                  <div style={{ marginBottom: '1.5rem' }}>
+                    <h3 style={{ marginBottom: '0.5rem' }}>Ingredients</h3>
+                    <ul style={{ paddingLeft: '1.25rem', display: 'grid', gap: '0.25rem' }}>
+                      {sharedRecipe.ingredients.map((ing, i) => (
+                        <li key={i}>{ing}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {sharedRecipe.steps?.length > 0 ? (
+                  <div>
+                    <h3 style={{ marginBottom: '0.5rem' }}>Instructions</h3>
+                    <ol style={{ paddingLeft: '1.25rem', display: 'grid', gap: '0.5rem' }}>
+                      {sharedRecipe.steps.map((st, i) => (
+                        <li key={i}>{st.instruction}</li>
+                      ))}
+                    </ol>
+                  </div>
+                ) : sharedRecipe.html ? (
+                  <div dangerouslySetInnerHTML={{ __html: sharedRecipe.html }} />
+                ) : (
+                  <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>{sharedRecipe.markdown}</pre>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* RECIPE DETAIL VIEW */}
         {activeView === 'recipe-detail' && selectedRecipeId && (
           <RecipeDetail

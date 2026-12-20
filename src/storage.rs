@@ -141,7 +141,7 @@ pub fn db_init(
     let _ = std::fs::create_dir_all("data");
     let _ = std::fs::create_dir_all("target");
 
-    let conn = rusqlite::Connection::open(get_db_path())?;
+    let conn = open_db()?;
     let _ = conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -883,7 +883,7 @@ fn read_recipe_file(path: &std::path::Path) -> Option<Recipe> {
 }
 
 pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -964,7 +964,7 @@ pub fn read_recipe(id: &str) -> Option<Recipe> {
 }
 
 pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let mut stmt = match user_id {
         Some(_) => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
@@ -1109,8 +1109,7 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
 }
 
 pub fn save_recipe(recipe: &Recipe) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     save_recipe_db(&conn, recipe)
 }
 
@@ -1250,7 +1249,7 @@ pub fn delete_recipe(id: &str) -> Result<(), std::io::Error> {
 }
 
 pub fn read_meal_plan(user_id: &str) -> Vec<crate::models::PlannedMeal> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -1279,8 +1278,7 @@ pub fn save_meal_plan(
     user_id: &str,
     meals: &[crate::models::PlannedMeal],
 ) -> Result<(), std::io::Error> {
-    let mut conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let tx = conn
         .transaction()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -1302,8 +1300,7 @@ pub fn save_meal_plan(
 }
 
 pub fn add_meal_plan_items(user_id: &str, recipe_ids: &[String]) -> Result<(), std::io::Error> {
-    let mut conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let tx = conn
         .transaction()
@@ -1326,8 +1323,7 @@ pub fn assign_meal_plan_day(
     recipe_id: &str,
     day_of_week: Option<&str>,
 ) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.execute(
         "UPDATE meal_plans SET day_of_week = ?1 WHERE user_id = ?2 AND recipe_id = ?3",
@@ -1337,8 +1333,7 @@ pub fn assign_meal_plan_day(
 }
 
 pub fn toggle_meal_plan_item(user_id: &str, recipe_id: &str) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.execute(
         "UPDATE meal_plans SET checked = CASE WHEN checked = 0 THEN 1 ELSE 0 END WHERE user_id = ?1 AND recipe_id = ?2",
@@ -1348,8 +1343,7 @@ pub fn toggle_meal_plan_item(user_id: &str, recipe_id: &str) -> Result<usize, st
 }
 
 pub fn delete_meal_plan_item(user_id: &str, recipe_id: &str) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.execute(
         "DELETE FROM meal_plans WHERE user_id = ?1 AND recipe_id = ?2",
@@ -1362,8 +1356,7 @@ pub fn save_shopping_list(
     user_id: &str,
     items: &[crate::models::ShoppingItem],
 ) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
     let items_json = serde_json::to_string(items)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -1377,7 +1370,7 @@ pub fn save_shopping_list(
 }
 
 pub fn read_shopping_list(user_id: &str) -> Option<Vec<crate::models::ShoppingItem>> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let mut stmt = conn
         .prepare("SELECT items_json FROM saved_shopping_lists WHERE user_id = ?1")
         .ok()?;
@@ -1386,8 +1379,7 @@ pub fn read_shopping_list(user_id: &str) -> Option<Vec<crate::models::ShoppingIt
 }
 
 pub fn delete_shopping_list(user_id: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "DELETE FROM saved_shopping_lists WHERE user_id = ?1",
         [user_id],
@@ -1398,7 +1390,7 @@ pub fn delete_shopping_list(user_id: &str) -> Result<(), std::io::Error> {
 
 pub fn list_spices() -> Vec<String> {
     let mut spices = Vec::new();
-    if let Ok(conn) = rusqlite::Connection::open(get_db_path()) {
+    if let Ok(conn) = open_db() {
         if let Ok(mut stmt) = conn.prepare("SELECT name FROM spices ORDER BY name ASC") {
             if let Ok(mut rows) = stmt.query([]) {
                 while let Ok(Some(row)) = rows.next() {
@@ -1421,7 +1413,7 @@ fn env_matches_admin_email(email: &str) -> bool {
 }
 
 pub fn find_user_by_email(email: &str) -> Option<crate::models::User> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let mut stmt = conn
         .prepare(
             "SELECT id, email, password_hash, created_at, COALESCE(is_admin, 0) FROM users WHERE LOWER(email) = LOWER(?1)",
@@ -1443,7 +1435,7 @@ pub fn find_user_by_email(email: &str) -> Option<crate::models::User> {
 
 #[allow(dead_code)]
 pub fn find_user_by_id(id: &str) -> Option<crate::models::User> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let mut stmt = conn
         .prepare("SELECT id, email, password_hash, created_at, COALESCE(is_admin, 0) FROM users WHERE id = ?1")
         .ok()?;
@@ -1467,7 +1459,7 @@ pub fn is_user_admin(user_id: &str) -> bool {
 
 pub fn create_oidc_session(user_id: &str, sub: Option<&str>, sid: Option<&str>) -> String {
     let session_id = format!("oidc_sess_{}", uuid::Uuid::new_v4());
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return user_id.to_string(),
     };
@@ -1492,7 +1484,7 @@ pub fn resolve_session_user_id(session_token: &str) -> Option<String> {
         return None;
     }
     if trimmed.starts_with("oidc_sess_") {
-        let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+        let conn = open_db().ok()?;
         let mut stmt = conn
             .prepare(
                 "SELECT user_id, COALESCE(revoked, 0) FROM oidc_sessions WHERE session_id = ?1",
@@ -1511,7 +1503,7 @@ pub fn revoke_oidc_session_by_token(session_token: &str) {
     if !session_token.starts_with("oidc_sess_") {
         return;
     }
-    if let Ok(conn) = rusqlite::Connection::open(get_db_path()) {
+    if let Ok(conn) = open_db() {
         let _ = conn.execute(
             "UPDATE oidc_sessions SET revoked = 1 WHERE session_id = ?1",
             [session_token],
@@ -1522,7 +1514,7 @@ pub fn revoke_oidc_session_by_token(session_token: &str) {
 pub fn revoke_oidc_sessions(sub: Option<&str>, sid: Option<&str>) -> usize {
     let sub_clean = sub.map(str::trim).filter(|s| !s.is_empty());
     let sid_clean = sid.map(str::trim).filter(|s| !s.is_empty());
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return 0,
     };
@@ -1550,8 +1542,7 @@ pub fn revoke_oidc_sessions(sub: Option<&str>, sid: Option<&str>) -> usize {
 }
 
 pub fn save_user(user: &crate::models::User) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let is_admin_int = if user.is_admin || env_matches_admin_email(&user.email) {
         1
     } else {
@@ -1577,7 +1568,7 @@ pub fn save_user(user: &crate::models::User) -> Result<(), std::io::Error> {
 }
 
 pub fn list_users() -> Vec<crate::models::User> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -1605,8 +1596,7 @@ pub fn list_users() -> Vec<crate::models::User> {
 }
 
 pub fn delete_user(id: &str) -> Result<(), std::io::Error> {
-    let mut conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let tx = conn
         .transaction()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -1642,8 +1632,7 @@ pub fn delete_user(id: &str) -> Result<(), std::io::Error> {
 }
 
 pub fn update_user_password(id: &str, password_hash: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "UPDATE users SET password_hash = ?1 WHERE id = ?2",
         [password_hash, id],
@@ -1653,8 +1642,7 @@ pub fn update_user_password(id: &str, password_hash: &str) -> Result<(), std::io
 }
 
 pub fn update_user_admin(id: &str, is_admin: bool) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let flag: i64 = if is_admin { 1 } else { 0 };
     conn.execute(
         "UPDATE users SET is_admin = ?1 WHERE id = ?2",
@@ -1664,7 +1652,7 @@ pub fn update_user_admin(id: &str, is_admin: bool) -> Result<usize, std::io::Err
 }
 
 pub fn get_setting(key: &str) -> Option<String> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     conn.query_row(
         "SELECT value FROM system_settings WHERE key = ?1",
         [key],
@@ -1674,8 +1662,7 @@ pub fn get_setting(key: &str) -> Option<String> {
 }
 
 pub fn set_setting(key: &str, value: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "INSERT INTO system_settings (key, value, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
@@ -1686,8 +1673,7 @@ pub fn set_setting(key: &str, value: &str) -> Result<(), std::io::Error> {
 }
 
 pub fn delete_setting(key: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute("DELETE FROM system_settings WHERE key = ?1", [key])
         .map(|_| ())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
@@ -1808,8 +1794,7 @@ pub fn create_db_backup() -> Result<BackupFileInfo, std::io::Error> {
     );
     let dest = dir.join(&filename);
     let dest_str = dest.to_string_lossy().replace('\'', "''");
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute_batch(&format!("VACUUM INTO '{dest_str}'"))
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     #[cfg(unix)]
@@ -1897,8 +1882,7 @@ pub fn append_audit_log(
     action: &str,
     details: Option<&str>,
 ) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let _ = conn.execute(
         "CREATE TABLE IF NOT EXISTS audit_log (
@@ -1920,7 +1904,7 @@ pub fn append_audit_log(
 }
 
 pub fn list_audit_logs(limit: usize) -> Vec<AuditLogEntry> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2117,7 +2101,7 @@ pub fn export_all_recipes_zip() -> Result<Vec<u8>, Box<dyn std::error::Error + S
     use std::io::Write;
     let recipes = list_recipes_for_user(None);
     // For full admin export, query every recipe regardless of visibility
-    let conn = rusqlite::Connection::open(get_db_path())?;
+    let conn = open_db()?;
     let _ = conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -2155,8 +2139,7 @@ pub fn export_all_recipes_zip() -> Result<Vec<u8>, Box<dyn std::error::Error + S
 }
 
 pub fn save_passkey(passkey: &crate::models::UserPasskey) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "INSERT OR REPLACE INTO user_passkeys (id, user_id, name, passkey_json, created_at) VALUES (?1, ?2, ?3, ?4, COALESCE(NULLIF(?5, ''), datetime('now', 'localtime')))",
         (&passkey.id, &passkey.user_id, &passkey.name, &passkey.passkey_json, &passkey.created_at),
@@ -2166,7 +2149,7 @@ pub fn save_passkey(passkey: &crate::models::UserPasskey) -> Result<(), std::io:
 }
 
 pub fn find_passkeys_by_user_id(user_id: &str) -> Vec<crate::models::UserPasskey> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2190,8 +2173,7 @@ pub fn find_passkeys_by_user_id(user_id: &str) -> Vec<crate::models::UserPasskey
 }
 
 pub fn delete_passkey_by_id(id: &str, user_id: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "DELETE FROM user_passkeys WHERE id = ?1 AND user_id = ?2",
         [id, user_id],
@@ -2215,8 +2197,7 @@ pub fn create_user_api_token(
     user_id: &str,
     name: &str,
 ) -> Result<(crate::models::UserApiToken, String), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let id = uuid::Uuid::new_v4().to_string();
     let raw_token = format!(
@@ -2256,7 +2237,7 @@ pub fn create_user_api_token(
 }
 
 pub fn list_user_api_tokens(user_id: &str) -> Vec<crate::models::UserApiToken> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2369,8 +2350,7 @@ pub fn create_oauth_client(
     redirect_uris: &[String],
     token_endpoint_auth_method: &str,
 ) -> Result<(OAuthClient, Option<String>), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let client_id = format!("rm_client_{}", uuid::Uuid::new_v4().as_simple());
     let needs_secret = token_endpoint_auth_method != "none";
@@ -2421,7 +2401,7 @@ pub fn create_oauth_client(
 }
 
 pub fn get_oauth_client(client_id: &str) -> Option<OAuthClient> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.query_row(
         "SELECT client_id, client_name, redirect_uris_json, client_secret_hash, token_endpoint_auth_method, created_at \
@@ -2461,8 +2441,7 @@ pub fn create_oauth_auth_code(
     scope: &str,
     ttl_secs: i64,
 ) -> Result<String, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let now = unix_now_secs();
     let _ = conn.execute("DELETE FROM oauth_auth_codes WHERE expires_at < ?1", [now]);
@@ -2496,7 +2475,7 @@ pub fn consume_oauth_auth_code(raw_code: &str) -> Option<OAuthAuthCode> {
         return None;
     }
     let code_hash = hash_api_token(trimmed);
-    let mut conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let mut conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let tx = conn.transaction().ok()?;
     let record: OAuthAuthCode = tx
@@ -2535,8 +2514,7 @@ pub fn issue_oauth_token_pair(
     access_ttl_secs: i64,
     refresh_ttl_secs: i64,
 ) -> Result<OAuthTokenPair, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let now = unix_now_secs();
     let _ = conn.execute(
@@ -2589,7 +2567,7 @@ pub fn find_user_by_oauth_access_token(raw_token: &str) -> Option<crate::models:
     }
     let token_hash = hash_api_token(trimmed);
     let now = unix_now_secs();
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let user_id: String = conn
         .query_row(
@@ -2613,7 +2591,7 @@ pub fn rotate_oauth_refresh_token(
     }
     let refresh_hash = hash_api_token(trimmed);
     let now = unix_now_secs();
-    let mut conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let mut conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let tx = conn.transaction().ok()?;
     let (id, row_client_id, user_id, scope, refresh_expires_at): (
@@ -2686,7 +2664,7 @@ pub fn revoke_oauth_token(raw_token: &str) {
         return;
     }
     let token_hash = hash_api_token(trimmed);
-    if let Ok(conn) = rusqlite::Connection::open(get_db_path()) {
+    if let Ok(conn) = open_db() {
         let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let _ = conn.execute(
             "DELETE FROM oauth_tokens WHERE access_token_hash = ?1 OR refresh_token_hash = ?1",
@@ -2711,7 +2689,7 @@ pub struct OAuthClientSummary {
 }
 
 pub fn list_oauth_clients_with_counts() -> Vec<OAuthClientSummary> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2746,8 +2724,7 @@ pub fn list_oauth_clients_with_counts() -> Vec<OAuthClientSummary> {
 }
 
 pub fn revoke_oauth_client(client_id: &str) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let _ = conn.execute(
         "DELETE FROM oauth_auth_codes WHERE client_id = ?1",
@@ -2772,7 +2749,7 @@ pub struct UserOAuthGrant {
 }
 
 pub fn list_oauth_grants_for_user(user_id: &str) -> Vec<UserOAuthGrant> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2807,8 +2784,7 @@ pub fn revoke_oauth_grant(
     user_id: &str,
     is_admin: bool,
 ) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     if is_admin {
         conn.execute("DELETE FROM oauth_tokens WHERE id = ?1", [grant_id])
@@ -2839,8 +2815,7 @@ pub fn create_recipe_share(
     created_by: &str,
     ttl_days: Option<i64>,
 ) -> Result<(RecipeShareInfo, String), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let id = uuid::Uuid::new_v4().to_string();
     let raw_token = format!(
@@ -2870,7 +2845,7 @@ pub fn create_recipe_share(
 }
 
 pub fn list_recipe_shares(recipe_id: &str) -> Vec<RecipeShareInfo> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -2896,8 +2871,7 @@ pub fn list_recipe_shares(recipe_id: &str) -> Vec<RecipeShareInfo> {
 }
 
 pub fn delete_recipe_share(share_id: &str, recipe_id: &str) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.execute(
         "DELETE FROM recipe_shares WHERE id = ?1 AND recipe_id = ?2",
@@ -2913,7 +2887,7 @@ pub fn resolve_recipe_share_token(raw_token: &str) -> Option<String> {
     }
     let token_hash = hash_api_token(trimmed);
     let now = unix_now_secs();
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let (recipe_id, expires_at): (String, Option<i64>) = conn
         .query_row(
@@ -2958,8 +2932,7 @@ pub fn add_cook_log(
     rating: Option<i32>,
     note: &str,
 ) -> Result<CookLogEntry, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let id = uuid::Uuid::new_v4().to_string();
     let now = unix_now_secs();
@@ -2982,7 +2955,7 @@ pub fn add_cook_log(
 }
 
 pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -3009,8 +2982,7 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
 }
 
 pub fn delete_cook_log(log_id: &str, user_id: &str) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     conn.execute(
         "DELETE FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
@@ -3020,7 +2992,7 @@ pub fn delete_cook_log(log_id: &str, user_id: &str) -> Result<usize, std::io::Er
 }
 
 pub fn get_user_cook_summaries(user_id: &str) -> Vec<RecipeCookSummary> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -3091,7 +3063,7 @@ pub fn resolve_household_scope(user_id: &str) -> String {
 }
 
 pub fn get_user_household(user_id: &str) -> Option<HouseholdInfo> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let (id, name, invite_code): (String, String, String) = conn
         .query_row(
@@ -3131,8 +3103,7 @@ pub fn get_user_household(user_id: &str) -> Option<HouseholdInfo> {
 }
 
 pub fn create_household(user_id: &str, name: &str) -> Result<HouseholdInfo, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let id = format!("hh_{}", uuid::Uuid::new_v4().as_simple());
     let invite_code = uuid::Uuid::new_v4().as_simple().to_string()[..10].to_uppercase();
@@ -3227,7 +3198,7 @@ pub fn record_mcp_activity(
     status: &str,
     elapsed_ms: Option<i64>,
 ) {
-    let Ok(conn) = rusqlite::Connection::open(get_db_path()) else {
+    let Ok(conn) = open_db() else {
         return;
     };
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
@@ -3258,7 +3229,7 @@ pub fn list_mcp_activity(
     event_type: Option<&str>,
     search: Option<&str>,
 ) -> Vec<McpActivityEntry> {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -3322,7 +3293,7 @@ pub fn list_mcp_activity(
 }
 
 pub fn get_recipe_notes(user_id: &str, recipe_id: &str) -> Option<String> {
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let conn = open_db().ok()?;
     let mut stmt = conn
         .prepare("SELECT notes FROM user_recipe_notes WHERE user_id = ?1 AND recipe_id = ?2")
         .ok()?;
@@ -3334,8 +3305,7 @@ pub fn save_recipe_notes(
     recipe_id: &str,
     notes: &str,
 ) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
     if notes.trim().is_empty() {
         conn.execute(
@@ -3356,7 +3326,7 @@ pub fn save_recipe_notes(
 }
 
 pub fn export_user_data(user_id: &str) -> Result<crate::models::UserDataExport, rusqlite::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())?;
+    let conn = open_db()?;
     let _ = conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -3545,7 +3515,7 @@ pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error>
 }
 
 pub fn is_recipe_favorite(user_id: &str, recipe_id: &str) -> bool {
-    let conn = match rusqlite::Connection::open(get_db_path()) {
+    let conn = match open_db() {
         Ok(c) => c,
         Err(_) => return false,
     };
@@ -3724,7 +3694,7 @@ mod tests {
         let user2_id = "user2-id";
         let recipe_id = "fav-recipe-id";
 
-        let conn = rusqlite::Connection::open(get_db_path()).unwrap();
+        let conn = open_db().unwrap();
         let _ = conn.execute(
             "DELETE FROM user_favorites WHERE recipe_id = ?1",
             [recipe_id],
@@ -3789,7 +3759,7 @@ mod tests {
         let test_user_id = "test-mgr-user";
         let test_recipe_id = "test-mgr-recipe";
 
-        let conn = rusqlite::Connection::open(get_db_path()).unwrap();
+        let conn = open_db().unwrap();
         let _ = conn.execute(
             "DELETE FROM user_favorites WHERE user_id = ?1",
             [test_user_id],

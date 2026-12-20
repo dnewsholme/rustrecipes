@@ -225,6 +225,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [oauthClients, setOauthClients] = useState<any[]>([]);
   const [mcpActivity, setMcpActivity] = useState<any[]>([]);
   const [loadingMcpExtra, setLoadingMcpExtra] = useState(false);
+  const [tagsList, setTagsList] = useState<Array<{ name: string; count: number }>>([]);
+  const [renameFrom, setRenameFrom] = useState('');
+  const [renameTo, setRenameTo] = useState('');
+
+  const loadTagsList = useCallback(async () => {
+    try {
+      const res = await api.listTags();
+      setTagsList(res.tags || []);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadMcpExtras = useCallback(async () => {
     setLoadingMcpExtra(true);
@@ -244,6 +256,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   useEffect(() => {
     if (activeTab === 'overview' || activeTab === 'mcp') loadSystemInfo();
+    if (activeTab === 'overview') loadTagsList();
     if (activeTab === 'mcp') loadMcpExtras();
     if (activeTab === 'users') loadUsers();
     if (activeTab === 'oidc') loadSettings();
@@ -665,6 +678,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <div>Google OAuth: <strong style={{ color: sysInfo.google_auth_enabled ? '#10b981' : 'var(--text-secondary)' }}>{sysInfo.google_auth_enabled ? 'Enabled' : 'Disabled'}</strong></div>
                   <div>MCP Server: <strong style={{ color: '#10b981' }}>Enabled ({sysInfo.mcp_endpoint})</strong></div>
                 </div>
+              </div>
+
+              {/* Manage / Merge Tags (#5) */}
+              <div style={cardStyle}>
+                <h3 style={{ margin: '0 0 0.65rem', fontSize: '1rem' }}>Manage Tags ({tagsList.length})</h3>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!renameFrom.trim() || !renameTo.trim()) return;
+                    try {
+                      const res = await api.renameTag(renameFrom.trim(), renameTo.trim());
+                      showNotice('ok', `Renamed "${res.from_tag}" → "${res.to_tag}" across ${res.updated_recipes} recipe(s).`);
+                      setRenameFrom('');
+                      setRenameTo('');
+                      loadTagsList();
+                    } catch (err: any) {
+                      showNotice('err', err.message || 'Failed to rename tag');
+                    }
+                  }}
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}
+                >
+                  <select className="input" value={renameFrom} onChange={(e) => setRenameFrom(e.target.value)} style={{ width: '200px' }}>
+                    <option value="">Select tag to rename/merge...</option>
+                    {tagsList.map((t) => (
+                      <option key={t.name} value={t.name}>{t.name} ({t.count})</option>
+                    ))}
+                  </select>
+                  <span style={{ color: 'var(--text-muted)' }}>→</span>
+                  <input className="input" placeholder="New or existing tag name" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} style={{ width: '210px' }} />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={!renameFrom || !renameTo.trim()}>Rename / Merge</button>
+                </form>
               </div>
             </>
           ) : (

@@ -137,7 +137,7 @@ impl Recipe {
                 return Some(trimmed.to_string());
             }
             let re = regex::Regex::new(
-                r"(?i)(?:[?&]v=|youtu\.be\/|embed\/|shorts\/|\/v\/|v=|\/)([0-9A-Za-z_-]{11})",
+                r"(?i)(?:^|//)(?:(?:www|m|music)\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|embed/|shorts/|live/|v/))([0-9A-Za-z_-]{11})(?:[?&#/]|$)",
             )
             .ok()?;
             re.captures(trimmed)

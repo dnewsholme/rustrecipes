@@ -9,6 +9,7 @@ import {
   ArrowRight,
   Plus,
   GripVertical,
+  Users,
 } from 'lucide-react';
 import type { MealPlanItem, Recipe } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -47,6 +48,11 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [dragOverZone, setDragOverZone] = useState<string | null>(null);
+  const [household, setHousehold] = useState<any | null>(null);
+  const [showHousehold, setShowHousehold] = useState(false);
+  const [hhName, setHhName] = useState('');
+  const [hhCode, setHhCode] = useState('');
+  const [hhError, setHhError] = useState<string | null>(null);
   const draggedRecipeIdRef = useRef<string | null>(null);
   const pointerDragRef = useRef<{ recipeId: string; originDay: string } | null>(null);
 
@@ -88,6 +94,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
 
   useEffect(() => {
     loadMeals();
+    api.getHousehold().then((res) => setHousehold(res.household)).catch(() => {});
   }, []);
 
   const handleManualMealChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -510,6 +517,14 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
       >
         <div>
           <h1 style={{ fontSize: '1.75rem', fontWeight: 800 }}>Weekly Meal Plan</h1>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm no-print"
+            onClick={() => setShowHousehold((v) => !v)}
+            style={{ marginLeft: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+          >
+            <Users size={14} /> {household ? household.name : 'Household'}
+          </button>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
             {meals.length} {meals.length === 1 ? 'meal' : 'meals'} scheduled — drag meals from
             Unassigned onto any day of the week
@@ -536,6 +551,83 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
           )}
         </div>
       </div>
+
+      {showHousehold && (
+        <div className="card no-print" style={{ padding: '1rem 1.25rem', marginBottom: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
+            <strong style={{ fontSize: '0.92rem' }}>Shared Household (Meal Plan &amp; Shopping List)</strong>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowHousehold(false)}>Close</button>
+          </div>
+          {hhError && (
+            <div style={{ color: 'var(--danger)', fontSize: '0.84rem', marginBottom: '0.5rem' }}>{hhError}</div>
+          )}
+          {household ? (
+            <div style={{ display: 'grid', gap: '0.45rem', fontSize: '0.86rem' }}>
+              <div>
+                Household: <strong>{household.name}</strong> &middot; Invite Code:{' '}
+                <code style={{ padding: '0.15rem 0.45rem', background: 'var(--bg-input)', borderRadius: '6px' }}>
+                  {household.invite_code}
+                </code>
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                Members: {(household.members || []).map((m: any) => m.email).join(', ')}
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={async () => {
+                    await api.leaveHousehold();
+                    setHousehold(null);
+                    loadMeals();
+                  }}
+                >
+                  Leave Household
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setHhError(null);
+                  try {
+                    const res = await api.createHousehold(hhName || 'My Household');
+                    setHousehold(res.household);
+                    setHhName('');
+                    loadMeals();
+                  } catch (err: any) {
+                    setHhError(err.message || 'Failed to create household');
+                  }
+                }}
+                style={{ display: 'flex', gap: '0.4rem' }}
+              >
+                <input className="input" placeholder="Household name" value={hhName} onChange={(e) => setHhName(e.target.value)} style={{ width: '160px' }} />
+                <button type="submit" className="btn btn-primary btn-sm">Create</button>
+              </form>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setHhError(null);
+                  try {
+                    const res = await api.joinHousehold(hhCode);
+                    setHousehold(res.household);
+                    setHhCode('');
+                    loadMeals();
+                  } catch (err: any) {
+                    setHhError(err.message || 'Invalid invite code');
+                  }
+                }}
+                style={{ display: 'flex', gap: '0.4rem' }}
+              >
+                <input className="input" placeholder="Invite code" value={hhCode} onChange={(e) => setHhCode(e.target.value)} style={{ width: '140px' }} />
+                <button type="submit" className="btn btn-secondary btn-sm">Join</button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Manual entry input with autocomplete suggestions */}
       <div style={{ position: 'relative', marginBottom: '1.25rem' }}>

@@ -159,6 +159,25 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
   const [groupByAisle, setGroupByAisle] = useState<boolean>(() => {
     return localStorage.getItem('shopping_group_by_aisle') !== 'false';
   });
+  const [aisleOverrides, setAisleOverrides] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('shopping_aisle_overrides') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const getItemAisle = (name: string): string => {
+    const key = name.trim().toLowerCase();
+    return aisleOverrides[key] || categorizeIngredient(name);
+  };
+  const setItemAisle = (name: string, aisle: string) => {
+    const key = name.trim().toLowerCase();
+    setAisleOverrides((prev) => {
+      const next = { ...prev, [key]: aisle };
+      localStorage.setItem('shopping_aisle_overrides', JSON.stringify(next));
+      return next;
+    });
+  };
   const [household, setHousehold] = useState<any | null>(null);
   const [showHousehold, setShowHousehold] = useState(false);
   const [hhName, setHhName] = useState('');
@@ -510,7 +529,7 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
             (() => {
               const groups = new Map<string, Array<{ item: ShoppingListItem; idx: number }>>();
               visibleItems.forEach((item, idx) => {
-                const cat = item.checked ? 'Completed' : categorizeIngredient(item.name);
+                const cat = item.checked ? 'Completed' : getItemAisle(item.name);
                 if (!groups.has(cat)) groups.set(cat, []);
                 groups.get(cat)!.push({ item, idx });
               });
@@ -567,6 +586,31 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
                               </span>
                             )}
                           </div>
+                          {!item.checked && (
+                            <select
+                              aria-label={`Aisle for ${item.name}`}
+                              value={cat}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                e.stopPropagation();
+                                setItemAisle(item.name, e.target.value);
+                              }}
+                              style={{
+                                background: 'transparent',
+                                color: 'var(--text-muted)',
+                                border: '1px solid var(--border)',
+                                borderRadius: '6px',
+                                fontSize: '0.7rem',
+                                padding: '0.12rem 0.25rem',
+                                marginRight: '0.35rem',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {AISLE_ORDER.map((a) => (
+                                <option key={a} value={a}>{a}</option>
+                              ))}
+                            </select>
+                          )}
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
