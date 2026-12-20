@@ -45,6 +45,12 @@ pub fn router(_state: AppState) -> Router<AppState> {
             get(list_recipes).post(create_recipe).put(create_recipe),
         )
         .route(
+            "/recipes/bulk-update",
+            post(bulk_update_recipes)
+                .put(bulk_update_recipes)
+                .patch(bulk_update_recipes),
+        )
+        .route(
             "/recipes/{id}",
             get(get_recipe).put(update_recipe).delete(delete_recipe),
         )
@@ -292,11 +298,18 @@ impl FromRequestParts<AppState> for MaybeUser {
                 .filter(|s| !s.is_empty())
                 .ok_or(ApiError::Unauthorized)?;
 
-            // 1a. Check user-generated API tokens scoped to that user's permissions.
+            // 1a. Check user-generated API tokens or OAuth access tokens scoped to that user's permissions.
             let tok_lookup = presented.to_string();
-            if let Some(user) =
-                blocking(move || storage::find_user_by_api_token(&tok_lookup)).await?
-            {
+            let oauth_lookup = presented.to_string();
+            let resolved_user =
+                match blocking(move || storage::find_user_by_api_token(&tok_lookup)).await? {
+                    Some(u) => Some(u),
+                    None => {
+                        blocking(move || storage::find_user_by_oauth_access_token(&oauth_lookup))
+                            .await?
+                    }
+                };
+            if let Some(user) = resolved_user {
                 let admin_id = blocking(admin_user_id).await?;
                 let is_admin = user.is_admin || admin_id.as_deref() == Some(user.id.as_str());
                 return Ok(MaybeUser(Some(CurrentUser {
@@ -751,6 +764,206 @@ async fn update_recipe(
         .map_err(|e| ApiError::Internal(format!("failed to update recipe {id}: {e}")))?;
 
     Ok(Json(recipe))
+}
+
+pub const MAX_BULK_UPDATE_ITEMS: usize = 100;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BulkRecipePatch {
+    pub id: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub image: Option<String>,
+    pub source_url: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub add_tags: Option<Vec<String>>,
+    pub remove_tags: Option<Vec<String>>,
+    pub servings: Option<u32>,
+    pub prep_time: Option<String>,
+    pub cook_time: Option<String>,
+    pub ingredients: Option<Vec<String>>,
+    pub markdown: Option<String>,
+    pub is_public: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkUpdateRequest {
+    pub recipes: Vec<BulkRecipePatch>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkUpdateItemResult {
+    pub id: String,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkUpdateResponse {
+    pub updated_count: usize,
+    pub failed_count: usize,
+    pub results: Vec<BulkUpdateItemResult>,
+}
+
+pub fn apply_bulk_recipe_updates(
+    user_id: &str,
+    is_admin: bool,
+    patches: &[BulkRecipePatch],
+) -> BulkUpdateResponse {
+    let mut updated_count = 0;
+    let mut failed_count = 0;
+    let mut results = Vec::with_capacity(patches.len());
+
+    for patch in patches {
+        let id = patch.id.trim().to_string();
+        if id.is_empty() {
+            failed_count += 1;
+            results.push(BulkUpdateItemResult {
+                id,
+                status: "error",
+                error: Some("Missing recipe id".to_string()),
+            });
+            continue;
+        }
+        let Some(mut recipe) = storage::read_recipe(&id) else {
+            failed_count += 1;
+            results.push(BulkUpdateItemResult {
+                id,
+                status: "error",
+                error: Some("Recipe not found".to_string()),
+            });
+            continue;
+        };
+        if recipe.owner_id != user_id && !is_admin {
+            failed_count += 1;
+            results.push(BulkUpdateItemResult {
+                id,
+                status: "error",
+                error: Some("Forbidden: you do not own this recipe".to_string()),
+            });
+            continue;
+        }
+
+        if let Some(ref title) = patch.title {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                failed_count += 1;
+                results.push(BulkUpdateItemResult {
+                    id,
+                    status: "error",
+                    error: Some("Title cannot be empty".to_string()),
+                });
+                continue;
+            }
+            recipe.title = trimmed.to_string();
+        }
+        if let Some(ref description) = patch.description {
+            recipe.description = Some(description.clone());
+        }
+        if let Some(ref image) = patch.image {
+            recipe.image = Some(image.clone());
+        }
+        if let Some(ref source_url) = patch.source_url {
+            recipe.source_url = Some(source_url.clone());
+        }
+        if let Some(ref tags) = patch.tags {
+            recipe.tags = tags
+                .iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+        }
+        if let Some(ref add_tags) = patch.add_tags {
+            for t in add_tags {
+                let trimmed = t.trim();
+                if !trimmed.is_empty()
+                    && !recipe.tags.iter().any(|e| e.eq_ignore_ascii_case(trimmed))
+                {
+                    recipe.tags.push(trimmed.to_string());
+                }
+            }
+        }
+        if let Some(ref remove_tags) = patch.remove_tags {
+            let remove_lower: Vec<String> = remove_tags
+                .iter()
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+            recipe
+                .tags
+                .retain(|t| !remove_lower.contains(&t.trim().to_lowercase()));
+        }
+        if let Some(servings) = patch.servings {
+            recipe.servings = Some(servings);
+        }
+        if let Some(ref prep_time) = patch.prep_time {
+            recipe.prep_time = Some(prep_time.clone());
+        }
+        if let Some(ref cook_time) = patch.cook_time {
+            recipe.cook_time = Some(cook_time.clone());
+        }
+        if let Some(ref ingredients) = patch.ingredients {
+            recipe.ingredients = ingredients.clone();
+        }
+        if let Some(ref markdown) = patch.markdown {
+            recipe.markdown = markdown.clone();
+        }
+        if let Some(is_public) = patch.is_public {
+            recipe.is_public = is_public;
+        }
+
+        match storage::save_recipe(&recipe) {
+            Ok(_) => {
+                updated_count += 1;
+                results.push(BulkUpdateItemResult {
+                    id,
+                    status: "updated",
+                    error: None,
+                });
+            }
+            Err(e) => {
+                failed_count += 1;
+                results.push(BulkUpdateItemResult {
+                    id,
+                    status: "error",
+                    error: Some(format!("Failed to save recipe: {e}")),
+                });
+            }
+        }
+    }
+
+    BulkUpdateResponse {
+        updated_count,
+        failed_count,
+        results,
+    }
+}
+
+async fn bulk_update_recipes(
+    user: CurrentUser,
+    Json(input): Json<BulkUpdateRequest>,
+) -> ApiResult<Json<BulkUpdateResponse>> {
+    if input.recipes.is_empty() {
+        return Err(ApiError::BadRequest(
+            "recipes array must not be empty".to_string(),
+        ));
+    }
+    if input.recipes.len() > MAX_BULK_UPDATE_ITEMS {
+        return Err(ApiError::BadRequest(format!(
+            "bulk update is limited to {MAX_BULK_UPDATE_ITEMS} recipes per request"
+        )));
+    }
+    info!(
+        "API bulk_update_recipes: user='{}', count={}",
+        user.id,
+        input.recipes.len()
+    );
+    let uid = user.id.clone();
+    let is_admin = user.is_admin;
+    let patches = input.recipes;
+    let resp = blocking(move || apply_bulk_recipe_updates(&uid, is_admin, &patches)).await?;
+    Ok(Json(resp))
 }
 
 async fn delete_recipe(user: CurrentUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
@@ -3744,6 +3957,123 @@ mod tests {
         let auth_body = json_body(auth_res).await;
         assert_eq!(auth_body["result"]["isError"], false);
         assert!(auth_body["result"]["content"][0]["text"].is_string());
+    }
+
+    #[tokio::test]
+    async fn test_bulk_update_recipes_api_and_mcp() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state);
+
+        // Seed two recipes owned by admin
+        for (id, title, tags) in [
+            (
+                "bulk-r1",
+                "Bulk One",
+                vec!["Dinner".to_string(), "Quick".to_string()],
+            ),
+            ("bulk-r2", "Bulk Two", vec!["Lunch".to_string()]),
+        ] {
+            let r = Recipe {
+                id: id.to_string(),
+                title: title.to_string(),
+                tags,
+                markdown: "Step 1".to_string(),
+                is_public: true,
+                owner_id: storage::list_users()
+                    .into_iter()
+                    .find(|u| u.is_admin)
+                    .unwrap()
+                    .id,
+                ..Default::default()
+            };
+            storage::save_recipe(&r).unwrap();
+        }
+
+        // 1. REST POST /recipes/bulk-update (merge tags, update servings, handle missing id)
+        let req = Request::builder()
+            .method("POST")
+            .uri("/recipes/bulk-update")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::from(
+                serde_json::json!({
+                    "recipes": [
+                        {
+                            "id": "bulk-r1",
+                            "add_tags": ["Spicy", "dinner"],
+                            "remove_tags": ["quick"],
+                            "servings": 6
+                        },
+                        {
+                            "id": "bulk-r2",
+                            "title": "Bulk Two Updated",
+                            "is_public": false
+                        },
+                        {
+                            "id": "bulk-missing",
+                            "title": "Nope"
+                        }
+                    ]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = json_body(res).await;
+        assert_eq!(body["updated_count"], 2);
+        assert_eq!(body["failed_count"], 1);
+
+        let r1 = storage::read_recipe("bulk-r1").unwrap();
+        assert_eq!(r1.servings, Some(6));
+        assert!(r1.tags.contains(&"Dinner".to_string()));
+        assert!(r1.tags.contains(&"Spicy".to_string()));
+        assert!(!r1.tags.iter().any(|t| t.eq_ignore_ascii_case("quick")));
+
+        let r2 = storage::read_recipe("bulk-r2").unwrap();
+        assert_eq!(r2.title, "Bulk Two Updated");
+        assert!(!r2.is_public);
+
+        // 2. Empty batch rejected with 400
+        let empty_req = Request::builder()
+            .method("POST")
+            .uri("/recipes/bulk-update")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::from(serde_json::json!({ "recipes": [] }).to_string()))
+            .unwrap();
+        let empty_res = app.clone().oneshot(empty_req).await.unwrap();
+        assert_eq!(empty_res.status(), StatusCode::BAD_REQUEST);
+
+        // 3. MCP bulk_update_recipes tool
+        let mcp_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::from(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "bulk_update_recipes",
+                        "arguments": {
+                            "recipes": [
+                                { "id": "bulk-r2", "add_tags": ["Tested"] }
+                            ]
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let mcp_res = app.oneshot(mcp_req).await.unwrap();
+        assert_eq!(mcp_res.status(), StatusCode::OK);
+        let mcp_body = json_body(mcp_res).await;
+        assert_eq!(mcp_body["result"]["isError"], false);
+        let r2_after = storage::read_recipe("bulk-r2").unwrap();
+        assert!(r2_after.tags.contains(&"Tested".to_string()));
     }
 
     #[tokio::test]

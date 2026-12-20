@@ -324,6 +324,40 @@ pub fn tool_catalog() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "bulk_update_recipes",
+            "description": "Partially update multiple recipes in one request (max 100). Supports replacing fields or merging tags via add_tags/remove_tags. Enforces per-recipe ownership unless admin.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["recipes"],
+                "properties": {
+                    "recipes": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": {
+                            "type": "object",
+                            "required": ["id"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "description": { "type": "string" },
+                                "image": { "type": "string" },
+                                "source_url": { "type": "string" },
+                                "tags": { "type": "array", "items": { "type": "string" } },
+                                "add_tags": { "type": "array", "items": { "type": "string" } },
+                                "remove_tags": { "type": "array", "items": { "type": "string" } },
+                                "ingredients": { "type": "array", "items": { "type": "string" } },
+                                "markdown": { "type": "string" },
+                                "servings": { "type": "integer" },
+                                "prep_time": { "type": "string" },
+                                "cook_time": { "type": "string" },
+                                "is_public": { "type": "boolean" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
             "name": "delete_recipe",
             "description": "Delete a recipe owned by the caller (or any recipe for admins).",
             "inputSchema": {
@@ -682,6 +716,32 @@ async fn tools_call(
                     Ok(_) => tool_text(&json!({ "updated": true, "id": recipe.id })),
                     Err(e) => tool_error(format!("Failed to update recipe: {e}")),
                 }
+            }
+        },
+        "bulk_update_recipes" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(recipes_val) = args.get("recipes") else {
+                    return Err(RpcError::params("Missing required argument: recipes"));
+                };
+                let patches: Vec<crate::api::BulkRecipePatch> =
+                    match serde_json::from_value(recipes_val.clone()) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Err(RpcError::params(format!("Invalid recipes array: {e}")));
+                        }
+                    };
+                if patches.is_empty() {
+                    return Err(RpcError::params("recipes array must not be empty"));
+                }
+                if patches.len() > crate::api::MAX_BULK_UPDATE_ITEMS {
+                    return Err(RpcError::params(format!(
+                        "bulk_update_recipes is limited to {} items",
+                        crate::api::MAX_BULK_UPDATE_ITEMS
+                    )));
+                }
+                let resp = crate::api::apply_bulk_recipe_updates(&c.id, c.is_admin, &patches);
+                tool_text(&serde_json::to_value(resp).unwrap_or(Value::Null))
             }
         },
         "delete_recipe" => match require_auth(caller) {

@@ -144,6 +144,79 @@ pub async fn openapi_json() -> impl IntoResponse {
             }
         },
         "paths": {
+            "/recipes/bulk-update": {
+                "post": {
+                    "summary": "Bulk update recipes",
+                    "description": "Partially update up to 100 recipes in a single request. Supports replacing fields or merging tags via add_tags and remove_tags. Enforces per-recipe ownership unless admin.",
+                    "security": [{ "cookieAuth": [] }, { "bearerAuth": [] }],
+                    "requestBody": {
+                        "required": true,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["recipes"],
+                                    "properties": {
+                                        "recipes": {
+                                            "type": "array",
+                                            "maxItems": 100,
+                                            "items": {
+                                                "type": "object",
+                                                "required": ["id"],
+                                                "properties": {
+                                                    "id": { "type": "string" },
+                                                    "title": { "type": "string" },
+                                                    "description": { "type": "string" },
+                                                    "image": { "type": "string" },
+                                                    "source_url": { "type": "string" },
+                                                    "tags": { "type": "array", "items": { "type": "string" } },
+                                                    "add_tags": { "type": "array", "items": { "type": "string" } },
+                                                    "remove_tags": { "type": "array", "items": { "type": "string" } },
+                                                    "ingredients": { "type": "array", "items": { "type": "string" } },
+                                                    "markdown": { "type": "string" },
+                                                    "servings": { "type": "integer" },
+                                                    "prep_time": { "type": "string" },
+                                                    "cook_time": { "type": "string" },
+                                                    "is_public": { "type": "boolean" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {
+                            "description": "Per-recipe bulk update results",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "updated_count": { "type": "integer" },
+                                            "failed_count": { "type": "integer" },
+                                            "results": {
+                                                "type": "array",
+                                                "items": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "id": { "type": "string" },
+                                                        "status": { "type": "string", "enum": ["updated", "error"] },
+                                                        "error": { "type": "string" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "400": { "description": "Empty or oversized batch" },
+                        "401": { "description": "Unauthorized" }
+                    }
+                }
+            },
             "/recipes": {
                 "get": {
                     "summary": "List recipes",
