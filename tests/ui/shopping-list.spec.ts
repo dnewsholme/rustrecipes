@@ -339,7 +339,7 @@ test.describe('Shopping List', () => {
     await page.waitForLoadState('networkidle');
 
     // 5. Verify each ingredient is added once and not duplicated
-    const items = page.locator('#shopping-list-ul li.shopping-item');
+    const items = page.locator('#shopping-list-ul li.shopping-item .shopping-item-name');
     const itemTexts = await items.allInnerTexts();
     const flourItems = itemTexts.filter(t => t.toLowerCase().includes('flour'));
     const eggItems = itemTexts.filter(t => t.toLowerCase().includes('egg'));
@@ -392,7 +392,7 @@ test.describe('Shopping List', () => {
     // In default Metric mode:
     // 500g flour + 500g flour = 1000g flour (or 1000 g flour)
     // 2 eggs + 2 eggs = 4 eggs
-    const listItems = page.locator('#shopping-list-ul li.shopping-item');
+    const listItems = page.locator('#shopping-list-ul li.shopping-item .shopping-item-name');
     const textsMetric = await listItems.allInnerTexts();
     const flourMetricItems = textsMetric.filter(t => t.toLowerCase().includes('flour'));
     const eggMetricItems = textsMetric.filter(t => t.toLowerCase().includes('egg'));
