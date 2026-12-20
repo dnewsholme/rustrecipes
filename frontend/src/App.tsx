@@ -25,7 +25,7 @@ const CookingTempsView = lazy(() =>
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
 );
-import type { Recipe, AuthState, ActiveTimer, MealPlanItem } from './types';
+import type { Recipe, AuthState, ActiveTimer } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
 import {
   Sparkles,
@@ -35,8 +35,6 @@ import {
   ChevronDown,
   ChevronUp,
   X,
-  Calendar,
-  Trash2,
   Search,
   Clock,
 } from 'lucide-react';
@@ -102,15 +100,6 @@ export const App: React.FC = () => {
   const [shoppingPortions, setShoppingPortions] = useState<number>(1);
   const [shoppingUnit, setShoppingUnit] = useState<string>('metric');
 
-  // Meal Planner on home page
-  const [mealPlannerCollapsed, setMealPlannerCollapsed] = useState<boolean>(() => {
-    return localStorage.getItem('mealPlannerCollapsed') !== 'false';
-  });
-  const [plannedMeals, setPlannedMeals] = useState<MealPlanItem[]>([]);
-  const [manualMealInput, setManualMealInput] = useState('');
-  const [suggestions, setSuggestions] = useState<Recipe[]>([]);
-  const [selectedSuggestionId, setSelectedSuggestionId] = useState<string | null>(null);
-
   // Modals
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [loginModalTab, setLoginModalTab] = useState<'login' | 'register'>('login');
@@ -167,7 +156,6 @@ export const App: React.FC = () => {
   const loadPlannedMeals = async () => {
     try {
       const meals = await api.getMealPlan();
-      setPlannedMeals(meals);
       setMealPlanCount(meals.length);
       setMealPlanIds(new Set(meals.map((m) => m.recipe_id)));
     } catch {
@@ -461,81 +449,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleToggleMealPlannerCollapse = () => {
-    const next = !mealPlannerCollapsed;
-    setMealPlannerCollapsed(next);
-    localStorage.setItem('mealPlannerCollapsed', next ? 'true' : 'false');
-  };
-
-  const handleClearPlannedMeals = async () => {
-    try {
-      await api.clearMealPlan();
-      setPlannedMeals([]);
-      setMealPlanCount(0);
-      setMealPlanIds(new Set());
-    } catch (err) {
-      console.error('Failed to clear planned meals', err);
-    }
-  };
-
-  const handleRemoveMealPlanItem = async (recipeId: string) => {
-    try {
-      await api.removeFromMealPlan(recipeId);
-      await loadPlannedMeals();
-    } catch (err) {
-      console.error('Failed to remove meal item', err);
-    }
-  };
-
-  const handleToggleMealPlanChecked = async (recipeId: string) => {
-    try {
-      await api.toggleMealPlan(recipeId);
-      await loadPlannedMeals();
-    } catch (err) {
-      console.error('Failed to toggle meal item', err);
-    }
-  };
-
-  const handleManualMealChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setManualMealInput(val);
-    setSelectedSuggestionId(null);
-    if (val.trim().length > 0) {
-      const q = val.toLowerCase();
-      const matched = recipes.filter((r) => r.title.toLowerCase().includes(q));
-      setSuggestions(matched);
-    } else {
-      setSuggestions([]);
-    }
-  };
-
-  const handleSelectSuggestion = (recipe: Recipe) => {
-    setManualMealInput(recipe.title);
-    setSelectedSuggestionId(recipe.id);
-    setSuggestions([]);
-  };
-
-  const handleAddManualMeal = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const val = manualMealInput.trim();
-    if (!val) return;
-    const idToSend = selectedSuggestionId || ("manual:" + val);
-    try {
-      await api.addToMealPlan(idToSend);
-      setManualMealInput('');
-      setSelectedSuggestionId(null);
-      setSuggestions([]);
-      await loadPlannedMeals();
-    } catch (err) {
-      console.error('Failed to add meal', err);
-    }
-  };
-
   const handleAddToShoppingList = async (recipe: Recipe) => {
     try {
       const updated = await api.generateShoppingList([recipe.id], recipe.servings || 1, 'metric', true);
       setShoppingListCount(updated.filter((i) => !i.checked).length);
-      alert(`Added ingredients from ${recipe.title} to shopping list!`);
+      showToast(`Added ingredients from ${recipe.title} to shopping list!`);
     } catch (err) {
       console.error('Failed to add ingredients to shopping list', err);
     }
@@ -723,199 +641,6 @@ export const App: React.FC = () => {
                 </div>
               );
             })()}
-            {/* Meal Planner Section (when logged in) */}
-            {auth.user && (
-              <div
-                id="meal-planner-section"
-                className={`card ${mealPlannerCollapsed ? 'collapsed' : ''}`}
-                style={{
-                  padding: mealPlannerCollapsed ? '0.75rem 1.25rem' : '1.25rem 1.5rem',
-                  transition: 'var(--transition)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                    <Calendar size={18} color="var(--accent)" />
-                    <h2 style={{ fontSize: mealPlannerCollapsed ? '1.1rem' : '1.25rem', fontWeight: 700, margin: 0, transition: 'var(--transition)' }}>
-                      Planned Meals ({plannedMeals.length})
-                    </h2>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <button
-                      id="clear-meals-btn"
-                      onClick={handleClearPlannedMeals}
-                      className="btn btn-ghost btn-sm"
-                      style={{
-                        display: mealPlannerCollapsed ? 'none' : 'inline-flex',
-                        color: 'var(--danger)',
-                        fontSize: '0.8rem',
-                        padding: '0.25rem 0.5rem',
-                      }}
-                    >
-                      <Trash2 size={14} /> Clear
-                    </button>
-
-                    <button
-                      id="toggle-meal-planner-collapse"
-                      onClick={handleToggleMealPlannerCollapse}
-                      className="btn btn-ghost btn-sm"
-                      style={{ padding: '0.3rem' }}
-                      title={mealPlannerCollapsed ? 'Expand meal planner' : 'Collapse meal planner'}
-                    >
-                      <ChevronDown
-                        id="meal-planner-chevron"
-                        size={18}
-                        style={{
-                          transform: mealPlannerCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)',
-                          transition: 'transform 0.2s ease',
-                        }}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                <div
-                  id="meal-planner-content"
-                  style={{ display: mealPlannerCollapsed ? 'none' : 'block', marginTop: '1rem' }}
-                >
-                  {/* Manual entry input with autocomplete suggestions */}
-                  <div style={{ position: 'relative', marginBottom: '1rem' }}>
-                    <form onSubmit={handleAddManualMeal} style={{ display: 'flex', gap: '0.5rem' }}>
-                      <input
-                        id="manual-meal-input"
-                        type="text"
-                        value={manualMealInput}
-                        onChange={handleManualMealChange}
-                        placeholder="Add a recipe or custom meal..."
-                        className="input"
-                        style={{ flex: 1, padding: '0.45rem 0.75rem', fontSize: '0.9rem' }}
-                      />
-                      <button
-                        type="submit"
-                        className="btn btn-primary btn-sm"
-                        style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-                      >
-                        <Plus size={15} />
-                        <span>Add</span>
-                      </button>
-                    </form>
-
-                    {suggestions.length > 0 && (
-                      <div
-                        id="manual-meal-suggestions"
-                        style={{
-                          position: 'absolute',
-                          top: 'calc(100% + 4px)',
-                          left: 0,
-                          right: 0,
-                          background: 'var(--bg-secondary)',
-                          border: '1px solid var(--border)',
-                          borderRadius: 'var(--radius-md)',
-                          boxShadow: 'var(--shadow-lg)',
-                          zIndex: 1000,
-                          maxHeight: '180px',
-                          overflowY: 'auto',
-                        }}
-                      >
-                        {suggestions.map((s) => (
-                          <div
-                            key={s.id}
-                            onClick={() => handleSelectSuggestion(s)}
-                            style={{
-                              padding: '0.5rem 0.85rem',
-                              cursor: 'pointer',
-                              fontSize: '0.9rem',
-                              borderBottom: '1px solid var(--border-color)',
-                              transition: 'background 0.15s ease',
-                            }}
-                          >
-                            {s.title}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Planned Meals list */}
-                  <ul
-                    id="meal-planner-list"
-                    style={{
-                      listStyle: 'none',
-                      padding: 0,
-                      margin: 0,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.4rem',
-                    }}
-                  >
-                    {plannedMeals.length === 0 ? (
-                      <li style={{ color: 'var(--text-muted)', fontSize: '0.9rem', padding: '0.5rem 0' }}>
-                        No meals planned yet
-                      </li>
-                    ) : (
-                      plannedMeals.map((item) => {
-                        const isManual = item.has_recipe === false || item.recipe_id.startsWith('manual:');
-                        return (
-                          <li
-                            key={item.recipe_id}
-                            className={`meal-planner-item ${item.checked ? 'ticked' : ''}`}
-                            onClick={() => handleToggleMealPlanChecked(item.recipe_id)}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              padding: '0.5rem 0.85rem',
-                              background: 'var(--bg-input)',
-                              borderRadius: 'var(--radius-md)',
-                              cursor: 'pointer',
-                              textDecoration: item.checked ? 'line-through' : 'none',
-                              opacity: item.checked ? 0.7 : 1,
-                            }}
-                          >
-                            {isManual ? (
-                              <span style={{ fontSize: '0.95rem', fontWeight: 500 }}>
-                                {item.title || item.recipe_id.replace('manual:', '')}
-                              </span>
-                            ) : (
-                              <a
-                                href={`${getAppBase()}/recipe/${item.recipe_id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  e.preventDefault();
-                                  navigateTo('recipe-detail', item.recipe_id);
-                                }}
-                                className="meal-recipe-link"
-                                style={{
-                                  fontSize: '0.95rem',
-                                  fontWeight: 600,
-                                  color: 'var(--accent)',
-                                  textDecoration: 'none',
-                                }}
-                              >
-                                {item.title || item.recipe_id}
-                              </a>
-                            )}
-
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRemoveMealPlanItem(item.recipe_id);
-                              }}
-                              className="meal-remove-btn btn btn-ghost btn-sm"
-                              style={{ padding: '0.25rem', color: 'var(--danger)' }}
-                              title="Remove from plan"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </li>
-                        );
-                      })
-                    )}
-                  </ul>
-                </div>
-              </div>
-            )}
 
             {/* Filter Tabs & Tag Bar */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
