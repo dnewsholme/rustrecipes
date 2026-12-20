@@ -22,6 +22,7 @@ import {
   Lightbulb,
   Settings,
   Utensils,
+  Info,
 } from 'lucide-react';
 import type { AuthState } from '../types';
 import { getAppBase } from '../api';
@@ -781,6 +782,19 @@ export const Header: React.FC<HeaderProps> = ({
                         <span>API Guide</span>
                       </a>
 
+                      <button
+                        id="about-menu-btn"
+                        onClick={() => {
+                          setProfileDropdownOpen(false);
+                          navigate('about');
+                        }}
+                        className="dropdown-item"
+                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
+                      >
+                        <Info size={16} />
+                        <span>About</span>
+                      </button>
+
                       {auth.user.is_admin && (
                         <button
                           id="manage-users-menu-btn"
@@ -829,6 +843,19 @@ export const Header: React.FC<HeaderProps> = ({
                         <BookOpen size={16} />
                         <span>API Guide</span>
                       </a>
+
+                      <button
+                        id="about-menu-btn"
+                        onClick={() => {
+                          setProfileDropdownOpen(false);
+                          navigate('about');
+                        }}
+                        className="dropdown-item"
+                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
+                      >
+                        <Info size={16} />
+                        <span>About</span>
+                      </button>
 
                       <div style={{ height: '1px', background: 'var(--border-color)', margin: '0.35rem 0' }} />
                       <a

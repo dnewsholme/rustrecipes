@@ -1995,6 +1995,8 @@ async fn main() {
         .route("/recipe/{id}/edit", get(default_index))
         .route("/admin", get(default_index))
         .route("/admin/", get(default_index))
+        .route("/about", get(default_index))
+        .route("/about/", get(default_index))
         .route("/admin/users", get(admin_users_page))
         .route("/admin/users/", get(admin_users_page))
         .route("/mcp", post(mcp::handle_mcp).get(mcp::mcp_get_not_allowed))

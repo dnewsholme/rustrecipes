@@ -11,10 +11,28 @@ import { PasskeysModal } from './components/PasskeysModal';
 import { ApiTokensModal } from './components/ApiTokensModal';
 import { ImportModal } from './components/ImportModal';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { AboutView } from './components/AboutView';
 import { TimerOverlay } from './components/TimerOverlay';
 import type { Recipe, AuthState, ActiveTimer, MealPlanItem } from './types';
-import { api, getAppBase } from './api';
-import { Sparkles, Star, Plus, Tag, ChevronDown, ChevronUp, X, Calendar, Trash2, Search } from 'lucide-react';
+import { api, getAppBase, resolveMediaUrl } from './api';
+import {
+  Sparkles,
+  Star,
+  Plus,
+  Tag,
+  ChevronDown,
+  ChevronUp,
+  X,
+  Calendar,
+  Trash2,
+  Search,
+  BookOpen,
+  ShoppingCart,
+  Thermometer,
+  Shield,
+  Info,
+  Clock,
+} from 'lucide-react';
 
 export const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthState>({
@@ -161,6 +179,9 @@ export const App: React.FC = () => {
       } else if (path === '/admin/users' || path === '/admin/users/') {
         setSelectedRecipeId(null);
         setActiveView('admin_users');
+      } else if (path === '/about' || path === '/about/') {
+        setSelectedRecipeId(null);
+        setActiveView('about');
       } else if (path === '/login') {
         setSelectedRecipeId(null);
         setLoginModalTab('login');
@@ -212,6 +233,9 @@ export const App: React.FC = () => {
     } else if (view === 'admin_users') {
       setSelectedRecipeId(null);
       targetPath = `${base}/admin/users`;
+    } else if (view === 'about') {
+      setSelectedRecipeId(null);
+      targetPath = `${base}/about`;
     }
 
     if (window.location.pathname !== targetPath) {
@@ -526,10 +550,162 @@ export const App: React.FC = () => {
         setSearchQuery={setSearchQuery}
       />
 
-      <main className="main-content">
+      <div className="app-shell">
+        <aside className="app-sidebar" aria-label="Primary navigation">
+          <div className="sidebar-status">
+            <span className="sidebar-status-dot" />
+            <span>Kitchen Sync</span>
+          </div>
+
+          <button
+            type="button"
+            className={`sidebar-nav-item ${activeView === 'recipes' || activeView === 'recipe-detail' || activeView === 'recipe-edit' ? 'active' : ''}`}
+            onClick={() => navigateTo('recipes')}
+          >
+            <span className="sidebar-nav-left">
+              <BookOpen size={17} />
+              <span>Recipes</span>
+            </span>
+            <span className="sidebar-count-pill">{recipes.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-nav-item ${activeView === 'meal-plan' ? 'active' : ''}`}
+            onClick={() => navigateTo('meal-plan')}
+          >
+            <span className="sidebar-nav-left">
+              <Calendar size={17} />
+              <span>Meal Plan</span>
+            </span>
+            {plannedMeals.length > 0 && (
+              <span className="sidebar-count-pill">{plannedMeals.length}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-nav-item ${activeView === 'shopping-list' ? 'active' : ''}`}
+            onClick={() => navigateTo('shopping-list')}
+          >
+            <span className="sidebar-nav-left">
+              <ShoppingCart size={17} />
+              <span>Shopping List</span>
+            </span>
+            {shoppingListCount > 0 && (
+              <span className="sidebar-count-pill">{shoppingListCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-nav-item ${activeView === 'temps' ? 'active' : ''}`}
+            onClick={() => navigateTo('temps')}
+          >
+            <span className="sidebar-nav-left">
+              <Thermometer size={17} />
+              <span>Cooking Temps</span>
+            </span>
+          </button>
+
+          <div style={{ flex: 1 }} />
+
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.6rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+            {auth.user?.is_admin && (
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeView === 'admin' || activeView === 'admin_users' ? 'active' : ''}`}
+                onClick={() => navigateTo('admin')}
+              >
+                <span className="sidebar-nav-left">
+                  <Shield size={17} />
+                  <span>Admin Panel</span>
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              id="sidebar-about-btn"
+              className={`sidebar-nav-item ${activeView === 'about' ? 'active' : ''}`}
+              onClick={() => navigateTo('about')}
+            >
+              <span className="sidebar-nav-left">
+                <Info size={17} />
+                <span>About</span>
+              </span>
+            </button>
+          </div>
+        </aside>
+
+        <main className="main-content">
         {/* RECIPES CATALOG VIEW */}
         {activeView === 'recipes' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            {/* Featured Hero Recipe Banner (Modern Slate Kitchen #2) */}
+            {!searchQuery && selectedTags.size === 0 && filterTab === 'all' && (() => {
+              const featured =
+                recipes.find((r) => r.favorite && r.image) ||
+                recipes.find((r) => (r.overall_hydration || 0) > 0 && r.image) ||
+                recipes.find((r) => r.image);
+              if (!featured) return null;
+              return (
+                <div
+                  id="featured-recipe-hero"
+                  className="featured-hero"
+                  onClick={() => navigateTo('recipe-detail', featured.id)}
+                >
+                  <img
+                    src={resolveMediaUrl(featured.image)}
+                    alt={featured.title}
+                    className="featured-hero-img"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="featured-hero-overlay">
+                    <div style={{ maxWidth: '640px' }}>
+                      <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+                        <span className="badge badge-accent">FEATURED</span>
+                        {featured.overall_hydration ? (
+                          <span className="badge badge-success">{Math.round(featured.overall_hydration)}% Hydration</span>
+                        ) : null}
+                        {featured.cook_time && (
+                          <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                            <Clock size={12} /> {featured.cook_time}
+                          </span>
+                        )}
+                      </div>
+                      <h2 style={{ margin: 0, fontSize: '1.65rem', fontWeight: 800, color: '#f9fafb', letterSpacing: '-0.02em' }}>
+                        {featured.title}
+                      </h2>
+                      {featured.description && (
+                        <p
+                          style={{
+                            margin: '0.35rem 0 0',
+                            fontSize: '0.9rem',
+                            color: '#d1d5db',
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {featured.description}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigateTo('recipe-detail', featured.id);
+                      }}
+                    >
+                      Open Recipe
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
             {/* Meal Planner Section (when logged in) */}
             {auth.user && (
               <div
@@ -1055,7 +1231,13 @@ export const App: React.FC = () => {
             }}
           />
         )}
+
+        {/* ABOUT VIEW */}
+        {activeView === 'about' && (
+          <AboutView onBack={() => navigateTo('recipes')} />
+        )}
       </main>
+      </div>
 
       {/* Floating Timers Overlay */}
       <TimerOverlay

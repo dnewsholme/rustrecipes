@@ -117,6 +117,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/admin/settings/oidc/test", post(admin_test_oidc_discovery))
         .route("/admin/system-info", get(admin_system_info))
+        .route("/about", get(get_about_info))
         .route(
             "/admin/backups",
             get(admin_list_backups).post(admin_create_backup),
@@ -2085,6 +2086,42 @@ pub async fn admin_test_oidc_discovery(
         "authorization_endpoint": doc.authorization_endpoint,
         "token_endpoint": doc.token_endpoint,
         "userinfo_endpoint": doc.userinfo_endpoint,
+    })))
+}
+
+pub async fn get_about_info(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    let stats = blocking(storage::get_system_stats).await?;
+    let eff_oidc = state.effective_oidc();
+    let components = serde_json::json!([
+        { "name": "Axum", "version": "0.8.9", "category": "Backend", "description": "Async HTTP web framework & REST routing" },
+        { "name": "Tokio", "version": "1.54+", "category": "Backend", "description": "Asynchronous Rust runtime" },
+        { "name": "rusqlite", "version": "0.44.0", "category": "Database", "description": "Bundled SQLite driver" },
+        { "name": "SQLite", "version": stats.sqlite_version, "category": "Database", "description": "Embedded relational database engine" },
+        { "name": "Askama", "version": "0.16.1", "category": "Backend", "description": "Compile-time HTML template engine" },
+        { "name": "reqwest", "version": "0.13.5", "category": "Backend", "description": "HTTP client for imports & OIDC discovery" },
+        { "name": "webauthn-rs", "version": "0.5.5", "category": "Security", "description": "WebAuthn / Passkey authentication" },
+        { "name": "ammonia", "version": "4.2.6", "category": "Security", "description": "HTML XSS sanitizer" },
+        { "name": "zip", "version": "9.10.0", "category": "Storage", "description": "Paprika import & recipe ZIP export" },
+        { "name": "MCP Server", "version": "2025-11-25", "category": "Integration", "description": "Streamable HTTP JSON-RPC 2.0 endpoint (/mcp)" },
+        { "name": "React", "version": "19.3.1", "category": "Frontend", "description": "Component-based SPA UI library" },
+        { "name": "Vite", "version": "8.4.4", "category": "Frontend", "description": "Frontend build tool & bundler" },
+        { "name": "TypeScript", "version": "7.0.2", "category": "Frontend", "description": "Typed JavaScript superset" },
+        { "name": "Chart.js", "version": "4.6.1", "category": "Frontend", "description": "Combustion probe temperature charts" },
+        { "name": "Lucide Icons", "version": "1.63.0", "category": "Frontend", "description": "UI icon library" }
+    ]);
+
+    Ok(Json(serde_json::json!({
+        "app_name": "Recipe Manager",
+        "app_version": crate::APP_VERSION,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "sqlite_version": stats.sqlite_version,
+        "oidc_enabled": eff_oidc.is_some(),
+        "oidc_provider_name": eff_oidc.as_ref().map(|o| o.provider_name.clone()),
+        "google_auth_enabled": state.google_oauth.is_some(),
+        "mcp_enabled": true,
+        "mcp_endpoint": format!("{}/mcp", state.app_base.trim_end_matches('/')),
+        "components": components,
     })))
 }
 

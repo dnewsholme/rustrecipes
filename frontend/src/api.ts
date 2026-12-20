@@ -1,4 +1,5 @@
 import type {
+  AboutInfo,
   AdminLogsResponse,
   AdminSettings,
   AdminSystemInfo,
@@ -524,5 +525,9 @@ export const api = {
 
   getUserExportUrl(): string {
     return `${getApiBase()}/user/export`;
+  },
+
+  async getAboutInfo(): Promise<AboutInfo> {
+    return request<AboutInfo>('/about');
   },
 };

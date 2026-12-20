@@ -98,24 +98,169 @@ body {
 }
 
 
-/* Common Layout */
+/* Common Layout — Modern Slate Kitchen Shell */
 .app-container {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
 }
 
+.app-shell {
+  display: flex;
+  flex: 1;
+  min-height: calc(100vh - 64px);
+}
+
+.app-sidebar {
+  width: 224px;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  padding: 1.15rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  position: sticky;
+  top: 64px;
+  height: calc(100vh - 64px);
+  overflow-y: auto;
+}
+
+.sidebar-status {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0.35rem 0.7rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0.4rem;
+}
+
+.sidebar-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--success);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+}
+
+.sidebar-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.58rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition);
+  text-align: left;
+}
+
+.sidebar-nav-item:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.sidebar-nav-item.active {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.32);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar-nav-left {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.sidebar-count-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.sidebar-nav-item.active .sidebar-count-pill {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #111318;
+}
+
 .main-content {
   flex: 1;
+  min-width: 0;
   max-width: 1280px;
   width: 100%;
   margin: 0 auto;
-  padding: 2rem 1.5rem;
+  padding: 1.5rem 1.75rem 3rem;
 }
 
-@media (max-width: 768px) {
+/* Featured Recipe Hero Banner */
+.featured-hero {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  min-height: 220px;
+  display: flex;
+  align-items: flex-end;
+  background: var(--bg-card);
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.featured-hero:hover {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.featured-hero-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.62;
+  transition: transform 0.35s ease;
+}
+
+.featured-hero:hover .featured-hero-img {
+  transform: scale(1.03);
+}
+
+.featured-hero-overlay {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding: 1.5rem 1.75rem;
+  background: linear-gradient(to top, rgba(15, 17, 21, 0.94) 15%, rgba(15, 17, 21, 0.55) 65%, transparent 100%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+@media (max-width: 900px) {
+  .app-sidebar {
+    display: none;
+  }
   .main-content {
-    padding: 1rem 0.75rem;
+    padding: 1rem 0.75rem 5rem;
+  }
+  .featured-hero {
+    min-height: 180px;
   }
 }
 

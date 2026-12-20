@@ -143,6 +143,27 @@ export interface BackupFileInfo {
   created_at: string;
 }
 
+export interface SystemComponentInfo {
+  name: string;
+  version: string;
+  category: string;
+  description: string;
+}
+
+export interface AboutInfo {
+  app_name: string;
+  app_version: string;
+  os: string;
+  arch: string;
+  sqlite_version: string;
+  oidc_enabled: boolean;
+  oidc_provider_name?: string | null;
+  google_auth_enabled: boolean;
+  mcp_enabled: boolean;
+  mcp_endpoint: string;
+  components: SystemComponentInfo[];
+}
+
 export interface AuthConfig {
   app_base: string;
   google_auth_enabled: boolean;
