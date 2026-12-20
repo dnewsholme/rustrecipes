@@ -35,6 +35,12 @@ fn is_safe_ip(ip: std::net::IpAddr) -> bool {
 async fn validate_url_host(url_str: &str) -> Result<(), ImportError> {
     let parsed = url::Url::parse(url_str)
         .map_err(|e| ImportError::FetchFailed(format!("Invalid URL: {}", e)))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ImportError::FetchFailed(format!(
+            "Unsupported URL scheme: {}",
+            parsed.scheme()
+        )));
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| ImportError::FetchFailed("Missing host in URL".to_string()))?;
@@ -1064,5 +1070,136 @@ mod tests {
         let recipe = res.unwrap();
         assert!(!recipe.title.is_empty());
         assert!(!recipe.ingredients.is_empty());
+    }
+
+    #[test]
+    fn test_is_safe_ip_blocks_private_and_loopback() {
+        use std::net::IpAddr;
+        assert!(!is_safe_ip("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_safe_ip("10.0.0.5".parse::<IpAddr>().unwrap()));
+        assert!(!is_safe_ip("192.168.1.10".parse::<IpAddr>().unwrap()));
+        assert!(!is_safe_ip("172.16.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_safe_ip("169.254.169.254".parse::<IpAddr>().unwrap()));
+        assert!(!is_safe_ip("::1".parse::<IpAddr>().unwrap()));
+        assert!(is_safe_ip("93.184.216.34".parse::<IpAddr>().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn test_validate_url_host_rejects_unsafe_urls() {
+        assert!(
+            validate_url_host("http://127.0.0.1:8080/secret")
+                .await
+                .is_err()
+        );
+        assert!(validate_url_host("http://localhost/admin").await.is_err());
+        assert!(validate_url_host("http://192.168.1.1/").await.is_err());
+        assert!(validate_url_host("file:///etc/passwd").await.is_err());
+        assert!(validate_url_host("ftp://example.com/a").await.is_err());
+    }
+
+    #[test]
+    fn test_decode_html_and_is_recipe() {
+        assert_eq!(
+            decode_html("Mac &amp; Cheese &quot;Deluxe&quot;"),
+            "Mac & Cheese \"Deluxe\""
+        );
+        assert!(is_recipe(&serde_json::json!({ "@type": "Recipe" })));
+        assert!(is_recipe(
+            &serde_json::json!({ "@type": ["Thing", "Recipe"] })
+        ));
+        assert!(!is_recipe(&serde_json::json!({ "@type": "WebPage" })));
+    }
+
+    #[test]
+    fn test_process_instructions_and_convert_ld_to_recipe() {
+        let mut md = String::new();
+        let mut step = 1;
+        let val = serde_json::json!([
+            "Preheat oven to 200C.",
+            { "@type": "HowToStep", "text": "Mix dry ingredients." },
+            {
+                "@type": "HowToSection",
+                "name": "Baking",
+                "itemListElement": [
+                    { "@type": "HowToStep", "text": "Bake for 25 minutes." }
+                ]
+            }
+        ]);
+        process_instructions(&mut md, &val, &mut step);
+        assert!(md.contains("Preheat oven"));
+        assert!(md.contains("Mix dry ingredients"));
+        assert!(md.contains("Baking"));
+        assert!(md.contains("Bake for 25 minutes"));
+
+        let ld: LdRecipe = serde_json::from_value(serde_json::json!({
+            "name": "Simple &amp; Fast Pancakes",
+            "description": "Fluffy",
+            "recipeIngredient": ["1 cup flour", "1 egg"],
+            "recipeInstructions": val,
+            "prepTime": "PT10M",
+            "cookTime": "PT15M",
+            "recipeYield": "4"
+        }))
+        .unwrap();
+        let recipe = convert_ld_to_recipe(ld, "https://example.com/pancakes");
+        assert_eq!(recipe.title, "Simple & Fast Pancakes");
+        assert_eq!(recipe.ingredients.len(), 2);
+        assert_eq!(recipe.prep_time.as_deref(), Some("10m"));
+        assert_eq!(recipe.cook_time.as_deref(), Some("15m"));
+    }
+
+    #[test]
+    fn test_extract_youtube_id_variants() {
+        assert_eq!(
+            extract_youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_id("https://youtu.be/dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_id("https://www.youtube.com/shorts/dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(extract_youtube_id("https://example.com/not-yt"), None);
+    }
+
+    #[tokio::test]
+    async fn test_import_paprika_archive_parses_gzip_recipe() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+
+        let paprika_json = serde_json::json!({
+            "name": "Paprika Test Soup",
+            "ingredients": "2 carrots\n1 L stock",
+            "directions": "Simmer for 20 minutes.",
+            "description": "Warm soup",
+            "prep_time": "10 min",
+            "cook_time": "20 min",
+            "servings": "4",
+            "categories": ["Soup", "Dinner"]
+        });
+
+        let mut gz_buf = Vec::new();
+        {
+            let mut enc = GzEncoder::new(&mut gz_buf, Compression::default());
+            enc.write_all(paprika_json.to_string().as_bytes()).unwrap();
+            enc.finish().unwrap();
+        }
+
+        let mut zip_buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("soup.paprikarecipe", opts).unwrap();
+            zw.write_all(&gz_buf).unwrap();
+            zw.finish().unwrap();
+        }
+
+        let imported = import_paprika_archive(&zip_buf).await;
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].title, "Paprika Test Soup");
+        assert_eq!(imported[0].ingredients.len(), 2);
     }
 }

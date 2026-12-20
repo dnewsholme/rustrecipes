@@ -389,3 +389,205 @@ pub async fn passkeys_delete(jar: PrivateCookieJar, Path(id): Path<String>) -> i
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        body::Body,
+        http::Request,
+        routing::{delete, get, post},
+    };
+    use axum_extra::extract::cookie::{Cookie, Key, PrivateCookieJar};
+    use tower::ServiceExt;
+
+    fn test_state() -> AppState {
+        let _ = storage::db_init("", "admin@example.com");
+        let rp_origin = url::Url::parse("http://localhost:3000").unwrap();
+        let webauthn = std::sync::Arc::new(
+            webauthn_rs::WebauthnBuilder::new("localhost", &rp_origin)
+                .unwrap()
+                .build()
+                .unwrap(),
+        );
+        AppState {
+            key: Key::generate(),
+            password_hash: String::new(),
+            app_base: "",
+            google_oauth: None,
+            oidc: None,
+            webauthn,
+            reg_states: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+            auth_states: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+            api_token: None,
+            log_buffer: crate::logs::LogBuffer::new(50),
+        }
+    }
+
+    fn signed_session_cookie(key: &Key, user_id: &str) -> String {
+        let token = storage::create_oidc_session(user_id, None, None);
+        let jar = PrivateCookieJar::new(key.clone()).add(Cookie::new("admin_session", token));
+        jar.into_response()
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn test_passkeys_auth_guards_and_flows() {
+        let state = test_state();
+        let cookie = {
+            let uid = storage::list_users().into_iter().next().unwrap().id;
+            signed_session_cookie(&state.key, &uid)
+        };
+        let app = Router::new()
+            .route("/passkeys", get(passkeys_list))
+            .route("/passkeys/{id}", delete(passkeys_delete))
+            .route("/passkeys/reg/start", post(passkeys_register_start))
+            .route("/passkeys/reg/finish", post(passkeys_register_finish))
+            .route("/passkeys/login/start", post(passkeys_login_start))
+            .route("/passkeys/login/finish", post(passkeys_login_finish))
+            .with_state(state);
+
+        // Unauthenticated requests return 401
+        for (method, uri, body) in [
+            ("GET", "/passkeys", ""),
+            ("DELETE", "/passkeys/nope", ""),
+            ("POST", "/passkeys/reg/start", r#"{"key_name":"Test"}"#),
+            (
+                "POST",
+                "/passkeys/reg/finish",
+                r#"{"reg_id":"x","key_name":"Test","credential":{}}"#,
+            ),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                res.status() == StatusCode::UNAUTHORIZED
+                    || res.status() == StatusCode::UNPROCESSABLE_ENTITY,
+                "{method} {uri} -> {}",
+                res.status()
+            );
+        }
+
+        // Authenticated list -> 200
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/passkeys")
+                    .header("Cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+
+        // Authenticated register start -> 200 challenge
+        let reg_start = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/passkeys/reg/start")
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"key_name":"Laptop"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_start.status(), StatusCode::OK);
+
+        // Authenticated register finish with unknown reg_id -> 400
+        let reg_fin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/passkeys/reg/finish")
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        r#"{"reg_id":"missing","key_name":"Laptop","credential":{}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            reg_fin.status() == StatusCode::BAD_REQUEST
+                || reg_fin.status() == StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        // Authenticated delete nonexistent -> 200
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/passkeys/nonexistent")
+                    .header("Cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+
+        // Login start with unknown user -> 400 or 404
+        let login_start = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/passkeys/login/start")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"email":"nobody@example.com"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            login_start.status() == StatusCode::BAD_REQUEST
+                || login_start.status() == StatusCode::NOT_FOUND
+        );
+
+        // Login finish with unknown auth_id -> 400
+        let login_fin = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/passkeys/login/finish")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        r#"{"auth_id":"missing","email":"admin@example.com","credential":{}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            login_fin.status() == StatusCode::BAD_REQUEST
+                || login_fin.status() == StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}
