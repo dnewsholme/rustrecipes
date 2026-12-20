@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="248" height="28" role="img" aria-label="SECURITY: 0 SECRETS · 5 CRIT">
-  <title>SECURITY: 0 SECRETS · 5 CRIT</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="28" role="img" aria-label="SECURITY: 2 HIGH · 2 TOTAL">
+  <title>SECURITY: 2 HIGH · 2 TOTAL</title>
   <g shape-rendering="crispEdges">
     <rect width="84" height="28" fill="#555555"/>
-    <rect x="84" width="164" height="28" fill="#ef4444"/>
+    <rect x="84" width="148" height="28" fill="#f59e0b"/>
   </g>
   <g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="100">
     <text transform="scale(.1)" x="420" y="175" textLength="640" fill="#ffffff" font-weight="bold">SECURITY</text>
-    <text transform="scale(.1)" x="1660" y="175" textLength="1440" fill="#ffffff" font-weight="bold">0 SECRETS · 5 CRIT</text>
+    <text transform="scale(.1)" x="1580" y="175" textLength="1280" fill="#ffffff" font-weight="bold">2 HIGH · 2 TOTAL</text>
   </g>
 </svg>
