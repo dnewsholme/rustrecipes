@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye } from 'lucide-react';
 import type { Recipe } from '../types';
 
@@ -16,6 +16,37 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, onClose, o
   const steps = recipe.steps.length > 0 ? recipe.steps : [
     { step_number: 1, instruction: recipe.markdown || 'No directions specified.' }
   ];
+
+  // #3 Auto Wake Lock while Cook Mode is open
+  useEffect(() => {
+    let sentinel: any = null;
+    const autoLock = localStorage.getItem('wakelock_auto') !== 'false';
+    if (autoLock && 'wakeLock' in navigator) {
+      (navigator as any).wakeLock.request('screen')
+        .then((s: any) => { sentinel = s; })
+        .catch(() => {});
+    }
+    return () => {
+      if (sentinel && typeof sentinel.release === 'function') {
+        sentinel.release().catch(() => {});
+      }
+    };
+  }, []);
+
+  // #4 Keyboard navigation inside Cook Mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight') {
+        setCurrentStepIdx((i) => Math.min(steps.length - 1, i + 1));
+      } else if (e.key === 'ArrowLeft') {
+        setCurrentStepIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [steps.length, onClose]);
 
   const currentStep = steps[currentStepIdx];
 

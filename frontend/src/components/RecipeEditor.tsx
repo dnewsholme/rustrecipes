@@ -55,6 +55,32 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // #8 Unsaved changes guard
+  const isDirty =
+    title !== (initialRecipe?.title || '') ||
+    description !== (initialRecipe?.description || '') ||
+    ingredientsText !== (initialRecipe?.ingredients?.join('\n') || '') ||
+    markdown !== (initialRecipe?.markdown || '') ||
+    tags !== (initialRecipe?.tags?.join(', ') || '');
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty && !saving) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty, saving]);
+
+  const handleSafeCancel = () => {
+    if (isDirty && !saving && !window.confirm('You have unsaved changes. Discard them?')) {
+      return;
+    }
+    onCancel();
+  };
+
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -201,7 +227,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     <div style={{ maxWidth: 900, margin: '0 auto', animation: 'fadeIn 0.2s ease-out' }}>
       {/* Header bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
-        <button onClick={onCancel} className="btn btn-secondary btn-sm">
+        <button type="button" onClick={handleSafeCancel} className="btn btn-secondary btn-sm">
           <ArrowLeft size={16} />
           <span>Cancel</span>
         </button>

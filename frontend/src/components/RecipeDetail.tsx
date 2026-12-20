@@ -85,6 +85,36 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
+  const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
+
+  const toggleCheckedIngredient = (idx: number) => {
+    setCheckedIngredients((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const extractStepTimers = (text: string): Array<{ label: string; minutes: number }> => {
+    const re = /(\d+)\s*(min|minute|hr|hour|sec|second)s?/gi;
+    const found: Array<{ label: string; minutes: number }> = [];
+    const seen = new Set<string>();
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const num = parseInt(match[1], 10);
+      const unit = match[2].toLowerCase();
+      let mins = num;
+      if (unit.startsWith('hr') || unit.startsWith('hour')) mins = num * 60;
+      if (unit.startsWith('sec')) mins = Math.max(1, Math.round(num / 60));
+      const key = `${num}-${mins}`;
+      if (!seen.has(key) && mins > 0 && mins <= 1440) {
+        seen.add(key);
+        found.push({ label: match[0], minutes: mins });
+      }
+    }
+    return found;
+  };
 
   // #3 Share link & #4 Cook Log
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -934,10 +964,12 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                   </li>
                 );
               }
+              const isChecked = checkedIngredients.has(idx);
               return (
                 <li
                   key={idx}
                   className="ingredient-item"
+                  onClick={() => toggleCheckedIngredient(idx)}
                   style={{
                     display: 'flex',
                     alignItems: 'baseline',
@@ -945,9 +977,14 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                     padding: '0.4rem 0',
                     borderBottom: '1px solid rgba(148, 163, 184, 0.08)',
                     fontSize: '0.95rem',
+                    cursor: 'pointer',
+                    opacity: isChecked ? 0.5 : 1,
+                    textDecoration: isChecked ? 'line-through' : 'none',
                   }}
                 >
-                  <span style={{ color: 'var(--accent)', fontWeight: 600 }}>•</span>
+                  <span style={{ color: isChecked ? 'var(--success)' : 'var(--accent)', fontWeight: 600 }}>
+                    {isChecked ? '✓' : '•'}
+                  </span>
                   <span>{formatTextWithSpans(ing)}</span>
                 </li>
               );
@@ -1004,9 +1041,37 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                           >
                             {step.step_number}
                           </div>
-                          <p style={{ fontSize: '1.05rem', lineHeight: 1.6, color: 'var(--text-primary)' }}>
-                            {formatTextWithSpans(step.instruction)}
-                          </p>
+                          <div style={{ flex: 1 }}>
+                            <p style={{ fontSize: '1.05rem', lineHeight: 1.6, color: 'var(--text-primary)', margin: 0 }}>
+                              {formatTextWithSpans(step.instruction)}
+                            </p>
+                            {(() => {
+                              const timers = extractStepTimers(step.instruction);
+                              if (timers.length === 0) return null;
+                              return (
+                                <div className="no-print" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.45rem' }}>
+                                  {timers.map((t, ti) => (
+                                    <button
+                                      key={ti}
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => onStartTimer(`${recipe.title}: ${t.label}`, t.minutes)}
+                                      style={{
+                                        padding: '0.18rem 0.5rem',
+                                        fontSize: '0.75rem',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '0.28rem',
+                                      }}
+                                    >
+                                      <Clock size={12} />
+                                      <span>Timer: {t.label}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              );
+                            })()}
+                          </div>
                         </div>
                       </React.Fragment>
                     );

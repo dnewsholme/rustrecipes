@@ -53,6 +53,22 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const [hhName, setHhName] = useState('');
   const [hhCode, setHhCode] = useState('');
   const [hhError, setHhError] = useState<string | null>(null);
+  const [batchMultipliers, setBatchMultipliers] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('meal_plan_multipliers') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const cycleMultiplier = (recipeId: string) => {
+    setBatchMultipliers((prev) => {
+      const cur = prev[recipeId] || 1;
+      const nextVal = cur === 1 ? 2 : cur === 2 ? 3 : 1;
+      const next = { ...prev, [recipeId]: nextVal };
+      localStorage.setItem('meal_plan_multipliers', JSON.stringify(next));
+      return next;
+    });
+  };
   const draggedRecipeIdRef = useRef<string | null>(null);
   const pointerDragRef = useRef<{ recipeId: string; originDay: string } | null>(null);
 
@@ -187,7 +203,13 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
     if (meals.length === 0) return;
     setSyncing(true);
     try {
-      const recipeIds = meals.map((m) => m.recipe_id);
+      const recipeIds: string[] = [];
+      for (const m of meals) {
+        const mult = batchMultipliers[m.recipe_id] || 1;
+        for (let i = 0; i < mult; i++) {
+          recipeIds.push(m.recipe_id);
+        }
+      }
       await api.generateShoppingList(recipeIds, undefined, 'metric', true);
       onNavigateToShopping();
     } catch (err) {
@@ -357,6 +379,18 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
               <ArrowRight size={14} />
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            title="Cycle batch multiplier (1x / 2x / 3x) for shopping list"
+            onClick={(e) => {
+              e.stopPropagation();
+              cycleMultiplier(meal.recipe_id);
+            }}
+            style={{ fontSize: '0.75rem', padding: '0.2rem 0.45rem', color: (batchMultipliers[meal.recipe_id] || 1) > 1 ? 'var(--accent)' : 'var(--text-muted)', fontWeight: 700 }}
+          >
+            {batchMultipliers[meal.recipe_id] || 1}×
+          </button>
           <button
             onClick={() => handleRemove(meal.recipe_id)}
             className="btn btn-ghost btn-sm"

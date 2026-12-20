@@ -69,6 +69,32 @@ export const App: React.FC = () => {
   const [sharedRecipe, setSharedRecipe] = useState<Recipe | null>(null);
   const [sharedError, setSharedError] = useState<string | null>(null);
   const [showPublic, setShowPublic] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('recent_recipes') || '[]');
+    } catch {
+      return [];
+    }
+  });
+
+  const showToast = (msg: string, type: 'ok' | 'err' = 'ok') => {
+    setToast({ msg, type });
+    setTimeout(() => {
+      setToast((cur) => (cur?.msg === msg ? null : cur));
+    }, 3000);
+  };
+
+  // #7 Track recently viewed recipes
+  useEffect(() => {
+    if (activeView === 'recipe-detail' && selectedRecipeId) {
+      setRecentIds((prev) => {
+        const next = [selectedRecipeId, ...prev.filter((id) => id !== selectedRecipeId)].slice(0, 5);
+        localStorage.setItem('recent_recipes', JSON.stringify(next));
+        return next;
+      });
+    }
+  }, [activeView, selectedRecipeId]);
 
   // Multi-select recipe cards
   const [selectedRecipeIds, setSelectedRecipeIds] = useState<Set<string>>(new Set());
@@ -91,6 +117,33 @@ export const App: React.FC = () => {
   const [passkeysModalOpen, setPasskeysModalOpen] = useState(false);
   const [apiTokensModalOpen, setApiTokensModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+
+  // #4 Global keyboard shortcuts (/ or Cmd/Ctrl+K to focus search, Esc to clear/close)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      if ((e.key === 'k' && (e.metaKey || e.ctrlKey)) || (e.key === '/' && !inInput)) {
+        const input = document.getElementById('search-input') as HTMLInputElement | null;
+        if (input) {
+          e.preventDefault();
+          input.focus();
+          input.select();
+        }
+      } else if (e.key === 'Escape') {
+        if (loginModalOpen) setLoginModalOpen(false);
+        else if (passkeysModalOpen) setPasskeysModalOpen(false);
+        else if (apiTokensModalOpen) setApiTokensModalOpen(false);
+        else if (importModalOpen) setImportModalOpen(false);
+        else if (inInput && target?.id === 'search-input') {
+          setSearchQuery('');
+          (target as HTMLInputElement).blur();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [loginModalOpen, passkeysModalOpen, apiTokensModalOpen, importModalOpen]);
 
   // Counts
   const [shoppingListCount, setShoppingListCount] = useState(0);
@@ -1091,6 +1144,31 @@ export const App: React.FC = () => {
                 )}
               </div>
             ) : (
+              <>
+              {(() => {
+                const recentRecipes = recentIds
+                  .map((id) => recipes.find((r) => r.id === id))
+                  .filter((r): r is Recipe => Boolean(r));
+                if (recentRecipes.length === 0 || searchQuery.trim() || selectedTags.size > 0) return null;
+                return (
+                  <div style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginRight: '0.2rem' }}>
+                      Jump back in:
+                    </span>
+                    {recentRecipes.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '0.22rem 0.6rem', fontSize: '0.78rem' }}
+                        onClick={() => navigateTo('recipe-detail', r.id)}
+                      >
+                        {r.title}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
               <div
                 style={{
                   display: 'grid',
@@ -1110,6 +1188,7 @@ export const App: React.FC = () => {
                   />
                 ))}
               </div>
+              </>
             )}
           </div>
         )}
@@ -1409,9 +1488,34 @@ export const App: React.FC = () => {
           onImportSuccess={(recipe) => {
             setEditingRecipe(recipe);
             loadRecipes();
+            showToast(`Imported "${recipe.title}"`);
             navigateTo('recipe-edit', recipe.id || undefined);
           }}
         />
+      )}
+
+      {/* #5 Lightweight Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className="no-print"
+          style={{
+            position: 'fixed',
+            bottom: '1.5rem',
+            right: '1.5rem',
+            zIndex: 9999,
+            padding: '0.65rem 1rem',
+            borderRadius: 'var(--radius-md)',
+            background: toast.type === 'err' ? '#ef4444' : 'var(--bg-card)',
+            color: toast.type === 'err' ? '#fff' : 'var(--text-primary)',
+            border: `1px solid ${toast.type === 'err' ? '#ef4444' : 'var(--success)'}`,
+            boxShadow: 'var(--shadow-lg)',
+            fontSize: '0.88rem',
+            fontWeight: 500,
+          }}
+        >
+          {toast.msg}
+        </div>
       )}
     </div>
   );
