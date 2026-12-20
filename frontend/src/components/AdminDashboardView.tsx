@@ -1431,6 +1431,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <thead>
                     <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
                       <th style={{ padding: '0.4rem 0.5rem' }}>Time</th>
+                      <th style={{ padding: '0.4rem 0.5rem' }}>User</th>
                       <th style={{ padding: '0.4rem 0.5rem' }}>Tool</th>
                       <th style={{ padding: '0.4rem 0.5rem' }}>Auth</th>
                       <th style={{ padding: '0.4rem 0.5rem' }}>Status</th>
@@ -1444,6 +1445,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <td style={{ padding: '0.4rem 0.5rem', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
                           {new Date(ev.timestamp * 1000).toLocaleString()}
                         </td>
+                        <td style={{ padding: '0.4rem 0.5rem', whiteSpace: 'nowrap' }}>{ev.user_email || ev.user_id}</td>
                         <td style={{ padding: '0.4rem 0.5rem' }}><code>{ev.tool_name || ev.event_type}</code></td>
                         <td style={{ padding: '0.4rem 0.5rem' }}>{ev.auth_method}</td>
                         <td style={{ padding: '0.4rem 0.5rem' }}>

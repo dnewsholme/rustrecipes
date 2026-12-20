@@ -3180,6 +3180,7 @@ pub struct McpActivityEntry {
     pub id: i64,
     pub timestamp: i64,
     pub user_id: String,
+    pub user_email: String,
     pub auth_method: String,
     pub event_type: String,
     pub tool_name: Option<String>,
@@ -3236,8 +3237,10 @@ pub fn list_mcp_activity(
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let cap = limit.clamp(1, 500) as i64;
     let mut stmt = match conn.prepare(
-        "SELECT id, timestamp, user_id, auth_method, event_type, tool_name, summary, status, elapsed_ms \
-         FROM mcp_activity_log ORDER BY id DESC LIMIT ?1",
+        "SELECT m.id, m.timestamp, m.user_id, COALESCE(u.email, m.user_id), m.auth_method, m.event_type, m.tool_name, m.summary, m.status, m.elapsed_ms \
+         FROM mcp_activity_log m \
+         LEFT JOIN users u ON u.id = m.user_id \
+         ORDER BY m.id DESC LIMIT ?1",
     ) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
@@ -3256,12 +3259,13 @@ pub fn list_mcp_activity(
             id: row.get(0)?,
             timestamp: row.get(1)?,
             user_id: row.get(2)?,
-            auth_method: row.get(3)?,
-            event_type: row.get(4)?,
-            tool_name: row.get(5)?,
-            summary: row.get(6)?,
-            status: row.get(7)?,
-            elapsed_ms: row.get(8)?,
+            user_email: row.get(3)?,
+            auth_method: row.get(4)?,
+            event_type: row.get(5)?,
+            tool_name: row.get(6)?,
+            summary: row.get(7)?,
+            status: row.get(8)?,
+            elapsed_ms: row.get(9)?,
         })
     })
     .map(|iter| {
@@ -3274,10 +3278,11 @@ pub fn list_mcp_activity(
                 }
                 if let Some(ref s) = search_filter {
                     let hay = format!(
-                        "{} {} {} {}",
+                        "{} {} {} {} {}",
                         e.summary,
                         e.tool_name.as_deref().unwrap_or(""),
                         e.user_id,
+                        e.user_email,
                         e.status
                     )
                     .to_lowercase();

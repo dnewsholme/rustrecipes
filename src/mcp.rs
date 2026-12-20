@@ -95,6 +95,7 @@ pub async fn mcp_get_not_allowed() -> Response {
 #[derive(Clone)]
 struct McpCaller {
     id: String,
+    email: String,
     is_admin: bool,
     auth_method: &'static str,
 }
@@ -109,13 +110,16 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
             if !token.is_empty() {
                 if let Some(ref env_tok) = state.api_token {
                     if token == env_tok {
-                        let admin_id = storage::list_users()
+                        let (admin_id, admin_email) = storage::list_users()
                             .into_iter()
                             .find(|u| u.is_admin)
-                            .map(|u| u.id)
-                            .unwrap_or_else(|| "api-token-admin".to_string());
+                            .map(|u| (u.id, u.email))
+                            .unwrap_or_else(|| {
+                                ("api-token-admin".to_string(), "api-token-admin".to_string())
+                            });
                         return Some(McpCaller {
                             id: admin_id,
+                            email: admin_email,
                             is_admin: true,
                             auth_method: "env_token",
                         });
@@ -124,6 +128,7 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
                 if let Some(user) = storage::find_user_by_api_token(token) {
                     return Some(McpCaller {
                         id: user.id,
+                        email: user.email,
                         is_admin: user.is_admin,
                         auth_method: "api_token",
                     });
@@ -131,6 +136,7 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
                 if let Some(user) = storage::find_user_by_oauth_access_token(token) {
                     return Some(McpCaller {
                         id: user.id,
+                        email: user.email,
                         is_admin: user.is_admin,
                         auth_method: "oauth",
                     });
@@ -144,22 +150,26 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
     if let Some(c) = jar.get("admin_session") {
         let val = c.value();
         if val == "true" {
-            let admin_id = storage::list_users()
+            let (admin_id, admin_email) = storage::list_users()
                 .into_iter()
                 .find(|u| u.is_admin)
-                .map(|u| u.id)
+                .map(|u| (u.id, u.email))
                 .unwrap_or_default();
             if !admin_id.is_empty() {
                 return Some(McpCaller {
                     id: admin_id,
+                    email: admin_email,
                     is_admin: true,
                     auth_method: "session_cookie",
                 });
             }
         } else if let Some(uid) = storage::resolve_session_user_id(val) {
-            let is_admin = storage::is_user_admin(&uid);
+            let (email, is_admin) = storage::find_user_by_id(&uid)
+                .map(|u| (u.email, u.is_admin))
+                .unwrap_or_else(|| (uid.clone(), storage::is_user_admin(&uid)));
             return Some(McpCaller {
                 id: uid,
+                email,
                 is_admin,
                 auth_method: "session_cookie",
             });
@@ -203,6 +213,7 @@ pub async fn handle_mcp(
         Err(e) => {
             tracing::warn!(
                 target: "mcp",
+                user = %caller_ref.email,
                 user_id = %caller_ref.id,
                 auth = caller_ref.auth_method,
                 "MCP parse error: {e}"
@@ -213,6 +224,7 @@ pub async fn handle_mcp(
     if value.is_array() {
         tracing::warn!(
             target: "mcp",
+            user = %caller_ref.email,
             user_id = %caller_ref.id,
             auth = caller_ref.auth_method,
             "MCP rejected JSON-RPC batch request"
@@ -247,6 +259,7 @@ pub async fn handle_mcp(
         tracing::debug!(
             target: "mcp",
             method = method,
+            user = %caller_ref.email,
             user_id = %caller_ref.id,
             auth = caller_ref.auth_method,
             "MCP notification received"
@@ -270,11 +283,12 @@ pub async fn handle_mcp(
                 .unwrap_or("unknown");
             tracing::info!(
                 target: "mcp",
+                user = %caller_ref.email,
                 user_id = %caller_ref.id,
                 auth = caller_ref.auth_method,
                 client = client_name,
                 protocol = protocol_version,
-                "MCP initialize"
+                "MCP initialize by {}", caller_ref.email
             );
             Ok(result)
         }
@@ -283,10 +297,11 @@ pub async fn handle_mcp(
             let tools = tool_catalog();
             tracing::info!(
                 target: "mcp",
+                user = %caller_ref.email,
                 user_id = %caller_ref.id,
                 auth = caller_ref.auth_method,
                 tool_count = tools.len(),
-                "MCP tools/list"
+                "MCP tools/list by {}", caller_ref.email
             );
             Ok(json!({ "tools": tools }))
         }
@@ -311,10 +326,12 @@ pub async fn handle_mcp(
                         tracing::warn!(
                             target: "mcp",
                             tool = tool_name,
+                            user = %caller_ref.email,
                             user_id = %caller_ref.id,
                             auth = caller_ref.auth_method,
                             elapsed_ms = elapsed_ms,
-                            "MCP tool call returned error: {msg}"
+                            "MCP tool call '{tool_name}' by {} returned error: {msg}",
+                            caller_ref.email
                         );
                         storage::record_mcp_activity(
                             &caller_ref.id,
@@ -329,10 +346,12 @@ pub async fn handle_mcp(
                         tracing::info!(
                             target: "mcp",
                             tool = tool_name,
+                            user = %caller_ref.email,
                             user_id = %caller_ref.id,
                             auth = caller_ref.auth_method,
                             elapsed_ms = elapsed_ms,
-                            "MCP tool call succeeded"
+                            "MCP tool call '{tool_name}' by {} succeeded",
+                            caller_ref.email
                         );
                         storage::record_mcp_activity(
                             &caller_ref.id,
@@ -349,11 +368,14 @@ pub async fn handle_mcp(
                     tracing::warn!(
                         target: "mcp",
                         tool = tool_name,
+                        user = %caller_ref.email,
                         user_id = %caller_ref.id,
                         auth = caller_ref.auth_method,
                         elapsed_ms = elapsed_ms,
                         code = e.code,
-                        "MCP tool call RPC error: {}", e.message
+                        "MCP tool call '{tool_name}' by {} RPC error: {}",
+                        caller_ref.email,
+                        e.message
                     );
                     storage::record_mcp_activity(
                         &caller_ref.id,
@@ -372,9 +394,11 @@ pub async fn handle_mcp(
             tracing::warn!(
                 target: "mcp",
                 method = method,
+                user = %caller_ref.email,
                 user_id = %caller_ref.id,
                 auth = caller_ref.auth_method,
-                "MCP unknown method"
+                "MCP unknown method '{method}' by {}",
+                caller_ref.email
             );
             Err(RpcError::new(
                 METHOD_NOT_FOUND,

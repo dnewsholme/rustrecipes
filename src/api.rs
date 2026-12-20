@@ -4762,6 +4762,11 @@ mod tests {
         assert_eq!(act_res.status(), StatusCode::OK);
         let act_json = json_body(act_res).await;
         assert!(act_json["count"].as_u64().unwrap() >= 2);
+        assert!(
+            act_json["entries"][0]["user_email"]
+                .as_str()
+                .is_some_and(|s| s.contains('@'))
+        );
     }
 
     #[tokio::test]
