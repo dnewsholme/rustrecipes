@@ -2226,6 +2226,74 @@ pub fn generate_or_get_thumbnail(filename: &str) -> Result<Vec<u8>, std::io::Err
     Ok(buf)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ThumbnailBackfillSummary {
+    pub scanned: usize,
+    pub created: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// Scans `data/uploads/` and generates 480px WebP thumbnails in `data/uploads/thumbs/`
+/// for any image that does not already have one. Original full-resolution images are untouched.
+pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error> {
+    let uploads_dir = std::path::Path::new("data/uploads");
+    let thumbs_dir = uploads_dir.join("thumbs");
+    if !uploads_dir.exists() {
+        return Ok(ThumbnailBackfillSummary {
+            scanned: 0,
+            created: 0,
+            skipped: 0,
+            failed: 0,
+        });
+    }
+    let _ = std::fs::create_dir_all(&thumbs_dir);
+
+    let mut summary = ThumbnailBackfillSummary {
+        scanned: 0,
+        created: 0,
+        skipped: 0,
+        failed: 0,
+    };
+
+    for entry in std::fs::read_dir(uploads_dir)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = filename.to_lowercase();
+        if !(lower.ends_with(".webp")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".png")
+            || lower.ends_with(".gif"))
+        {
+            continue;
+        }
+
+        summary.scanned += 1;
+        let thumb_path = thumbs_dir.join(format!("{filename}.webp"));
+        if thumb_path.is_file() {
+            summary.skipped += 1;
+            continue;
+        }
+
+        match generate_or_get_thumbnail(filename) {
+            Ok(_) => summary.created += 1,
+            Err(e) => {
+                tracing::warn!("Thumbnail backfill failed for {}: {}", filename, e);
+                summary.failed += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
 pub fn is_recipe_favorite(user_id: &str, recipe_id: &str) -> bool {
     let conn = match rusqlite::Connection::open(get_db_path()) {
         Ok(c) => c,
