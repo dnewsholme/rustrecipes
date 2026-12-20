@@ -116,3 +116,6 @@ Detailed standards are available in [.agents/coding_style.md](file:///home/daryl
    - Always run tests with `--workers=1` to prevent database locks on SQLite.
    - Call `await page.waitForLoadState('load')` after navigations or redirects before interacting with elements.
    - Use strict selector scoping (e.g., `locator.first().click()`) to avoid multi-match errors.
+4. **Always Update Tests Alongside Code & UI Changes**:
+   - Whenever adding, removing, renaming, or restructuring UI elements, DOM IDs/classes/tags, routes, or API/MCP behavior, grep `tests/ui/` and Rust unit tests for affected selectors/assertions and update them in the same change before finishing.
+   - When changing list markup or layout (e.g., wrapping items in aisle groups or moving a panel to its own route), preserve semantic selectors or update Playwright specs immediately to prevent CI regressions.
