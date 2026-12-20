@@ -85,6 +85,8 @@ pub async fn rate_limit_middleware(
         let limited = if path.ends_with("/login")
             || path.ends_with("/register")
             || path.ends_with("/auth/login")
+            || path.ends_with("/oauth/register")
+            || path.ends_with("/oauth/token")
         {
             !auth_limiter.allow(&format!("auth:{ip}"))
         } else if path.ends_with("/import")

@@ -6,6 +6,7 @@ mod importer;
 mod jobs;
 mod logs;
 mod mcp;
+mod mcp_oauth;
 mod models;
 pub mod openapi;
 mod passkeys;
@@ -622,7 +623,9 @@ async fn login_submit(
                 .max_age(time::Duration::days(30))
                 .build();
             let updated_jar = jar.add(cookie);
-            return (updated_jar, Redirect::to(&format!("{}/", state.app_base))).into_response();
+            let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
+            let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
+            return (updated_jar, Redirect::to(&target)).into_response();
         }
     }
 
@@ -1024,7 +1027,9 @@ async fn login_google_callback(
         .max_age(time::Duration::days(30))
         .build();
     let updated_jar = jar.add(cookie);
-    (updated_jar, Redirect::to(&format!("{}/", state.app_base))).into_response()
+    let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
+    let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
+    (updated_jar, Redirect::to(&target)).into_response()
 }
 
 async fn login_oidc(State(state): State<AppState>, jar: PrivateCookieJar) -> impl IntoResponse {
@@ -1576,7 +1581,9 @@ async fn login_oidc_callback(
         .max_age(time::Duration::days(30))
         .build();
     let updated_jar = jar.add(cookie);
-    (updated_jar, Redirect::to(&format!("{}/", state.app_base))).into_response()
+    let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
+    let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
+    (updated_jar, Redirect::to(&target)).into_response()
 }
 
 #[derive(Deserialize, Debug)]
@@ -2015,6 +2022,29 @@ async fn main() {
         .route("/admin/users", get(admin_users_page))
         .route("/admin/users/", get(admin_users_page))
         .route("/mcp", post(mcp::handle_mcp).get(mcp::mcp_get_not_allowed))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(mcp_oauth::protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(mcp_oauth::protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/api/v1/mcp",
+            get(mcp_oauth::protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(mcp_oauth::authorization_server_metadata),
+        )
+        .route("/oauth/register", post(mcp_oauth::register_client))
+        .route(
+            "/oauth/authorize",
+            get(mcp_oauth::authorize_get).post(mcp_oauth::authorize_post),
+        )
+        .route("/oauth/token", post(mcp_oauth::token))
+        .route("/oauth/revoke", post(mcp_oauth::revoke))
         .route("/recipe/favorite/{id}", post(toggle_favorite))
         .route("/login", get(login_form).post(login_submit))
         .route("/login/google", get(login_google))
@@ -2224,6 +2254,9 @@ async fn csrf_header_check(req: Request, next: Next) -> Result<Response, StatusC
         || path.ends_with("/oidc/backchannel-logout")
         || path.ends_with("/login/oidc/backchannel-logout")
         || path.ends_with("/auth/oidc/backchannel-logout")
+        || path.ends_with("/oauth/register")
+        || path.ends_with("/oauth/token")
+        || path.ends_with("/oauth/revoke")
         || (path.ends_with("/mcp")
             && req
                 .headers()

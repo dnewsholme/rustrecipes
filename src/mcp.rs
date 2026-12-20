@@ -125,6 +125,12 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
                         is_admin: user.is_admin,
                     });
                 }
+                if let Some(user) = storage::find_user_by_oauth_access_token(token) {
+                    return Some(McpCaller {
+                        id: user.id,
+                        is_admin: user.is_admin,
+                    });
+                }
             }
         }
     }
@@ -160,6 +166,25 @@ pub async fn handle_mcp(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let caller = resolve_caller(&state, &headers);
+    if caller.is_none() {
+        let metadata_url = crate::mcp_oauth::resource_metadata_url(&headers, state.app_base);
+        let challenge = format!("Bearer resource_metadata=\"{metadata_url}\"");
+        return (
+            StatusCode::UNAUTHORIZED,
+            [
+                (header::CONTENT_TYPE, "application/json".to_string()),
+                (header::WWW_AUTHENTICATE, challenge),
+            ],
+            json!({
+                "error": "unauthorized",
+                "error_description": "Authentication required. Use OAuth 2.1 or a Bearer API token."
+            })
+            .to_string(),
+        )
+            .into_response();
+    }
+
     let value: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return rpc_err(Value::Null, PARSE_ERROR, format!("Parse error: {e}")),
@@ -196,7 +221,6 @@ pub async fn handle_mcp(
     };
     let params = obj.get("params").cloned().unwrap_or(Value::Null);
 
-    let caller = resolve_caller(&state, &headers);
     let outcome: Result<Value, RpcError> = match method {
         "initialize" => Ok(initialize_result(&params)),
         "ping" => Ok(json!({})),
@@ -929,10 +953,22 @@ mod tests {
             .unwrap();
         assert_eq!(get_res.status(), StatusCode::METHOD_NOT_ALLOWED);
 
+        let auth = Some("Bearer mcp-test-tok");
+
+        // Unauthenticated POST /mcp -> 401 with WWW-Authenticate resource_metadata
+        let (unauth_st, _) = call_mcp(
+            &app,
+            None,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize"}),
+        )
+        .await;
+        assert_eq!(unauth_st, StatusCode::UNAUTHORIZED);
+
         // Invalid JSON -> PARSE_ERROR
         let bad_req = Request::builder()
             .method("POST")
             .uri("/mcp")
+            .header("Authorization", "Bearer mcp-test-tok")
             .body(Body::from("{not json"))
             .unwrap();
         let bad_res = app.clone().oneshot(bad_req).await.unwrap();
@@ -941,17 +977,17 @@ mod tests {
         assert_eq!(bad_json["error"]["code"], PARSE_ERROR);
 
         // Batch request -> INVALID_REQUEST
-        let (_, batch) = call_mcp(&app, None, json!([{"jsonrpc": "2.0"}])).await;
+        let (_, batch) = call_mcp(&app, auth, json!([{"jsonrpc": "2.0"}])).await;
         assert_eq!(batch["error"]["code"], INVALID_REQUEST);
 
         // Missing method -> INVALID_REQUEST
-        let (_, no_method) = call_mcp(&app, None, json!({"jsonrpc": "2.0", "id": 1})).await;
+        let (_, no_method) = call_mcp(&app, auth, json!({"jsonrpc": "2.0", "id": 1})).await;
         assert_eq!(no_method["error"]["code"], INVALID_REQUEST);
 
         // Notification (no id) -> 202 Accepted
         let (st, _) = call_mcp(
             &app,
-            None,
+            auth,
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         )
         .await;
@@ -960,7 +996,7 @@ mod tests {
         // ping
         let (_, ping) = call_mcp(
             &app,
-            None,
+            auth,
             json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
         )
         .await;
@@ -969,7 +1005,7 @@ mod tests {
         // Unknown method -> METHOD_NOT_FOUND
         let (_, unk) = call_mcp(
             &app,
-            None,
+            auth,
             json!({"jsonrpc": "2.0", "id": 3, "method": "bogus/method"}),
         )
         .await;
@@ -1126,7 +1162,7 @@ mod tests {
         // temps & spices
         let (_, temps) = call_mcp(
             &app,
-            None,
+            auth,
             json!({
                 "jsonrpc": "2.0", "id": 12, "method": "tools/call",
                 "params": { "name": "get_cooking_temps", "arguments": {} }
@@ -1136,7 +1172,7 @@ mod tests {
         assert_eq!(temps["result"]["isError"], false);
         let (_, spices) = call_mcp(
             &app,
-            None,
+            auth,
             json!({
                 "jsonrpc": "2.0", "id": 13, "method": "tools/call",
                 "params": { "name": "get_spices", "arguments": {} }

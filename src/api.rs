@@ -3653,11 +3653,12 @@ mod tests {
         let state = test_state();
         let app = router(state.clone()).with_state(state);
 
-        // 1. initialize
+        // 1. initialize (authenticated)
         let init_req = Request::builder()
             .method("POST")
             .uri("/mcp")
             .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
             .body(Body::from(
                 serde_json::json!({
                     "jsonrpc": "2.0",
@@ -3674,11 +3675,12 @@ mod tests {
         assert_eq!(init_body["result"]["protocolVersion"], "2025-11-25");
         assert!(init_body["result"]["serverInfo"]["name"].is_string());
 
-        // 2. tools/list
+        // 2. tools/list (authenticated)
         let list_req = Request::builder()
             .method("POST")
             .uri("/mcp")
             .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
             .body(Body::from(
                 serde_json::json!({
                     "jsonrpc": "2.0",
@@ -3697,7 +3699,7 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "list_recipes"));
         assert!(tools.iter().any(|t| t["name"] == "get_system_info"));
 
-        // 3. unauthenticated get_system_info is rejected
+        // 3. unauthenticated get_system_info is rejected with 401 + WWW-Authenticate
         let unauth_req = Request::builder()
             .method("POST")
             .uri("/mcp")
@@ -3713,9 +3715,13 @@ mod tests {
             ))
             .unwrap();
         let unauth_res = app.clone().oneshot(unauth_req).await.unwrap();
-        assert_eq!(unauth_res.status(), StatusCode::OK);
-        let unauth_body = json_body(unauth_res).await;
-        assert_eq!(unauth_body["result"]["isError"], true);
+        assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+        let www_auth = unauth_res
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(www_auth.contains("Bearer resource_metadata="));
 
         // 4. authenticated list_recipes succeeds
         let auth_req = Request::builder()

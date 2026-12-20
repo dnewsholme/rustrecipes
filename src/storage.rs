@@ -103,6 +103,51 @@ pub fn db_init(
         [],
     )?;
 
+    // OAuth 2.1 tables for MCP clients (RFC 7591 DCR, PKCE auth codes, opaque tokens)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS oauth_clients (
+            client_id TEXT PRIMARY KEY,
+            client_name TEXT NOT NULL,
+            redirect_uris_json TEXT NOT NULL,
+            client_secret_hash TEXT,
+            token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+            created_at INTEGER NOT NULL
+        )",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+            code_hash TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            code_challenge TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS oauth_tokens (
+            id TEXT PRIMARY KEY,
+            access_token_hash TEXT UNIQUE NOT NULL,
+            refresh_token_hash TEXT UNIQUE NOT NULL,
+            client_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            access_expires_at INTEGER NOT NULL,
+            refresh_expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     // Create recipes table
     conn.execute(
         "CREATE TABLE IF NOT EXISTS recipes (
@@ -2084,6 +2129,373 @@ pub fn find_user_by_api_token(raw_token: &str) -> Option<crate::models::User> {
         [&token_id],
     );
     find_user_by_id(&user_id)
+}
+
+#[derive(Clone, Debug)]
+pub struct OAuthClient {
+    pub client_id: String,
+    pub client_name: String,
+    pub redirect_uris: Vec<String>,
+    pub client_secret_hash: Option<String>,
+    pub token_endpoint_auth_method: String,
+    #[allow(dead_code)]
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct OAuthAuthCode {
+    pub client_id: String,
+    pub user_id: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub scope: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct OAuthTokenPair {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: i64,
+    pub scope: String,
+}
+
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn create_oauth_client(
+    client_name: &str,
+    redirect_uris: &[String],
+    token_endpoint_auth_method: &str,
+) -> Result<(OAuthClient, Option<String>), std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let client_id = format!("rm_client_{}", uuid::Uuid::new_v4().as_simple());
+    let needs_secret = token_endpoint_auth_method != "none";
+    let raw_secret = if needs_secret {
+        Some(format!(
+            "rm_cs_{}{}",
+            uuid::Uuid::new_v4().as_simple(),
+            uuid::Uuid::new_v4().as_simple()
+        ))
+    } else {
+        None
+    };
+    let secret_hash = raw_secret.as_deref().map(hash_api_token);
+    let redirect_uris_json = serde_json::to_string(redirect_uris)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let created_at = unix_now_secs();
+    let name = if client_name.trim().is_empty() {
+        "MCP Client".to_string()
+    } else {
+        client_name.trim().to_string()
+    };
+
+    conn.execute(
+        "INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, client_secret_hash, token_endpoint_auth_method, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            &client_id,
+            &name,
+            &redirect_uris_json,
+            &secret_hash,
+            token_endpoint_auth_method,
+            created_at
+        ],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    Ok((
+        OAuthClient {
+            client_id,
+            client_name: name,
+            redirect_uris: redirect_uris.to_vec(),
+            client_secret_hash: secret_hash,
+            token_endpoint_auth_method: token_endpoint_auth_method.to_string(),
+            created_at,
+        },
+        raw_secret,
+    ))
+}
+
+pub fn get_oauth_client(client_id: &str) -> Option<OAuthClient> {
+    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    conn.query_row(
+        "SELECT client_id, client_name, redirect_uris_json, client_secret_hash, token_endpoint_auth_method, created_at \
+         FROM oauth_clients WHERE client_id = ?1",
+        [client_id],
+        |row| {
+            let uris_json: String = row.get(2)?;
+            let redirect_uris: Vec<String> = serde_json::from_str(&uris_json).unwrap_or_default();
+            Ok(OAuthClient {
+                client_id: row.get(0)?,
+                client_name: row.get(1)?,
+                redirect_uris,
+                client_secret_hash: row.get(3)?,
+                token_endpoint_auth_method: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        },
+    )
+    .ok()
+}
+
+pub fn verify_oauth_client_secret(client: &OAuthClient, provided_secret: Option<&str>) -> bool {
+    match &client.client_secret_hash {
+        None => true,
+        Some(expected_hash) => match provided_secret {
+            Some(s) if !s.is_empty() => hash_api_token(s) == *expected_hash,
+            _ => false,
+        },
+    }
+}
+
+pub fn create_oauth_auth_code(
+    client_id: &str,
+    user_id: &str,
+    redirect_uri: &str,
+    code_challenge: &str,
+    scope: &str,
+    ttl_secs: i64,
+) -> Result<String, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let now = unix_now_secs();
+    let _ = conn.execute("DELETE FROM oauth_auth_codes WHERE expires_at < ?1", [now]);
+    let raw_code = format!(
+        "rm_code_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let code_hash = hash_api_token(&raw_code);
+    let expires_at = now + ttl_secs;
+    conn.execute(
+        "INSERT INTO oauth_auth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, expires_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            &code_hash,
+            client_id,
+            user_id,
+            redirect_uri,
+            code_challenge,
+            scope,
+            expires_at
+        ],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(raw_code)
+}
+
+pub fn consume_oauth_auth_code(raw_code: &str) -> Option<OAuthAuthCode> {
+    let trimmed = raw_code.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let code_hash = hash_api_token(trimmed);
+    let mut conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let tx = conn.transaction().ok()?;
+    let record: OAuthAuthCode = tx
+        .query_row(
+            "SELECT client_id, user_id, redirect_uri, code_challenge, scope, expires_at \
+             FROM oauth_auth_codes WHERE code_hash = ?1",
+            [&code_hash],
+            |row| {
+                Ok(OAuthAuthCode {
+                    client_id: row.get(0)?,
+                    user_id: row.get(1)?,
+                    redirect_uri: row.get(2)?,
+                    code_challenge: row.get(3)?,
+                    scope: row.get(4)?,
+                    expires_at: row.get(5)?,
+                })
+            },
+        )
+        .ok()?;
+    // Single-use: always delete on consumption
+    let _ = tx.execute(
+        "DELETE FROM oauth_auth_codes WHERE code_hash = ?1",
+        [&code_hash],
+    );
+    let _ = tx.commit();
+    if record.expires_at < unix_now_secs() {
+        return None;
+    }
+    Some(record)
+}
+
+pub fn issue_oauth_token_pair(
+    client_id: &str,
+    user_id: &str,
+    scope: &str,
+    access_ttl_secs: i64,
+    refresh_ttl_secs: i64,
+) -> Result<OAuthTokenPair, std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let now = unix_now_secs();
+    let _ = conn.execute(
+        "DELETE FROM oauth_tokens WHERE refresh_expires_at < ?1",
+        [now],
+    );
+    let id = uuid::Uuid::new_v4().to_string();
+    let access_token = format!(
+        "rm_oa_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let refresh_token = format!(
+        "rm_or_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let access_hash = hash_api_token(&access_token);
+    let refresh_hash = hash_api_token(&refresh_token);
+
+    conn.execute(
+        "INSERT INTO oauth_tokens (id, access_token_hash, refresh_token_hash, client_id, user_id, scope, access_expires_at, refresh_expires_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            &id,
+            &access_hash,
+            &refresh_hash,
+            client_id,
+            user_id,
+            scope,
+            now + access_ttl_secs,
+            now + refresh_ttl_secs,
+            now
+        ],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    Ok(OAuthTokenPair {
+        access_token,
+        refresh_token,
+        expires_in: access_ttl_secs,
+        scope: scope.to_string(),
+    })
+}
+
+pub fn find_user_by_oauth_access_token(raw_token: &str) -> Option<crate::models::User> {
+    let trimmed = raw_token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let token_hash = hash_api_token(trimmed);
+    let now = unix_now_secs();
+    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let user_id: String = conn
+        .query_row(
+            "SELECT user_id FROM oauth_tokens WHERE access_token_hash = ?1 AND access_expires_at >= ?2",
+            rusqlite::params![&token_hash, now],
+            |row| row.get(0),
+        )
+        .ok()?;
+    find_user_by_id(&user_id)
+}
+
+pub fn rotate_oauth_refresh_token(
+    raw_refresh_token: &str,
+    client_id: &str,
+    access_ttl_secs: i64,
+    refresh_ttl_secs: i64,
+) -> Option<OAuthTokenPair> {
+    let trimmed = raw_refresh_token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let refresh_hash = hash_api_token(trimmed);
+    let now = unix_now_secs();
+    let mut conn = rusqlite::Connection::open(get_db_path()).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let tx = conn.transaction().ok()?;
+    let (id, row_client_id, user_id, scope, refresh_expires_at): (
+        String,
+        String,
+        String,
+        String,
+        i64,
+    ) = tx
+        .query_row(
+            "SELECT id, client_id, user_id, scope, refresh_expires_at \
+             FROM oauth_tokens WHERE refresh_token_hash = ?1",
+            [&refresh_hash],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .ok()?;
+    if row_client_id != client_id || refresh_expires_at < now {
+        return None;
+    }
+    let _ = tx.execute("DELETE FROM oauth_tokens WHERE id = ?1", [&id]);
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let access_token = format!(
+        "rm_oa_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let refresh_token = format!(
+        "rm_or_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let access_hash = hash_api_token(&access_token);
+    let new_refresh_hash = hash_api_token(&refresh_token);
+    tx.execute(
+        "INSERT INTO oauth_tokens (id, access_token_hash, refresh_token_hash, client_id, user_id, scope, access_expires_at, refresh_expires_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            &new_id,
+            &access_hash,
+            &new_refresh_hash,
+            client_id,
+            &user_id,
+            &scope,
+            now + access_ttl_secs,
+            now + refresh_ttl_secs,
+            now
+        ],
+    )
+    .ok()?;
+    tx.commit().ok()?;
+    Some(OAuthTokenPair {
+        access_token,
+        refresh_token,
+        expires_in: access_ttl_secs,
+        scope,
+    })
+}
+
+pub fn revoke_oauth_token(raw_token: &str) {
+    let trimmed = raw_token.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let token_hash = hash_api_token(trimmed);
+    if let Ok(conn) = rusqlite::Connection::open(get_db_path()) {
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = conn.execute(
+            "DELETE FROM oauth_tokens WHERE access_token_hash = ?1 OR refresh_token_hash = ?1",
+            [&token_hash],
+        );
+    }
 }
 
 pub fn get_recipe_notes(user_id: &str, recipe_id: &str) -> Option<String> {
