@@ -488,6 +488,11 @@ body {
   box-shadow: var(--shadow-lg), 0 0 0 1px rgba(245, 158, 11, 0.12);
 }
 
+.recipe-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
 .recipe-card:hover img {
   transform: scale(1.04);
 }

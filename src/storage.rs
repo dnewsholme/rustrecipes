@@ -2,10 +2,110 @@
 use crate::models::Recipe;
 use image::{GenericImageView, ImageFormat};
 use pulldown_cmark::{Parser, html};
+use std::collections::HashMap;
 use std::io::Cursor;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::sync::{
+    Mutex, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
 
 const RECIPES_DIR: &str = "data/recipes";
+
+static RECIPES_VERSION: AtomicU64 = AtomicU64::new(1);
+
+pub fn recipes_version() -> u64 {
+    RECIPES_VERSION.load(Ordering::Relaxed)
+}
+
+fn bump_recipes_version() {
+    RECIPES_VERSION.fetch_add(1, Ordering::Relaxed);
+}
+
+lazy_static::lazy_static! {
+    static ref DB_POOL: Mutex<HashMap<String, Vec<rusqlite::Connection>>> =
+        Mutex::new(HashMap::new());
+    static ref HOUSEHOLD_SCOPE_CACHE: RwLock<HashMap<(String, String), String>> =
+        RwLock::new(HashMap::new());
+    static ref API_TOKEN_CACHE: RwLock<HashMap<(String, String), (String, Instant)>> =
+        RwLock::new(HashMap::new());
+}
+
+const MAX_IDLE_CONNS_PER_DB: usize = 8;
+const API_TOKEN_CACHE_TTL: Duration = Duration::from_secs(30);
+
+pub(crate) struct PooledConn {
+    path: String,
+    conn: Option<rusqlite::Connection>,
+}
+
+impl Deref for PooledConn {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("pooled connection present")
+    }
+}
+
+impl DerefMut for PooledConn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("pooled connection present")
+    }
+}
+
+impl Drop for PooledConn {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take()
+            && let Ok(mut pool) = DB_POOL.lock()
+        {
+            let conns = pool.entry(self.path.clone()).or_default();
+            if conns.len() < MAX_IDLE_CONNS_PER_DB {
+                conns.push(conn);
+            }
+        }
+    }
+}
+
+pub(crate) fn open_db() -> Result<PooledConn, rusqlite::Error> {
+    let path = get_db_path();
+    if let Ok(mut pool) = DB_POOL.lock()
+        && let Some(conns) = pool.get_mut(&path)
+        && let Some(conn) = conns.pop()
+    {
+        return Ok(PooledConn {
+            path,
+            conn: Some(conn),
+        });
+    }
+    let conn = rusqlite::Connection::open(&path)?;
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;
+         PRAGMA mmap_size = 67108864;",
+    );
+    Ok(PooledConn {
+        path,
+        conn: Some(conn),
+    })
+}
+
+fn invalidate_household_cache(user_id: &str) {
+    let path = get_db_path();
+    if let Ok(mut cache) = HOUSEHOLD_SCOPE_CACHE.write() {
+        cache.remove(&(path, user_id.to_string()));
+    }
+}
+
+fn invalidate_api_token_cache_for_db() {
+    let path = get_db_path();
+    if let Ok(mut cache) = API_TOKEN_CACHE.write() {
+        cache.retain(|(p, _), _| p != &path);
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -22,7 +122,11 @@ fn get_db_path() -> String {
 
 #[cfg(not(test))]
 fn get_db_path() -> String {
-    "data/recipes.db".to_string()
+    std::env::var("DB_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "data/recipes.db".to_string())
 }
 
 pub fn get_recipes_dir() -> PathBuf {
@@ -281,6 +385,18 @@ pub fn db_init(
         )",
         [],
     )?;
+
+    // Performance indexes for hot queries
+    let _ = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_recipe_tags_recipe ON recipe_tags(recipe_id);
+         CREATE INDEX IF NOT EXISTS idx_recipe_tags_tag ON recipe_tags(tag);
+         CREATE INDEX IF NOT EXISTS idx_recipe_cook_log_user_recipe ON recipe_cook_log(user_id, recipe_id, made_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_oauth_tokens_user_exp ON oauth_tokens(user_id, refresh_expires_at);
+         CREATE INDEX IF NOT EXISTS idx_oauth_tokens_client ON oauth_tokens(client_id);
+         CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_exp ON oauth_auth_codes(expires_at);
+         CREATE INDEX IF NOT EXISTS idx_recipe_shares_recipe ON recipe_shares(recipe_id);
+         CREATE INDEX IF NOT EXISTS idx_mcp_activity_ts ON mcp_activity_log(timestamp DESC);",
+    );
 
     // Create user_recipe_notes table
     conn.execute(
@@ -1119,17 +1235,17 @@ fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), st
         }
     }
 
+    bump_recipes_version();
     Ok(())
 }
 
 pub fn delete_recipe(id: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.execute("DELETE FROM recipe_ingredients WHERE recipe_id = ?1", [id]);
     let _ = conn.execute("DELETE FROM recipe_steps WHERE recipe_id = ?1", [id]);
     let _ = conn.execute("DELETE FROM recipe_tags WHERE recipe_id = ?1", [id]);
     conn.execute("DELETE FROM recipes WHERE id = ?1", [id])
-        .map(|_| ())
+        .map(|_| bump_recipes_version())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
@@ -2168,14 +2284,17 @@ pub fn list_user_api_tokens(user_id: &str) -> Vec<crate::models::UserApiToken> {
 }
 
 pub fn delete_user_api_token(id: &str, user_id: &str) -> Result<usize, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let deleted = conn
+        .execute(
+            "DELETE FROM user_api_tokens WHERE id = ?1 AND user_id = ?2",
+            [id, user_id],
+        )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    conn.execute(
-        "DELETE FROM user_api_tokens WHERE id = ?1 AND user_id = ?2",
-        [id, user_id],
-    )
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+    if deleted > 0 {
+        invalidate_api_token_cache_for_db();
+    }
+    Ok(deleted)
 }
 
 pub fn find_user_by_api_token(raw_token: &str) -> Option<crate::models::User> {
@@ -2184,8 +2303,14 @@ pub fn find_user_by_api_token(raw_token: &str) -> Option<crate::models::User> {
         return None;
     }
     let token_hash = hash_api_token(trimmed);
-    let conn = rusqlite::Connection::open(get_db_path()).ok()?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let cache_key = (get_db_path(), token_hash.clone());
+    if let Ok(cache) = API_TOKEN_CACHE.read()
+        && let Some((uid, cached_at)) = cache.get(&cache_key)
+        && cached_at.elapsed() < API_TOKEN_CACHE_TTL
+    {
+        return find_user_by_id(uid);
+    }
+    let conn = open_db().ok()?;
     let (token_id, user_id): (String, String) = conn
         .query_row(
             "SELECT id, user_id FROM user_api_tokens WHERE token_hash = ?1",
@@ -2197,6 +2322,9 @@ pub fn find_user_by_api_token(raw_token: &str) -> Option<crate::models::User> {
         "UPDATE user_api_tokens SET last_used_at = datetime('now', 'localtime') WHERE id = ?1",
         [&token_id],
     );
+    if let Ok(mut cache) = API_TOKEN_CACHE.write() {
+        cache.insert(cache_key, (user_id.clone(), Instant::now()));
+    }
     find_user_by_id(&user_id)
 }
 
@@ -2938,16 +3066,28 @@ pub struct HouseholdInfo {
 /// Returns the shared scope ID for a user's meal plan & shopping list:
 /// the household ID (`hh_<uuid>`) if they belong to a household, otherwise `user_id`.
 pub fn resolve_household_scope(user_id: &str) -> String {
-    let Ok(conn) = rusqlite::Connection::open(get_db_path()) else {
-        return user_id.to_string();
-    };
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    conn.query_row(
-        "SELECT household_id FROM household_members WHERE user_id = ?1",
-        [user_id],
-        |row| row.get::<_, String>(0),
-    )
-    .unwrap_or_else(|_| user_id.to_string())
+    let path = get_db_path();
+    let cache_key = (path.clone(), user_id.to_string());
+    if let Ok(cache) = HOUSEHOLD_SCOPE_CACHE.read()
+        && let Some(scope) = cache.get(&cache_key)
+    {
+        return scope.clone();
+    }
+    let scope = open_db()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT household_id FROM household_members WHERE user_id = ?1",
+                [user_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| user_id.to_string());
+    if let Ok(mut cache) = HOUSEHOLD_SCOPE_CACHE.write() {
+        cache.insert(cache_key, scope.clone());
+    }
+    scope
 }
 
 pub fn get_user_household(user_id: &str) -> Option<HouseholdInfo> {
@@ -3012,6 +3152,7 @@ pub fn create_household(user_id: &str, name: &str) -> Result<HouseholdInfo, std:
         rusqlite::params![user_id, &id, now],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    invalidate_household_cache(user_id);
     get_user_household(user_id)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "failed to load household"))
 }
@@ -3020,9 +3161,7 @@ pub fn join_household_by_code(
     user_id: &str,
     invite_code: &str,
 ) -> Result<HouseholdInfo, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let code = invite_code.trim().to_uppercase();
     let household_id: String = conn
         .query_row(
@@ -3042,14 +3181,13 @@ pub fn join_household_by_code(
         rusqlite::params![user_id, &household_id, now],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    invalidate_household_cache(user_id);
     get_user_household(user_id)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "failed to load household"))
 }
 
 pub fn leave_household(user_id: &str) -> Result<(), std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.execute(
         "DELETE FROM household_members WHERE user_id = ?1",
         [user_id],
@@ -3058,6 +3196,7 @@ pub fn leave_household(user_id: &str) -> Result<(), std::io::Error> {
         "DELETE FROM households WHERE id NOT IN (SELECT DISTINCT household_id FROM household_members)",
         [],
     );
+    invalidate_household_cache(user_id);
     Ok(())
 }
 
@@ -3421,8 +3560,7 @@ pub fn is_recipe_favorite(user_id: &str, recipe_id: &str) -> bool {
 }
 
 pub fn toggle_recipe_favorite(user_id: &str, recipe_id: &str) -> Result<bool, std::io::Error> {
-    let conn = rusqlite::Connection::open(get_db_path())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
     let is_fav = is_recipe_favorite(user_id, recipe_id);
     if is_fav {
@@ -3431,6 +3569,7 @@ pub fn toggle_recipe_favorite(user_id: &str, recipe_id: &str) -> Result<bool, st
             [user_id, recipe_id],
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        bump_recipes_version();
         Ok(false)
     } else {
         conn.execute(
@@ -3438,6 +3577,7 @@ pub fn toggle_recipe_favorite(user_id: &str, recipe_id: &str) -> Result<bool, st
             [user_id, recipe_id],
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        bump_recipes_version();
         Ok(true)
     }
 }

@@ -498,8 +498,9 @@ struct ListRecipesQuery {
 
 async fn list_recipes(
     MaybeUser(user): MaybeUser,
+    headers: axum::http::HeaderMap,
     Query(query): Query<ListRecipesQuery>,
-) -> ApiResult<impl IntoResponse> {
+) -> ApiResult<axum::response::Response> {
     if query.limit.is_some_and(|l| l == 0 || l > MAX_PAGE_SIZE) {
         return Err(bad_request(format!(
             "'limit' must be between 1 and {MAX_PAGE_SIZE}"
@@ -507,6 +508,28 @@ async fn list_recipes(
     }
 
     let user_id = user.map(|u| u.id);
+    let ver = storage::recipes_version();
+    let etag_raw = format!(
+        "W/\"rv{ver}-u{}-q{}-t{}-f{:?}-o{:?}-l{:?}\"",
+        user_id.as_deref().unwrap_or("anon"),
+        query.q.as_deref().unwrap_or(""),
+        query.tag.as_deref().unwrap_or(""),
+        query.favorite,
+        query.offset,
+        query.limit
+    );
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        && inm == etag_raw
+    {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(val) = axum::http::HeaderValue::from_str(&etag_raw) {
+            resp.headers_mut().insert(header::ETAG, val);
+        }
+        return Ok(resp);
+    }
+
     info!(
         "API list_recipes: user={:?}, q={:?}, tag={:?}",
         user_id, query.q, query.tag
@@ -573,10 +596,19 @@ async fn list_recipes(
         })
         .collect();
 
-    Ok(Json(RecipeListResponse {
+    let mut resp = Json(RecipeListResponse {
         recipes: summaries,
         total,
-    }))
+    })
+    .into_response();
+    if let Ok(val) = axum::http::HeaderValue::from_str(&etag_raw) {
+        resp.headers_mut().insert(header::ETAG, val);
+    }
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
