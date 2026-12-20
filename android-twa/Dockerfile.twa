@@ -26,8 +26,14 @@ RUN yes | sdkmanager --licenses >/dev/null && \
 
 RUN npm install -g @bubblewrap/cli
 
-# Pre-configure Bubblewrap so it never prompts for JDK/SDK paths
-RUN mkdir -p /root/.bubblewrap && \
-    printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "${JAVA_HOME}" "${ANDROID_HOME}" > /root/.bubblewrap/config.json
+# Pre-configure Bubblewrap for non-root builder user so it never prompts for JDK/SDK paths
+RUN groupadd -r builder -g 1001 && useradd -m -r -g builder -u 1001 builder && \
+    mkdir -p /home/builder/.bubblewrap /work && \
+    printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "${JAVA_HOME}" "${ANDROID_HOME}" > /home/builder/.bubblewrap/config.json && \
+    chown -R builder:builder /home/builder /opt/android-sdk /work
+
+USER builder
+
+HEALTHCHECK NONE
 
 WORKDIR /work

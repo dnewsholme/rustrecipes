@@ -25,7 +25,7 @@ tower-http = { version = "0.6.11", features = ["fs", "trace", "set-header"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.26.1", features = ["v4", "v5"] }
-zip = "8.6.0"
+zip = "9"
 yt-transcript-rs = "0.1.8"
 axum-extra = { version = "0.12.6", features = ["cookie", "cookie-private"] }
 bcrypt = "0.19.3"
@@ -33,7 +33,7 @@ image = { version = "0.25.10", features = ["webp"] }
 thiserror = "2.0.20"
 lazy_static = "1.5.0"
 tower = "0.5.3"
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 time = "0.3.55"
 webauthn-rs = "0.5.5"
 url = "2.5.8"

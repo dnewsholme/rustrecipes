@@ -1,7 +1,7 @@
 # Stage 1: Build the Rust application
 FROM rust:1.93-slim-bookworm AS builder
 
-RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -30,23 +30,23 @@ COPY static static
 COPY templates templates
 COPY playwright.config.ts ./
 
-# Create data directories needed by the app
-RUN mkdir -p data/recipes data/uploads
+# Create data directories needed by the app and assign ownership to non-root pwuser
+RUN mkdir -p data/recipes data/uploads && chown -R pwuser:pwuser /app
+
+USER pwuser
 
 # Expose port (not strictly needed but good practice)
 EXPOSE 3000
 
-# Set required environment variables
+# Set non-secret environment variables (pass credentials/tokens via `docker run -e` at runtime)
 ENV HOST=0.0.0.0
 ENV PORT=3000
 ENV CI=true
 ENV COOKIE_SECURE=false
-ENV ADMIN_PASSWORD=admin
-ENV ADMIN_PASSWORD_HASH='$2b$12$xU63w1/.HZtlvUU1CFjzeejLtcHV0AcP7QUrVyCgsSQ2suC2rs3pK'
-ENV API_TOKEN=test-token
-ENV GEMINI_API_KEY=test-api-key
 ENV USE_BINARY=true
 ENV BINARY_PATH=./target/release/recipemanager
+
+HEALTHCHECK NONE
 
 # Command to run tests
 CMD ["npx", "playwright", "test"]

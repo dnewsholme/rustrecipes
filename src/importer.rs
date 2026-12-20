@@ -414,7 +414,10 @@ pub async fn import_paprika_archive(bytes: &[u8]) -> Vec<Recipe> {
     if let Ok(mut archive) = ZipArchive::new(cursor) {
         for i in 0..archive.len() {
             if let Ok(mut file) = archive.by_index(i)
-                && file.name().ends_with(".paprikarecipe")
+                && file
+                    .name()
+                    .map(|n| n.ends_with(".paprikarecipe"))
+                    .unwrap_or(false)
             {
                 let mut compressed_data = Vec::new();
                 if file.read_to_end(&mut compressed_data).is_ok() {
