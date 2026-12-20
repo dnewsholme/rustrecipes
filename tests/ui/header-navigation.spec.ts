@@ -73,11 +73,13 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     await page.click('#close-api-tokens-btn');
     await expect(page.locator('#api-tokens-modal')).not.toBeVisible();
 
-    // Verify User Management page opens for admin
+    // Verify Admin Panel page opens for admin
     await page.click('#profile-dropdown-btn');
     await page.click('#manage-users-menu-btn');
-    await expect(page).toHaveURL(/\/admin\/users/);
-    await expect(page.locator('h1:has-text("User Management")')).toBeVisible();
+    await expect(page).toHaveURL(/\/admin/);
+    await expect(page.locator('h1:has-text("Administration")')).toBeVisible();
+    await page.click('button:has-text("Users")');
+    await expect(page.locator('h3:has-text("Registered Users")')).toBeVisible();
   });
 
   test('Cooking Temperatures opens as a separate page with protein selector and doneness temps', async ({ page }) => {
