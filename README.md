@@ -2,8 +2,9 @@
 
 A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed for home cooks, sourdough bakers, and BBQ enthusiasts.
 
-![Kamado Theme](https://img.shields.io/badge/Theme-Kamado_BBQ-orange?style=flat-square)
+![Theme](https://img.shields.io/badge/Theme-Modern_Slate_Kitchen-amber?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/Built_with-Rust-black?style=flat-square&logo=rust)
+![MCP](https://img.shields.io/badge/MCP-OAuth_2.1_%7C_25_Tools-10b981?style=flat-square)
 
 ## 📸 Preview
 
@@ -22,25 +23,29 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 
 ## ✨ Features
 
-- **Default Modern React SPA & PWA** — High-performance single page application served at root `/` and `/app/`, installable as a Progressive Web App (PWA) with offline shell caching, instant search, collapsible tag filters, dark/light mode, and full browser back/forward history navigation.
-- **Mobile-Responsive Design** — Tailored mobile experience with flexible multi-row headers, touch-friendly tabbed recipe views (Ingredients, Directions, Graphs, Fermentation, Notes), responsive forms, and safe-area insets.
+- **Default Modern React SPA & PWA** — High-performance single page application with a sticky left sidebar (desktop), Modern Slate Kitchen theme, Featured starred-recipe hero, instant search, collapsible tag filters, dark/light mode, offline shell caching, and full browser back/forward history navigation.
+- **Mobile-Responsive Design** — Tailored mobile experience with bottom navigation, touch-friendly tabbed recipe views (Ingredients, Directions, Graphs, Fermentation, Notes), responsive forms, and safe-area insets.
 - **Wake Lock Control** — Dedicated screen wake lock button (`#wakelock-btn`) powered by the Screen Wake Lock API to prevent devices from sleeping while cooking.
 - **Cooking Timer** — Quick-access floating timer with smart suggestions extracted from recipe cook times, sound/vibration alerts, and browser notifications.
 - **Cooking Temperatures & USDA Log 7** — Built-in meat temp reference and an interactive hold-time calculator for safe poultry lethality at lower temps.
+- **Print-Friendly Recipe View** — Built-in **Print** button and `@media print` stylesheet that hides navigation/controls for clean 1–2 page printing.
 - **Multi-Tag Filtering** — Apply multiple tags with AND logic; collapsible tag panel dynamically updates to show active and matching tags.
-- **Favorites** — Mark recipes as favorites from cards or detail pages; filter by favorites on the home screen.
+- **Favorites & Cook Log ("Made It")** — Star favorites and log every cook with a 1–5 star rating and quick note.
+- **Private Recipe Share Links** — Generate expiring, revocable read-only share links (`/share/{token}`) for private recipes without making them public.
 - **Ingredient Scaling & Unit Conversion** — Scale yields (0.5x–2x) and convert between Original, Metric, and Imperial inline with highlighted conversion text.
 - **Baker's Percentage Mode** — Auto-activates for `bread`/`dough` tagged recipes, showing hydration and ratios relative to flour weight.
-- **Combustion Inc. Integration** — Upload thermometer CSV exports to visualize core, surface, and ambient temps with interactive charts.
+- **Combustion Inc. Integration** — Upload thermometer CSV exports to visualize core, surface, and ambient temps with interactive lazy-loaded charts.
 - **Fermentation Calculator** — Estimates proofing times based on yeast/starter amounts and kitchen temperature.
-- **Smart Import** — Scrape recipes from URLs (LD+JSON or Gemini AI fallback), import Paprika archives, or snap a photo of a cookbook page with AI Vision.
+- **Smart Import** — Scrape recipes from URLs (LD+JSON or Gemini AI fallback), import Paprika archives, or snap a photo of a cookbook page with AI Vision. External recipe images are automatically cached locally.
 - **YouTube Import** — Paste a YouTube URL to generate a recipe from the transcript via Gemini AI, with an embedded player for follow-along.
-- **Shopping Lists** — Select multiple recipes, scale portions, and generate a combined ingredient list. Lists are persisted server-side with check-off state and can be cleared.
-- **Multi-User & Access Control** — Self-service registration, bcrypt passwords, WebAuthn Passkeys, OpenID Connect (OIDC / Pocket ID), Google OAuth 2.0, per-user recipe ownership, and public/private visibility toggles.
-- **Admin User Management** — Dedicated admin user management interface (`/admin/users`) for administrators to manage users and roles.
+- **Shopping Lists & Aisle Grouping** — Select multiple recipes, scale portions, and generate a combined ingredient list auto-grouped by supermarket aisle (Produce, Meat & Fish, Dairy & Eggs, Bakery, Pantry, Spices & Herbs, Frozen, Drinks, Other) with a toggleable flat/grouped view.
+- **Shared Households** — Create or join a household via invite code to share a single weekly meal plan and shopping list across family accounts.
+- **Multi-User & Access Control** — Self-service registration, bcrypt passwords, WebAuthn Passkeys, OpenID Connect (OIDC / Pocket ID), Google OAuth 2.0, per-user recipe ownership, personal API tokens, and public/private visibility toggles.
+- **Admin Dashboard** — Unified `/admin` console covering Overview, Users, OIDC Settings, Application Logs & Audit Trail, Backups & Exports, Scheduled Jobs (24h SQLite backup + 3h thumbnail backfill), **MCP Server** (Connected OAuth Apps & Activity Feed), and **About** (component versions).
 - **User Data Export** — One-click backup of all user data (`/export` or `/api/v1/user/export`), downloading a comprehensive JSON archive containing owned recipes, ingredients, instructions, notes, meal plans, shopping list, and favorites.
-- **Structured Logging & Observability** — Built-in tracing powered by `tracing_subscriber` and `tower_http::TraceLayer`, configurable via `RUST_LOG` (defaults to `recipemanager=info,tower_http=info`).
-- **REST API** — Full CRUD API (`/api/v1`) with token auth for programmatic access. Built-in interactive API guide at `/api` and OpenAPI 3.0 spec at `/api/docs`.
+- **Fast Media & Compression** — SQLite WAL mode, gzip/brotli HTTP compression, immutable cache headers, and automatic 480px WebP thumbnails for recipe cards (preserving full-res originals for recipe pages and the featured hero).
+- **Structured Logging & Security** — `tracing_subscriber` ring buffer powering the live Admin Logs UI (`RUST_LOG`), strict CSP (no `'unsafe-inline'` in `script-src`), rate limiting, and non-root hardened Docker image with read-only root filesystem support.
+- **REST API & OAuth 2.1 MCP Server** — Full CRUD + bulk-update REST API (`/api/v1`), interactive Swagger UI at `/api/docs`, OpenAPI 3.0 spec at `/api/v1/openapi.json`, and a Streamable HTTP MCP server (`/mcp`) with full OAuth 2.1 + PKCE (`S256`) support for Gemini and other MCP clients.
 
 ---
 
@@ -57,27 +62,68 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 | `/user/export` | `GET` | Download full user data export (recipes, notes, meal plans, shopping list, favorites) as JSON. |
 | `/recipes` | `GET` | List recipes with search, tag filtering, and pagination. |
 | `/recipes` | `POST` | Create a recipe (normalized into relational SQLite tables). |
+| `/recipes/bulk-update` | `POST`, `PUT`, `PATCH` | Partially update up to 100 recipes in one request (supports `add_tags` / `remove_tags`). |
 | `/recipes/{id}` | `GET` | Get recipe with server-side conversion (`scale`, `unit`, `temp`, `bakers`). |
 | `/recipes/{id}` | `PUT` | Update a recipe. |
 | `/recipes/{id}` | `DELETE` | Delete a recipe. |
 | `/recipes/{id}/notes` | `GET`, `POST` | Read or save per-user private recipe notes. |
-| `/shopping-list` | `GET` | Retrieve saved shopping list items and checked state. |
+| `/recipes/{id}/shares` | `GET`, `POST` | List or create expiring read-only share links for a recipe. |
+| `/recipes/{id}/shares/{share_id}` | `DELETE` | Revoke a recipe share link. |
+| `/share/{token}` | `GET` | Public read-only fetch of a shared private recipe. |
+| `/recipes/{id}/cook-log` | `GET`, `POST` | List or add "Made It" cook log entries with optional rating (1–5) and note. |
+| `/recipes/{id}/cook-log/{log_id}` | `DELETE` | Delete a cook log entry. |
+| `/household` | `GET`, `POST` | View current shared household or create a new one with an invite code. |
+| `/household/join` | `POST` | Join an existing household using an invite code. |
+| `/household/leave` | `POST` | Leave the current household. |
+| `/shopping-list` | `GET` | Retrieve saved shopping list items and checked state (household-scoped when joined). |
 | `/shopping-list` | `POST` | Generate consolidated list from recipe IDs and portions. |
 | `/shopping-list` | `PUT` | Save/update shopping list items and checked state. |
 | `/shopping-list` | `DELETE` | Clear the saved shopping list. |
-| `/meal-plan` | `GET` | Weekly meal planner schedule. |
+| `/meal-plan` | `GET` | Weekly meal planner schedule (household-scoped when joined). |
 | `/meal-plan` | `POST` | Schedule recipe or custom meal entry. |
+| `/meal-plan/assign` | `POST`, `PUT` | Assign a meal plan entry to a day of the week. |
 | `/meal-plan/{id}` | `DELETE` | Remove meal plan item. |
 | `/meal-plan/toggle` | `POST` | Quick toggle recipe on meal planner. |
 | `/auth/tokens` | `GET`, `POST` | List or generate personal API tokens scoped to the current user. |
 | `/auth/tokens/{id}` | `DELETE` | Revoke a personal API token. |
+| `/auth/oauth/grants` | `GET` | List the current user's active OAuth MCP grants. |
+| `/auth/oauth/grants/{id}` | `DELETE` | Revoke one of the current user's OAuth MCP grants. |
+| `/admin/oauth/clients` | `GET` | List registered OAuth MCP clients with active token counts (admin). |
+| `/admin/oauth/clients/{id}` | `DELETE` | Revoke a registered OAuth MCP client and its tokens (admin). |
+| `/admin/mcp/activity` | `GET` | Recent persistent MCP tool-call activity feed (admin). |
+| `/admin/jobs` | `GET` | List scheduled background jobs (admin). |
+| `/admin/jobs/{id}/run` | `POST` | Trigger a scheduled job immediately (admin). |
 | `/temps` | `GET` | Internal meat doneness temperature reference. |
 | `/spices` | `GET` | Common kitchen pantry spices list. |
 | `/log7` | `GET` | USDA Log 7 poultry pasteurization hold-time calculator. |
 | `/ferment` | `GET` | Sourdough starter and yeast dough fermentation estimator. |
 | `/import` | `POST` | Scrape recipe from URL or photo via AI. |
+| `/about` | `GET` | Build and component version metadata. |
 
-Bearer token authentication (`Authorization: Bearer <token>`) or active browser session cookies are supported across all endpoints.
+Bearer token authentication (`Authorization: Bearer <token>`) — supporting personal `rm_...` API tokens, OAuth 2.1 `rm_oa_...` access tokens, and `API_TOKEN` — or active browser session cookies are supported across all endpoints.
+
+---
+
+## 🤖 MCP Server & OAuth 2.1 (Gemini / AI Clients)
+
+Recipe Manager ships a built-in **Streamable HTTP MCP server** (JSON-RPC 2.0) at `POST /mcp` (and `POST /api/v1/mcp`) with **25 tools**:
+
+- **Recipes**: `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `bulk_update_recipes`, `delete_recipe`, `toggle_favorite`, `get_recipe_notes`, `save_recipe_notes`, `import_recipe_from_url`
+- **Tags & Pantry**: `search_by_ingredients`, `get_tags`, `rename_tag`
+- **Planning & History**: `get_meal_plan`, `add_to_meal_plan`, `remove_from_meal_plan`, `suggest_meal_plan`, `get_shopping_list`, `generate_shopping_list`, `log_recipe_cooked`, `get_cook_history`
+- **Reference & Admin**: `get_cooking_temps`, `get_spices`, `get_system_info` (admin), `get_application_logs` (admin)
+
+### OAuth 2.1 Discovery & Endpoints
+Unauthenticated `POST /mcp` requests return `401 Unauthorized` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge so OAuth-only MCP connectors (such as **Gemini**) can connect automatically:
+
+- `GET /.well-known/oauth-protected-resource` (RFC 9728)
+- `GET /.well-known/oauth-authorization-server` (RFC 8414)
+- `POST /oauth/register` (RFC 7591 Dynamic Client Registration)
+- `GET/POST /oauth/authorize` (PKCE `S256`, plain-HTML consent screen; redirects to `/login` if signed out)
+- `POST /oauth/token` (`authorization_code` and `refresh_token` rotation)
+- `POST /oauth/revoke` (RFC 7009)
+
+All MCP events (`initialize`, `tools/list`, `tools/call`, errors, and OAuth token events) are logged under target `mcp` in **Admin Panel → Logs**, and tool calls are recorded persistently in **Admin Panel → MCP Server → Recent MCP Activity**.
 
 ---
 
@@ -154,8 +200,9 @@ docker run -d \
 ```
 
 ### Data Directory (`/app/data`)
-- `recipes.db` — SQLite database (users, recipes, meal plans).
-- `uploads/` — Cover images and Combustion CSV files.
+- `recipes.db` — SQLite database (WAL mode: users, recipes, cook logs, shares, households, meal plans, shopping lists, OAuth clients/tokens, MCP activity log).
+- `uploads/` — Cover images, auto-generated `480px` WebP thumbnails, cached external images, and Combustion CSV files.
+- `backups/` — Scheduled SQLite backups (default 24h interval, `0600` permissions, retention pruned).
 - `recipes/` — (Legacy) Place old `.md` files here; they'll be auto-migrated on startup.
 
 ---
