@@ -281,11 +281,6 @@ export const Header: React.FC<HeaderProps> = ({
             <span>RustRecipes</span>
           </div>
 
-          <div className="sidebar-status show-when-sidebar">
-            <span className="sidebar-status-dot" />
-            <span>Kitchen Sync</span>
-          </div>
-
           {/* Global Search Center */}
           <div className="header-search-container" style={{ flex: 1, maxWidth: '420px', position: 'relative' }}>
             <Search size={16} style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
@@ -357,41 +352,39 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </div>
 
-            {/* Desktop Cooking Temperatures Page Button (moved to bottom nav on mobile) */}
-            <button
-              id="temps-toggle-btn"
-              onClick={() => navigate('temps')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
-              title="Cooking Temperatures"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', padding: '0.45rem 0.65rem' }}
-            >
-              <Thermometer size={18} />
-              <span className="show-when-sidebar">Cooking Temps</span>
-            </button>
-
             {/* Desktop Sidebar Recipes link */}
             <button
               type="button"
               onClick={() => navigate('recipes')}
-              className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop ${activeView === 'recipes' || activeView === 'recipe-detail' || activeView === 'recipe-edit' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ justifyContent: 'space-between' }}
+              className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'recipes' || activeView === 'recipe-detail' || activeView === 'recipe-edit' ? 'btn-primary' : 'btn-ghost'}`}
             >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
                 <BookOpen size={17} />
                 <span>Recipes</span>
               </span>
               <span className="sidebar-count-pill">{recipeCount}</span>
             </button>
 
+            {/* Desktop Cooking Temperatures Page Button (moved to bottom nav on mobile) */}
+            <button
+              id="temps-toggle-btn"
+              onClick={() => navigate('temps')}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
+              title="Cooking Temperatures"
+            >
+              <Thermometer size={17} />
+              <span className="show-when-sidebar">Cooking Temps</span>
+            </button>
+
             {/* Meal Plan */}
             <button
               onClick={() => navigate('meal-plan')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ position: 'relative', padding: '0.45rem 0.65rem', justifyContent: 'space-between' }}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ position: 'relative' }}
               title="Meal Plan"
             >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                <Calendar size={18} />
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                <Calendar size={17} />
                 <span className="show-when-sidebar">Meal Plan</span>
               </span>
               {mealPlanCount > 0 && (
@@ -404,12 +397,12 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Shopping List */}
             <button
               onClick={() => navigate('shopping-list')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ position: 'relative', padding: '0.45rem 0.65rem', justifyContent: 'space-between' }}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ position: 'relative' }}
               title="Shopping List"
             >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                <ShoppingCart size={18} />
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                <ShoppingCart size={17} />
                 <span className="show-when-sidebar">Shopping List</span>
               </span>
               {shoppingListCount > 0 && (
@@ -418,6 +411,18 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               )}
             </button>
+
+            {/* Desktop Sidebar API Guide link */}
+            <a
+              id="api-guide-link"
+              href={`${getAppBase()}/api/docs`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-sm show-when-sidebar sidebar-nav-item-desktop btn-ghost"
+            >
+              <BookOpen size={17} />
+              <span>API Guide</span>
+            </a>
 
             {auth.user?.is_admin && (
               <button
@@ -780,12 +785,11 @@ export const Header: React.FC<HeaderProps> = ({
                       </a>
 
                       <a
-                        id="api-guide-link"
                         href={`${getAppBase()}/api/docs`}
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => setProfileDropdownOpen(false)}
-                        className="dropdown-item"
+                        className="dropdown-item hide-when-sidebar mobile-api-guide-link"
                         style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem', textDecoration: 'none', color: 'inherit' }}
                       >
                         <BookOpen size={16} />
@@ -829,12 +833,11 @@ export const Header: React.FC<HeaderProps> = ({
                   ) : (
                     <>
                       <a
-                        id="api-guide-link"
                         href={`${getAppBase()}/api/docs`}
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => setProfileDropdownOpen(false)}
-                        className="dropdown-item"
+                        className="dropdown-item hide-when-sidebar mobile-api-guide-link"
                         style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem', textDecoration: 'none', color: 'inherit' }}
                       >
                         <BookOpen size={16} />

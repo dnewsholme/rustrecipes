@@ -53,6 +53,7 @@ export const App: React.FC = () => {
   });
 
   const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [featuredSeed] = useState<number>(() => Math.random());
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<string>('recipes');
   const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
@@ -564,10 +565,19 @@ export const App: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
             {/* Featured Hero Recipe Banner (Modern Slate Kitchen #2) */}
             {!searchQuery && selectedTags.size === 0 && filterTab === 'all' && (() => {
-              const featured =
-                recipes.find((r) => r.favorite && r.image) ||
-                recipes.find((r) => (r.overall_hydration || 0) > 0 && r.image) ||
-                recipes.find((r) => r.image);
+              const starredWithImage = recipes.filter((r) => r.favorite && r.image);
+              const starred = recipes.filter((r) => r.favorite);
+              const hydrationWithImage = recipes.filter((r) => (r.overall_hydration || 0) > 0 && r.image);
+              const withImage = recipes.filter((r) => r.image);
+              const pool =
+                starredWithImage.length > 0
+                  ? starredWithImage
+                  : starred.length > 0
+                    ? starred
+                    : hydrationWithImage.length > 0
+                      ? hydrationWithImage
+                      : withImage;
+              const featured = pool.length > 0 ? pool[Math.floor(featuredSeed * pool.length)] : undefined;
               if (!featured) return null;
               return (
                 <div

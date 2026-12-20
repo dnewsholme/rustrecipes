@@ -347,7 +347,16 @@ test.describe('Meal Planner', () => {
     await expect(unassignedZone.locator('.meal-plan-card')).toHaveCount(0);
 
     // Drag "Pizza Night" back to Unassigned
-    await fridayZone.locator('.meal-plan-card', { hasText: 'Pizza Night' }).dragTo(unassignedZone);
+    const fridayPizza = fridayZone.locator('.meal-plan-card', { hasText: 'Pizza Night' });
+    await fridayPizza.evaluate((el, targetSel) => {
+      const target = document.querySelector(targetSel)!;
+      const dt = new DataTransfer();
+      el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      el.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }, '#meal-day-unassigned');
     await expect(unassignedZone.locator('.meal-plan-card', { hasText: 'Pizza Night' })).toBeVisible();
     await expect(fridayZone.locator('.meal-plan-card')).toHaveCount(0);
   });

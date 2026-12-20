@@ -209,7 +209,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
         }}
         onDragStart={(e) => {
           draggedRecipeIdRef.current = meal.recipe_id;
-          pointerDragRef.current = { recipeId: meal.recipe_id, originDay: currentDay };
+          pointerDragRef.current = null;
           if (e.dataTransfer) {
             e.dataTransfer.setData('text/plain', meal.recipe_id);
             e.dataTransfer.effectAllowed = 'move';
@@ -422,6 +422,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
         }}
         onMouseUp={() => {
           if (
+            !draggedRecipeIdRef.current &&
             pointerDragRef.current &&
             pointerDragRef.current.originDay.toLowerCase() !== zoneKey.toLowerCase()
           ) {

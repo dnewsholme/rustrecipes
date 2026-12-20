@@ -324,10 +324,17 @@ body {
   }
   .sidebar-nav-item-desktop {
     width: 100%;
-    justify-content: flex-start;
-    padding: 0.55rem 0.75rem !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 0.58rem 0.75rem !important;
+    gap: 0.6rem !important;
     font-size: 0.9rem;
     border-radius: var(--radius-md);
+  }
+  .sidebar-nav-item-desktop.sidebar-nav-between {
+    justify-content: space-between !important;
   }
   .sidebar-spacer {
     flex: 1;

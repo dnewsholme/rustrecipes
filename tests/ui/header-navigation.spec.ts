@@ -38,10 +38,10 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
   });
 
   test('Account management dropdown contains API Guide and Passkeys (when logged in)', async ({ page }) => {
-    // Logged out: API Guide is under Account Management
+    // Desktop: API Guide lives directly in the left sidebar
+    await expect(page.locator('#api-guide-link')).toBeVisible();
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
-    await expect(page.locator('#api-guide-link')).toBeVisible();
     await expect(page.locator('#profile-dropdown')).not.toContainText('Cooking Temperatures');
 
     // Log in and verify Passkeys, API Tokens, Export Data, and User Management are under Account Management
@@ -52,7 +52,6 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     await expect(page.locator('#manage-api-tokens-btn')).toBeVisible();
     await expect(page.locator('#modern-export-data-btn')).toBeVisible();
     await expect(page.locator('#manage-users-menu-btn')).toBeVisible();
-    await expect(page.locator('#api-guide-link')).toBeVisible();
 
     // Open API Tokens modal, generate a token, verify Bearer access, and revoke it
     await page.click('#manage-api-tokens-btn');
@@ -133,6 +132,6 @@ test.describe('Bottom App-Style Navigation & Menus (Mobile)', () => {
 
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
-    await expect(page.locator('#api-guide-link')).toBeVisible();
+    await expect(page.locator('#profile-dropdown a', { hasText: 'API Guide' })).toBeVisible();
   });
 });
