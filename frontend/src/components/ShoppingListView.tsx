@@ -529,11 +529,11 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
                   >
                     {cat} ({groups.get(cat)!.length})
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                  <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                     {groups.get(cat)!.map(({ item, idx }) => {
                       const spiceMatch = isSpiceInPantry(item.name);
                       return (
-                        <div
+                        <li
                           key={`${item.name}-${idx}`}
                           className={`shopping-item ${item.checked ? 'purchased' : ''}`}
                           style={{
@@ -578,10 +578,10 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
                           >
                             <Trash2 size={15} />
                           </button>
-                        </div>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ul>
                 </li>
               ));
             })()
