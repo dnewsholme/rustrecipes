@@ -679,11 +679,43 @@ pub async fn openapi_json() -> impl IntoResponse {
     Json(spec)
 }
 
-pub async fn swagger_ui(app_base: &str) -> Response {
+pub async fn swagger_ui_init_js(app_base: &str) -> Response {
     let spec_url = if app_base.is_empty() {
         "/api/v1/openapi.json".to_string()
     } else {
         format!("{}/api/v1/openapi.json", app_base)
+    };
+    let js = format!(
+        r#"window.addEventListener('load', () => {{
+    window.ui = SwaggerUIBundle({{
+        url: {spec_url_json},
+        dom_id: '#swagger-ui',
+        presets: [
+            SwaggerUIBundle.presets.apis,
+            SwaggerUIBundle.SwaggerUIStandalonePreset
+        ],
+        layout: "BaseLayout",
+        deepLinking: true
+    }});
+}});"#,
+        spec_url_json = serde_json::to_string(&spec_url)
+            .unwrap_or_else(|_| "\"/api/v1/openapi.json\"".to_string())
+    );
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        js,
+    )
+        .into_response()
+}
+
+pub async fn swagger_ui(app_base: &str) -> Response {
+    let init_url = if app_base.is_empty() {
+        "/api/docs-init.js".to_string()
+    } else {
+        format!("{}/api/docs-init.js", app_base)
     };
 
     let html = format!(
@@ -714,23 +746,31 @@ pub async fn swagger_ui(app_base: &str) -> Response {
 <body>
     <div id="swagger-ui"></div>
     <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui-bundle.js"></script>
-    <script>
-        window.onload = () => {{
-            window.ui = SwaggerUIBundle({{
-                url: '{spec_url}',
-                dom_id: '#swagger-ui',
-                presets: [
-                    SwaggerUIBundle.presets.apis,
-                    SwaggerUIBundle.SwaggerUIStandalonePreset
-                ],
-                layout: "BaseLayout",
-                deepLinking: true
-            }});
-        }};
-    </script>
+    <script src="{init_url}"></script>
 </body>
 </html>"#
     );
 
     Html(html).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn test_swagger_ui_and_init_js_no_inline_script() {
+        let html_res = swagger_ui("/recipes").await;
+        let html_bytes = to_bytes(html_res.into_body(), 1024 * 1024).await.unwrap();
+        let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+        assert!(html.contains("/recipes/api/docs-init.js"));
+        assert!(!html.contains("SwaggerUIBundle({"));
+
+        let js_res = swagger_ui_init_js("/recipes").await;
+        let js_bytes = to_bytes(js_res.into_body(), 1024 * 1024).await.unwrap();
+        let js = String::from_utf8(js_bytes.to_vec()).unwrap();
+        assert!(js.contains("/recipes/api/v1/openapi.json"));
+        assert!(js.contains("SwaggerUIBundle"));
+    }
 }

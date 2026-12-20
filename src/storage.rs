@@ -1615,6 +1615,21 @@ pub fn delete_db_backup(filename: &str) -> Result<bool, std::io::Error> {
     Ok(true)
 }
 
+/// Removes older SQLite backups beyond `keep_latest` (sorted newest first).
+/// Returns the number of backup files deleted.
+pub fn prune_old_backups(keep_latest: usize) -> usize {
+    let backups = list_db_backups();
+    let keep = keep_latest.max(1);
+    let mut removed = 0usize;
+    for old in backups.into_iter().skip(keep) {
+        if let Ok(true) = delete_db_backup(&old.filename) {
+            tracing::info!("Pruned old backup: {}", old.filename);
+            removed += 1;
+        }
+    }
+    removed
+}
+
 pub fn resolve_db_backup_path(filename: &str) -> Result<PathBuf, std::io::Error> {
     if filename.contains('/')
         || filename.contains('\\')

@@ -17,7 +17,9 @@ import {
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
-import { CombustionChart } from './CombustionChart';
+const CombustionChart = React.lazy(() =>
+  import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
+);
 import { CookModeModal } from './CookModeModal';
 
 export function extractYouTubeId(urlOrId?: string | null): string | null {
@@ -831,7 +833,15 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       {/* Combustion Graph Container */}
       {recipe.combustion_csv && (
         <div id="graph-tab" className={`card tab-content ${mobileTab === 'graph' ? 'active' : ''}`} style={{ padding: '1.5rem' }}>
-          <CombustionChart csvUrl={recipe.combustion_csv} tempUnit={temp === 'f' ? 'f' : 'c'} />
+          <React.Suspense
+            fallback={
+              <div style={{ padding: '1rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+                Loading temperature chart...
+              </div>
+            }
+          >
+            <CombustionChart csvUrl={recipe.combustion_csv} tempUnit={temp === 'f' ? 'f' : 'c'} />
+          </React.Suspense>
         </div>
       )}
 

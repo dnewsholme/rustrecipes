@@ -69,6 +69,58 @@ async fn validate_url_host(url_str: &str) -> Result<(), ImportError> {
     Ok(())
 }
 
+/// Downloads an external recipe image (SSRF-validated), optimizes it to WebP
+/// in `data/uploads/`, and pre-generates a 480px thumbnail. Returns `uploads/<file>.webp`
+/// on success, or `None` so callers can safely keep the original URL as fallback.
+pub async fn cache_external_image(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return None;
+    }
+    if let Err(e) = validate_url_host(trimmed).await {
+        warn!(
+            "Skipping external image cache for {} (SSRF check): {}",
+            trimmed, e
+        );
+        return None;
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let res = client
+        .get(trimmed)
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (compatible; RecipeManager/1.0)",
+        )
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let bytes = res.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+        return None;
+    }
+
+    let processed = crate::storage::process_image(&bytes).ok()?;
+    let _ = std::fs::create_dir_all("data/uploads");
+    let filename = format!("{}.webp", uuid::Uuid::new_v4());
+    let path = format!("data/uploads/{filename}");
+    if std::fs::write(&path, &processed).is_err() {
+        return None;
+    }
+    let _ = crate::storage::generate_or_get_thumbnail(&filename);
+    info!(
+        "Cached external recipe image {} -> uploads/{}",
+        trimmed, filename
+    );
+    Some(format!("uploads/{filename}"))
+}
+
 pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
     if url.contains("youtube.com") || url.contains("youtu.be") {
         return import_recipe_from_youtube(url).await;
@@ -164,6 +216,11 @@ pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
             ai_recipe.source_url = Some(url.to_string());
             if ai_recipe.image.is_none() {
                 ai_recipe.image = og_image;
+            }
+            if let Some(ref img_url) = ai_recipe.image
+                && let Some(cached) = cache_external_image(img_url).await
+            {
+                ai_recipe.image = Some(cached);
             }
             Ok(ai_recipe)
         }

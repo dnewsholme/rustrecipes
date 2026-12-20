@@ -98,6 +98,11 @@ pub async fn rate_limit_middleware(
         };
 
         if limited {
+            tracing::warn!(
+                ip = %ip,
+                path = %path,
+                "Rate limit exceeded (429 Too Many Requests)"
+            );
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 [(header::RETRY_AFTER, "60")],

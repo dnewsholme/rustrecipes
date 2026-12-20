@@ -16,6 +16,13 @@ import type {
 } from './types';
 
 export function getAppBase(): string {
+  const metaEl = document.querySelector('meta[name="app-base"]');
+  if (metaEl) {
+    const content = metaEl.getAttribute('content');
+    if (typeof content === 'string') {
+      return content.replace(/\/+$/, '');
+    }
+  }
   if (typeof (window as any).__APP_BASE__ === 'string') {
     return (window as any).__APP_BASE__.replace(/\/+$/, '');
   }

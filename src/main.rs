@@ -355,8 +355,9 @@ async fn default_index(State(state): State<AppState>) -> Response {
                 format!("{}/", state.app_base.trim_end_matches('/'))
             };
             let injected = format!(
-                "<base href=\"{}\" />\n    <script>window.__APP_BASE__ = {:?};</script>",
-                base_href, state.app_base
+                "<base href=\"{}\" />\n    <meta name=\"app-base\" content=\"{}\" />",
+                base_href,
+                html_escape::encode_double_quoted_attribute(state.app_base)
             );
             let html = if content.contains("<head>") {
                 content.replacen("<head>", &format!("<head>\n    {}", injected), 1)
@@ -445,6 +446,7 @@ async fn import_photo(jar: PrivateCookieJar, mut multipart: Multipart) -> impl I
             let new_filename = format!("{}.webp", uuid::Uuid::new_v4());
             let filepath = format!("data/uploads/{}", new_filename);
             let _ = std::fs::write(&filepath, &processed_data);
+            let _ = storage::generate_or_get_thumbnail(&new_filename);
 
             match importer::import_recipe_from_photo("image/jpeg", &processed_data).await {
                 Ok(mut recipe) => {
@@ -516,6 +518,7 @@ async fn upload_image(mut multipart: Multipart) -> impl IntoResponse {
         let filepath = format!("data/uploads/{}", new_filename);
 
         if std::fs::write(&filepath, processed_data).is_ok() {
+            let _ = storage::generate_or_get_thumbnail(&new_filename);
             let url = format!("uploads/{}", new_filename);
             return Json(UploadResponse {
                 data: Some(UploadData { file_path: url }),
@@ -2032,6 +2035,7 @@ async fn main() {
         .route("/api", get(api_guide))
         .route("/api/", get(api_guide))
         .route("/api/docs", get(docs_page))
+        .route("/api/docs-init.js", get(docs_init_js))
         .route(
             "/api/v1/auth/passkeys/login/start",
             post(passkeys::passkeys_login_start),
@@ -2141,6 +2145,10 @@ async fn docs_page(State(state): State<AppState>) -> impl IntoResponse {
     openapi::swagger_ui(state.app_base).await
 }
 
+async fn docs_init_js(State(state): State<AppState>) -> impl IntoResponse {
+    openapi::swagger_ui_init_js(state.app_base).await
+}
+
 pub(crate) fn is_cookie_secure() -> bool {
     std::env::var("COOKIE_SECURE")
         .map(|v| v.to_lowercase() == "true")
@@ -2149,8 +2157,22 @@ pub(crate) fn is_cookie_secure() -> bool {
 
 async fn add_security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
+    let log_start = std::time::Instant::now();
+    let method = req.method().clone();
+    let req_path = path.clone();
     let mut response = next.run(req).await;
-    let is_success = response.status().is_success();
+    let status = response.status();
+    let elapsed_ms = log_start.elapsed().as_millis();
+    if status.is_server_error() {
+        tracing::error!(method = %method, path = %req_path, status = status.as_u16(), elapsed_ms = elapsed_ms, "HTTP request failed");
+    } else if status.is_client_error() && status != StatusCode::NOT_FOUND {
+        tracing::warn!(method = %method, path = %req_path, status = status.as_u16(), elapsed_ms = elapsed_ms, "HTTP client error");
+    } else if req_path.contains("/api/") && elapsed_ms >= 200 {
+        tracing::warn!(method = %method, path = %req_path, status = status.as_u16(), elapsed_ms = elapsed_ms, "Slow API request");
+    } else if req_path.contains("/api/") {
+        tracing::info!(method = %method, path = %req_path, status = status.as_u16(), elapsed_ms = elapsed_ms, "API request");
+    }
+    let is_success = status.is_success();
     let headers = response.headers_mut();
     headers.insert(
         "X-Frame-Options",
@@ -2167,7 +2189,7 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
     headers.insert(
         "Content-Security-Policy",
         axum::http::HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+            "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
         ),
     );
     headers.insert(
@@ -2838,7 +2860,7 @@ mod oauth_tests {
         let root_body = res_root.into_body().collect().await.unwrap().to_bytes();
         let root_str = String::from_utf8(root_body.to_vec()).unwrap();
         assert!(root_str.contains("<base href=\"/\" />"));
-        assert!(root_str.contains("window.__APP_BASE__ = \"\""));
+        assert!(root_str.contains(r#"<meta name="app-base" content="" />"#));
 
         // /app serves index.html directly
         let req_app = Request::builder().uri("/app").body(Body::empty()).unwrap();
@@ -2886,7 +2908,7 @@ mod oauth_tests {
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("<base href=\"/recipes/\" />"));
-        assert!(html.contains("window.__APP_BASE__ = \"/recipes\""));
+        assert!(html.contains(r#"<meta name="app-base" content="/recipes" />"#));
     }
 
     fn build_mock_jwt(claims: &serde_json::Value) -> String {

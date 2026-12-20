@@ -138,10 +138,22 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
     let outcome: Result<String, String> = match id {
         JOB_SQLITE_BACKUP => storage::create_db_backup()
             .map(|info| {
-                format!(
-                    "Created backup {} ({} bytes)",
-                    info.filename, info.size_bytes
-                )
+                let keep = storage::get_setting("job_sqlite_backup_retention")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .map(|k| k.clamp(1, 365))
+                    .unwrap_or(14);
+                let pruned = storage::prune_old_backups(keep);
+                if pruned > 0 {
+                    format!(
+                        "Created backup {} ({} bytes), pruned {} old backup(s) (retention={})",
+                        info.filename, info.size_bytes, pruned, keep
+                    )
+                } else {
+                    format!(
+                        "Created backup {} ({} bytes, retention={})",
+                        info.filename, info.size_bytes, keep
+                    )
+                }
             })
             .map_err(|e| format!("Backup job failed: {e}")),
         JOB_THUMBNAIL_BACKFILL => storage::backfill_thumbnails()
