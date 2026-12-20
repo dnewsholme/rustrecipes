@@ -25,9 +25,6 @@ const CookingTempsView = lazy(() =>
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
 );
-const AboutView = lazy(() =>
-  import('./components/AboutView').then((m) => ({ default: m.AboutView }))
-);
 import type { Recipe, AuthState, ActiveTimer, MealPlanItem } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
 import {
@@ -41,11 +38,6 @@ import {
   Calendar,
   Trash2,
   Search,
-  BookOpen,
-  ShoppingCart,
-  Thermometer,
-  Shield,
-  Info,
   Clock,
 } from 'lucide-react';
 
@@ -546,6 +538,7 @@ export const App: React.FC = () => {
         onNavigate={navigateTo}
         shoppingListCount={shoppingListCount}
         mealPlanCount={mealPlanCount}
+        recipeCount={recipes.length}
         onOpenLogin={() => setLoginModalOpen(true)}
         onOpenPasskeys={() => setPasskeysModalOpen(true)}
         onOpenApiTokens={() => setApiTokensModalOpen(true)}
@@ -565,94 +558,7 @@ export const App: React.FC = () => {
         setSearchQuery={setSearchQuery}
       />
 
-      <div className="app-shell">
-        <aside className="app-sidebar" aria-label="Primary navigation">
-          <div className="sidebar-status">
-            <span className="sidebar-status-dot" />
-            <span>Kitchen Sync</span>
-          </div>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeView === 'recipes' || activeView === 'recipe-detail' || activeView === 'recipe-edit' ? 'active' : ''}`}
-            onClick={() => navigateTo('recipes')}
-          >
-            <span className="sidebar-nav-left">
-              <BookOpen size={17} />
-              <span>Recipes</span>
-            </span>
-            <span className="sidebar-count-pill">{recipes.length}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeView === 'meal-plan' ? 'active' : ''}`}
-            onClick={() => navigateTo('meal-plan')}
-          >
-            <span className="sidebar-nav-left">
-              <Calendar size={17} />
-              <span>Meal Plan</span>
-            </span>
-            {plannedMeals.length > 0 && (
-              <span className="sidebar-count-pill">{plannedMeals.length}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeView === 'shopping-list' ? 'active' : ''}`}
-            onClick={() => navigateTo('shopping-list')}
-          >
-            <span className="sidebar-nav-left">
-              <ShoppingCart size={17} />
-              <span>Shopping List</span>
-            </span>
-            {shoppingListCount > 0 && (
-              <span className="sidebar-count-pill">{shoppingListCount}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeView === 'temps' ? 'active' : ''}`}
-            onClick={() => navigateTo('temps')}
-          >
-            <span className="sidebar-nav-left">
-              <Thermometer size={17} />
-              <span>Cooking Temps</span>
-            </span>
-          </button>
-
-          <div style={{ flex: 1 }} />
-
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.6rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-            {auth.user?.is_admin && (
-              <button
-                type="button"
-                className={`sidebar-nav-item ${activeView === 'admin' || activeView === 'admin_users' ? 'active' : ''}`}
-                onClick={() => navigateTo('admin')}
-              >
-                <span className="sidebar-nav-left">
-                  <Shield size={17} />
-                  <span>Admin Panel</span>
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              id="sidebar-about-btn"
-              className={`sidebar-nav-item ${activeView === 'about' ? 'active' : ''}`}
-              onClick={() => navigateTo('about')}
-            >
-              <span className="sidebar-nav-left">
-                <Info size={17} />
-                <span>About</span>
-              </span>
-            </button>
-          </div>
-        </aside>
-
-        <main className="main-content">
+      <main className="main-content">
         {/* RECIPES CATALOG VIEW */}
         {activeView === 'recipes' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -1243,24 +1149,24 @@ export const App: React.FC = () => {
         )}
 
         {/* ADMIN DASHBOARD VIEW */}
-        {(activeView === 'admin' || activeView === 'admin_users') && (
+        {(activeView === 'admin' || activeView === 'admin_users' || activeView === 'about') && (
           <AdminDashboardView
             currentUser={auth.user}
-            initialTab={activeView === 'admin_users' ? 'users' : 'overview'}
+            initialTab={
+              activeView === 'admin_users'
+                ? 'users'
+                : activeView === 'about'
+                  ? 'about'
+                  : 'overview'
+            }
             onBack={() => navigateTo('recipes')}
             onAuthChanged={() => {
               api.getAuth().then(setAuth).catch(() => {});
             }}
           />
         )}
-
-        {/* ABOUT VIEW */}
-        {activeView === 'about' && (
-          <AboutView onBack={() => navigateTo('recipes')} />
-        )}
         </Suspense>
       </main>
-      </div>
 
       {/* Floating Timers Overlay */}
       <TimerOverlay

@@ -5,9 +5,10 @@ import { api, getAppBase } from '../api';
 
 interface AboutViewProps {
   onBack: () => void;
+  embedded?: boolean;
 }
 
-export const AboutView: React.FC<AboutViewProps> = ({ onBack }) => {
+export const AboutView: React.FC<AboutViewProps> = ({ onBack, embedded = false }) => {
   const [info, setInfo] = useState<AboutInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,50 +47,52 @@ export const AboutView: React.FC<AboutViewProps> = ({ onBack }) => {
   };
 
   return (
-    <div style={{ maxWidth: '1040px', margin: '0 auto', paddingBottom: '3rem' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: '1.5rem',
-          flexWrap: 'wrap',
-          gap: '1rem',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <button
-            onClick={onBack}
-            className="btn btn-ghost btn-sm"
-            title="Back to Recipes"
-            style={{ padding: '0.5rem' }}
-          >
-            <ArrowLeft size={20} />
-          </button>
-          <div>
-            <h1
-              style={{
-                fontSize: '1.65rem',
-                fontWeight: 800,
-                color: 'var(--text-primary)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-                margin: 0,
-              }}
+    <div style={embedded ? {} : { maxWidth: '1040px', margin: '0 auto', paddingBottom: '3rem' }}>
+      {!embedded && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            marginBottom: '1.5rem',
+            flexWrap: 'wrap',
+            gap: '1rem',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <button
+              onClick={onBack}
+              className="btn btn-ghost btn-sm"
+              title="Back to Recipes"
+              style={{ padding: '0.5rem' }}
             >
-              <Info size={24} style={{ color: 'var(--accent)' }} />
-              About Recipe Manager
-            </h1>
-            <p style={{ color: 'var(--text-secondary)', margin: '0.2rem 0 0', fontSize: '0.9rem' }}>
-              Runtime environment, capabilities, and software component versions
-            </p>
+              <ArrowLeft size={20} />
+            </button>
+            <div>
+              <h1
+                style={{
+                  fontSize: '1.65rem',
+                  fontWeight: 800,
+                  color: 'var(--text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  margin: 0,
+                }}
+              >
+                <Info size={24} style={{ color: 'var(--accent)' }} />
+                About Recipe Manager
+              </h1>
+              <p style={{ color: 'var(--text-secondary)', margin: '0.2rem 0 0', fontSize: '0.9rem' }}>
+                Runtime environment, capabilities, and software component versions
+              </p>
+            </div>
           </div>
+          <button onClick={loadInfo} className="btn btn-secondary btn-sm" disabled={loading}>
+            <RefreshCw size={14} /> Refresh
+          </button>
         </div>
-        <button onClick={loadInfo} className="btn btn-secondary btn-sm" disabled={loading}>
-          <RefreshCw size={14} /> Refresh
-        </button>
-      </div>
+      )}
 
       {error && (
         <div className="card" style={{ padding: '1rem', color: 'var(--danger)', marginBottom: '1rem' }}>

@@ -252,10 +252,17 @@ body {
   gap: 1rem;
 }
 
+.show-when-sidebar {
+  display: none !important;
+}
+
+.header-utility-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
 @media (max-width: 899px) {
-  .app-sidebar {
-    display: none;
-  }
   .main-content {
     padding: 1rem 0.75rem 5rem;
   }
@@ -265,8 +272,91 @@ body {
 }
 
 @media (min-width: 900px) {
+  .show-when-sidebar {
+    display: flex !important;
+  }
   .hide-when-sidebar {
     display: none !important;
+  }
+  .app-container {
+    flex-direction: row;
+  }
+  .app-header {
+    width: 248px;
+    min-width: 248px;
+    height: 100vh;
+    position: sticky;
+    top: 0;
+    border-bottom: none !important;
+    border-right: 1px solid var(--border);
+    background: var(--bg-secondary) !important;
+    flex-shrink: 0;
+  }
+  .app-header-container {
+    max-width: none !important;
+    height: 100%;
+    padding: 1.25rem 0.9rem !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    justify-content: flex-start !important;
+    gap: 0.85rem !important;
+    overflow-y: auto;
+  }
+  .header-brand {
+    padding: 0 0.25rem;
+  }
+  .header-search-container {
+    flex: 0 0 auto !important;
+    width: 100%;
+    max-width: none !important;
+  }
+  .header-actions {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    flex: 1;
+    gap: 0.35rem !important;
+  }
+  #add-recipe-dropdown-btn {
+    width: 100%;
+    justify-content: center;
+    padding: 0.6rem 0.85rem;
+    margin-bottom: 0.35rem;
+  }
+  .sidebar-nav-item-desktop {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 0.55rem 0.75rem !important;
+    font-size: 0.9rem;
+    border-radius: var(--radius-md);
+  }
+  .sidebar-spacer {
+    flex: 1;
+    min-height: 1rem;
+  }
+  .header-utility-row {
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+    justify-content: space-between;
+    width: 100%;
+  }
+  /* Open sidebar dropdowns upward/rightward without clipping off left edge */
+  .app-header .dropdown-content,
+  .app-header #settings-dropdown,
+  .app-header #profile-dropdown,
+  .app-header #timer-panel {
+    left: 0 !important;
+    right: auto !important;
+    top: auto !important;
+    bottom: calc(100% + 0.5rem) !important;
+  }
+  #add-recipe-dropdown-btn + .dropdown-content {
+    top: calc(100% + 0.4rem) !important;
+    bottom: auto !important;
+    left: 0 !important;
+    right: auto !important;
+  }
+  .main-content {
+    padding: 1.75rem 2rem 3rem;
   }
 }
 

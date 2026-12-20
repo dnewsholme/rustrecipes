@@ -22,7 +22,6 @@ import {
   Lightbulb,
   Settings,
   Utensils,
-  Info,
 } from 'lucide-react';
 import type { AuthState } from '../types';
 import { getAppBase } from '../api';
@@ -34,6 +33,7 @@ interface HeaderProps {
   onNavigate?: (view: string, id?: string) => void;
   shoppingListCount: number;
   mealPlanCount: number;
+  recipeCount?: number;
   onOpenLogin: () => void;
   onOpenPasskeys: () => void;
   onOpenApiTokens?: () => void;
@@ -55,6 +55,7 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigate,
   shoppingListCount,
   mealPlanCount,
+  recipeCount = 0,
   onOpenLogin,
   onOpenPasskeys,
   onOpenApiTokens,
@@ -280,6 +281,11 @@ export const Header: React.FC<HeaderProps> = ({
             <span>RustRecipes</span>
           </div>
 
+          <div className="sidebar-status show-when-sidebar">
+            <span className="sidebar-status-dot" />
+            <span>Kitchen Sync</span>
+          </div>
+
           {/* Global Search Center */}
           <div className="header-search-container" style={{ flex: 1, maxWidth: '420px', position: 'relative' }}>
             <Search size={16} style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
@@ -355,74 +361,78 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="temps-toggle-btn"
               onClick={() => navigate('temps')}
-              className={`btn btn-sm hide-mobile ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
               title="Cooking Temperatures"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.45rem' }}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', padding: '0.45rem 0.65rem' }}
             >
               <Thermometer size={18} />
+              <span className="show-when-sidebar">Cooking Temps</span>
             </button>
 
-            {/* Desktop Meal Plan (shown in left sidebar on >=900px and bottom nav on mobile) */}
+            {/* Desktop Sidebar Recipes link */}
+            <button
+              type="button"
+              onClick={() => navigate('recipes')}
+              className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop ${activeView === 'recipes' || activeView === 'recipe-detail' || activeView === 'recipe-edit' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ justifyContent: 'space-between' }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <BookOpen size={17} />
+                <span>Recipes</span>
+              </span>
+              <span className="sidebar-count-pill">{recipeCount}</span>
+            </button>
+
+            {/* Meal Plan */}
             <button
               onClick={() => navigate('meal-plan')}
-              className={`btn btn-sm hide-mobile hide-when-sidebar ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ position: 'relative', padding: '0.45rem' }}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ position: 'relative', padding: '0.45rem 0.65rem', justifyContent: 'space-between' }}
               title="Meal Plan"
             >
-              <Calendar size={18} />
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <Calendar size={18} />
+                <span className="show-when-sidebar">Meal Plan</span>
+              </span>
               {mealPlanCount > 0 && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: '-4px',
-                    right: '-4px',
-                    background: 'var(--accent)',
-                    color: '#fff',
-                    fontSize: '0.7rem',
-                    fontWeight: 700,
-                    width: '18px',
-                    height: '18px',
-                    borderRadius: '50%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
+                <span className="sidebar-count-pill header-count-badge">
                   {mealPlanCount}
                 </span>
               )}
             </button>
 
-            {/* Desktop Shopping List (shown in left sidebar on >=900px and bottom nav on mobile) */}
+            {/* Shopping List */}
             <button
               onClick={() => navigate('shopping-list')}
-              className={`btn btn-sm hide-mobile hide-when-sidebar ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ position: 'relative', padding: '0.45rem' }}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ position: 'relative', padding: '0.45rem 0.65rem', justifyContent: 'space-between' }}
               title="Shopping List"
             >
-              <ShoppingCart size={18} />
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <ShoppingCart size={18} />
+                <span className="show-when-sidebar">Shopping List</span>
+              </span>
               {shoppingListCount > 0 && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: '-4px',
-                    right: '-4px',
-                    background: 'var(--accent)',
-                    color: '#fff',
-                    fontSize: '0.7rem',
-                    fontWeight: 700,
-                    width: '18px',
-                    height: '18px',
-                    borderRadius: '50%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
+                <span className="sidebar-count-pill header-count-badge">
                   {shoppingListCount}
                 </span>
               )}
             </button>
+
+            {auth.user?.is_admin && (
+              <button
+                type="button"
+                onClick={() => navigate('admin')}
+                className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop ${activeView === 'admin' || activeView === 'admin_users' || activeView === 'about' ? 'btn-primary' : 'btn-ghost'}`}
+              >
+                <Shield size={17} />
+                <span>Admin Panel</span>
+              </button>
+            )}
+
+            <div className="sidebar-spacer show-when-sidebar" />
+
+            <div className="header-utility-row">
 
             {/* Settings Menu (Cooking Timer, WakeLock, Dark Mode toggle) */}
             <div ref={settingsRef} style={{ position: 'relative' }}>
@@ -782,19 +792,6 @@ export const Header: React.FC<HeaderProps> = ({
                         <span>API Guide</span>
                       </a>
 
-                      <button
-                        id="about-menu-btn"
-                        onClick={() => {
-                          setProfileDropdownOpen(false);
-                          navigate('about');
-                        }}
-                        className="dropdown-item"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
-                      >
-                        <Info size={16} />
-                        <span>About</span>
-                      </button>
-
                       {auth.user.is_admin && (
                         <button
                           id="manage-users-menu-btn"
@@ -844,19 +841,6 @@ export const Header: React.FC<HeaderProps> = ({
                         <span>API Guide</span>
                       </a>
 
-                      <button
-                        id="about-menu-btn"
-                        onClick={() => {
-                          setProfileDropdownOpen(false);
-                          navigate('about');
-                        }}
-                        className="dropdown-item"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
-                      >
-                        <Info size={16} />
-                        <span>About</span>
-                      </button>
-
                       <div style={{ height: '1px', background: 'var(--border-color)', margin: '0.35rem 0' }} />
                       <a
                         href="/login"
@@ -875,6 +859,7 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                 </div>
               )}
+            </div>
             </div>
           </div>
         </div>

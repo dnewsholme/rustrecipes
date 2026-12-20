@@ -21,7 +21,9 @@ import {
   Plug,
   Save,
   Sparkles,
+  Info,
 } from 'lucide-react';
+import { AboutView } from './AboutView';
 import type {
   AdminSettings,
   AdminSystemInfo,
@@ -33,7 +35,7 @@ import type {
 } from '../types';
 import { api } from '../api';
 
-type AdminTab = 'overview' | 'users' | 'oidc' | 'logs' | 'exports' | 'mcp';
+type AdminTab = 'overview' | 'users' | 'oidc' | 'logs' | 'exports' | 'mcp' | 'about';
 
 interface AdminDashboardViewProps {
   currentUser: User | null;
@@ -426,6 +428,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { id: 'logs', label: 'Logs', icon: <ScrollText size={16} /> },
     { id: 'exports', label: 'Exports & Backups', icon: <Database size={16} /> },
     { id: 'mcp', label: 'MCP Server', icon: <Plug size={16} /> },
+    { id: 'about', label: 'About', icon: <Info size={16} /> },
   ];
 
   const cardStyle: React.CSSProperties = {
@@ -1266,6 +1269,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* About Tab */}
+      {activeTab === 'about' && (
+        <AboutView onBack={onBack} embedded />
       )}
     </div>
   );
