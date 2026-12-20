@@ -362,10 +362,10 @@ export const Header: React.FC<HeaderProps> = ({
               <Thermometer size={18} />
             </button>
 
-            {/* Desktop Meal Plan (moved to bottom nav on mobile) */}
+            {/* Desktop Meal Plan (shown in left sidebar on >=900px and bottom nav on mobile) */}
             <button
               onClick={() => navigate('meal-plan')}
-              className={`btn btn-sm hide-mobile ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
+              className={`btn btn-sm hide-mobile hide-when-sidebar ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
               style={{ position: 'relative', padding: '0.45rem' }}
               title="Meal Plan"
             >
@@ -393,10 +393,10 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </button>
 
-            {/* Desktop Shopping List (moved to bottom nav on mobile) */}
+            {/* Desktop Shopping List (shown in left sidebar on >=900px and bottom nav on mobile) */}
             <button
               onClick={() => navigate('shopping-list')}
-              className={`btn btn-sm hide-mobile ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
+              className={`btn btn-sm hide-mobile hide-when-sidebar ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
               style={{ position: 'relative', padding: '0.45rem' }}
               title="Shopping List"
             >

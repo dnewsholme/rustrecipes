@@ -252,7 +252,7 @@ body {
   gap: 1rem;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 899px) {
   .app-sidebar {
     display: none;
   }
@@ -261,6 +261,12 @@ body {
   }
   .featured-hero {
     min-height: 180px;
+  }
+}
+
+@media (min-width: 900px) {
+  .hide-when-sidebar {
+    display: none !important;
   }
 }
 

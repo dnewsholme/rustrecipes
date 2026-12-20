@@ -1,18 +1,33 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Header } from './components/Header';
 import { RecipeCard } from './components/RecipeCard';
-import { RecipeDetail } from './components/RecipeDetail';
-import { RecipeEditor } from './components/RecipeEditor';
-import { ShoppingListView } from './components/ShoppingListView';
-import { MealPlanView } from './components/MealPlanView';
-import { CookingTempsView } from './components/CookingTempsView';
 import { LoginModal } from './components/LoginModal';
 import { PasskeysModal } from './components/PasskeysModal';
 import { ApiTokensModal } from './components/ApiTokensModal';
 import { ImportModal } from './components/ImportModal';
-import { AdminDashboardView } from './components/AdminDashboardView';
-import { AboutView } from './components/AboutView';
 import { TimerOverlay } from './components/TimerOverlay';
+
+const RecipeDetail = lazy(() =>
+  import('./components/RecipeDetail').then((m) => ({ default: m.RecipeDetail }))
+);
+const RecipeEditor = lazy(() =>
+  import('./components/RecipeEditor').then((m) => ({ default: m.RecipeEditor }))
+);
+const ShoppingListView = lazy(() =>
+  import('./components/ShoppingListView').then((m) => ({ default: m.ShoppingListView }))
+);
+const MealPlanView = lazy(() =>
+  import('./components/MealPlanView').then((m) => ({ default: m.MealPlanView }))
+);
+const CookingTempsView = lazy(() =>
+  import('./components/CookingTempsView').then((m) => ({ default: m.CookingTempsView }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+);
+const AboutView = lazy(() =>
+  import('./components/AboutView').then((m) => ({ default: m.AboutView }))
+);
 import type { Recipe, AuthState, ActiveTimer, MealPlanItem } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
 import {
@@ -1138,6 +1153,13 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        <Suspense
+          fallback={
+            <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+              Loading view...
+            </div>
+          }
+        >
         {/* RECIPE DETAIL VIEW */}
         {activeView === 'recipe-detail' && selectedRecipeId && (
           <RecipeDetail
@@ -1236,6 +1258,7 @@ export const App: React.FC = () => {
         {activeView === 'about' && (
           <AboutView onBack={() => navigateTo('recipes')} />
         )}
+        </Suspense>
       </main>
       </div>
 

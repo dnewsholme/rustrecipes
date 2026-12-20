@@ -26,7 +26,6 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.26.1", features = ["v4", "v5"] }
 zip = "9"
-yt-transcript-rs = "0.1.8"
 axum-extra = { version = "0.12.6", features = ["cookie", "cookie-private"] }
 bcrypt = "0.19.3"
 image = { version = "0.25.10", features = ["webp"] }

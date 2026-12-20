@@ -4,6 +4,7 @@ import type {
   AdminSettings,
   AdminSystemInfo,
   AdminUser,
+  AuditLogEntry,
   AuthState,
   BackupFileInfo,
   CookingTemp,
@@ -479,6 +480,15 @@ export const api = {
     await request('/admin/logs', { method: 'DELETE' });
   },
 
+  async getAdminAuditLogs(limit: number = 100): Promise<AuditLogEntry[]> {
+    const qs = limit ? `?limit=${encodeURIComponent(String(limit))}` : '';
+    const res = await request<AuditLogEntry[] | { entries?: AuditLogEntry[]; logs?: AuditLogEntry[] }>(
+      `/admin/audit-logs${qs}`
+    );
+    if (Array.isArray(res)) return res;
+    return res.entries || res.logs || [];
+  },
+
   async getAdminSettings(): Promise<AdminSettings> {
     return request<AdminSettings>('/admin/settings');
   },
@@ -513,6 +523,25 @@ export const api = {
 
   async deleteAdminBackup(filename: string): Promise<void> {
     await request(`/admin/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+  },
+
+  async restoreAdminBackup(
+    filename: string
+  ): Promise<{ success: boolean; restored_from: string; safety_snapshot: string }> {
+    return request(`/admin/backups/${encodeURIComponent(filename)}/restore`, {
+      method: 'POST',
+    });
+  },
+
+  async importAllRecipesZip(
+    file: File
+  ): Promise<{ success: boolean; imported: number; updated: number; failed: number; errors: string[] }> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return request('/admin/import/recipes', {
+      method: 'POST',
+      body: formData,
+    });
   },
 
   getAdminBackupDownloadUrl(filename: string): string {

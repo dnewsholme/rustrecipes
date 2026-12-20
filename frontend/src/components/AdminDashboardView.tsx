@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   ArrowLeft,
   Shield,
@@ -7,8 +7,10 @@ import {
   KeyRound,
   ScrollText,
   Download,
+  Upload,
   Database,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Plus,
   CheckCircle2,
@@ -24,6 +26,7 @@ import type {
   AdminSettings,
   AdminSystemInfo,
   AdminUser,
+  AuditLogEntry,
   BackupFileInfo,
   LogEntry,
   User,
@@ -87,6 +90,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   } | null>(null);
 
   // Logs state
+  const [logsSubTab, setLogsSubTab] = useState<'app' | 'audit'>('app');
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logTotal, setLogTotal] = useState(0);
   const [logTargets, setLogTargets] = useState<string[]>([]);
@@ -96,10 +100,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [autoRefreshLogs, setAutoRefreshLogs] = useState(false);
 
+  // Audit Trail state
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+
   // Backups state
   const [backups, setBackups] = useState<BackupFileInfo[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState<string | null>(null);
+  const [importingZip, setImportingZip] = useState(false);
+  const importZipInputRef = useRef<HTMLInputElement>(null);
 
   // MCP copy state
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -161,6 +172,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   }, [logLevel, logTarget, logSearch]);
 
+  const loadAuditLogs = useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const entries = await api.getAdminAuditLogs(200);
+      setAuditLogs(entries);
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load audit trail');
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, []);
+
   const loadBackups = useCallback(async () => {
     setLoadingBackups(true);
     try {
@@ -176,17 +199,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (activeTab === 'overview' || activeTab === 'mcp') loadSystemInfo();
     if (activeTab === 'users') loadUsers();
     if (activeTab === 'oidc') loadSettings();
-    if (activeTab === 'logs') loadLogs();
+    if (activeTab === 'logs') {
+      if (logsSubTab === 'audit') loadAuditLogs();
+      else loadLogs();
+    }
     if (activeTab === 'exports') loadBackups();
-  }, [activeTab, loadSystemInfo, loadUsers, loadSettings, loadLogs, loadBackups]);
+  }, [activeTab, logsSubTab, loadSystemInfo, loadUsers, loadSettings, loadLogs, loadAuditLogs, loadBackups]);
 
   useEffect(() => {
-    if (activeTab !== 'logs' || !autoRefreshLogs) return;
+    if (activeTab !== 'logs' || logsSubTab !== 'app' || !autoRefreshLogs) return;
     const id = setInterval(() => {
       loadLogs();
     }, 3000);
     return () => clearInterval(id);
-  }, [activeTab, autoRefreshLogs, loadLogs]);
+  }, [activeTab, logsSubTab, autoRefreshLogs, loadLogs]);
 
   const copyText = (key: string, text: string) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -323,6 +349,56 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       loadBackups();
     } catch (e: any) {
       showNotice('err', e.message || 'Failed to delete backup');
+    }
+  };
+
+  const handleRestoreBackup = async (filename: string) => {
+    if (
+      !window.confirm(
+        `Restore database from "${filename}"? The current database will be snapshotted first for safety, then replaced with this backup.`
+      )
+    ) {
+      return;
+    }
+    setRestoringBackup(filename);
+    try {
+      const res = await api.restoreAdminBackup(filename);
+      const msg = res?.safety_snapshot
+        ? `Restored database from ${res.restored_from || filename} (safety snapshot: ${res.safety_snapshot}).`
+        : `Restored database from ${filename}.`;
+      showNotice('ok', msg);
+      loadBackups();
+      loadSystemInfo();
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to restore backup');
+    } finally {
+      setRestoringBackup(null);
+    }
+  };
+
+  const handleImportRecipesZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportingZip(true);
+    try {
+      const res = await api.importAllRecipesZip(file);
+      const parts = [
+        `${res.imported} imported`,
+        res.updated > 0 ? `${res.updated} updated` : null,
+        res.failed > 0 ? `${res.failed} failed` : null,
+      ].filter(Boolean);
+      showNotice(
+        res.failed > 0 && res.imported === 0 && res.updated === 0 ? 'err' : 'ok',
+        `ZIP import complete: ${parts.join(', ')}.`
+      );
+      loadSystemInfo();
+    } catch (err: any) {
+      showNotice('err', err.message || 'Failed to import recipes ZIP');
+    } finally {
+      setImportingZip(false);
+      if (importZipInputRef.current) {
+        importZipInputRef.current.value = '';
+      }
     }
   };
 
@@ -833,98 +909,175 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* Logs Tab */}
       {activeTab === 'logs' && (
         <div style={{ display: 'grid', gap: '1rem' }}>
-          <div style={cardStyle}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', marginBottom: '0.9rem' }}>
-              <div style={{ position: 'relative', flex: 1, minWidth: '200px' }}>
-                <Search size={14} style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
-                <input
-                  type="text"
-                  value={logSearch}
-                  onChange={(e) => setLogSearch(e.target.value)}
-                  placeholder="Search logs..."
-                  style={{ ...inputStyle, paddingLeft: '2rem' }}
-                />
-              </div>
-              <select
-                value={logLevel}
-                onChange={(e) => setLogLevel(e.target.value)}
-                style={{ ...inputStyle, width: 'auto' }}
-              >
-                <option value="">All Levels</option>
-                <option value="ERROR">ERROR</option>
-                <option value="WARN">WARN</option>
-                <option value="INFO">INFO</option>
-                <option value="DEBUG">DEBUG</option>
-              </select>
-              <select
-                value={logTarget}
-                onChange={(e) => setLogTarget(e.target.value)}
-                style={{ ...inputStyle, width: 'auto', maxWidth: '220px' }}
-              >
-                <option value="">All Modules</option>
-                {logTargets.map((t) => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
-              </select>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                <input
-                  type="checkbox"
-                  checked={autoRefreshLogs}
-                  onChange={(e) => setAutoRefreshLogs(e.target.checked)}
-                />
-                Auto
-              </label>
-              <button type="button" onClick={loadLogs} className="btn btn-secondary btn-sm" disabled={loadingLogs}>
-                <RefreshCw size={14} /> Refresh
-              </button>
-              <button type="button" onClick={handleClearLogs} className="btn btn-ghost btn-sm" style={{ color: '#ef4444' }}>
-                <Trash2 size={14} /> Clear
-              </button>
-            </div>
-
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
-              Showing {logs.length} of {logTotal} buffered entries
-            </div>
-
-            <div
-              style={{
-                maxHeight: '520px',
-                overflowY: 'auto',
-                background: 'var(--bg-primary)',
-                border: '1px solid var(--border-color)',
-                borderRadius: '10px',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                fontSize: '0.78rem',
-              }}
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+            <button
+              id="admin-logs-subtab-app"
+              type="button"
+              onClick={() => setLogsSubTab('app')}
+              className={`btn btn-sm ${logsSubTab === 'app' ? 'btn-primary' : 'btn-secondary'}`}
             >
-              {logs.length === 0 ? (
+              Application Logs
+            </button>
+            <button
+              id="admin-logs-subtab-audit"
+              type="button"
+              onClick={() => setLogsSubTab('audit')}
+              className={`btn btn-sm ${logsSubTab === 'audit' ? 'btn-primary' : 'btn-secondary'}`}
+            >
+              Audit Trail
+            </button>
+          </div>
+
+          {logsSubTab === 'app' ? (
+            <div style={cardStyle}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', marginBottom: '0.9rem' }}>
+                <div style={{ position: 'relative', flex: 1, minWidth: '200px' }}>
+                  <Search size={14} style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
+                  <input
+                    type="text"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="Search logs..."
+                    style={{ ...inputStyle, paddingLeft: '2rem' }}
+                  />
+                </div>
+                <select
+                  value={logLevel}
+                  onChange={(e) => setLogLevel(e.target.value)}
+                  style={{ ...inputStyle, width: 'auto' }}
+                >
+                  <option value="">All Levels</option>
+                  <option value="ERROR">ERROR</option>
+                  <option value="WARN">WARN</option>
+                  <option value="INFO">INFO</option>
+                  <option value="DEBUG">DEBUG</option>
+                </select>
+                <select
+                  value={logTarget}
+                  onChange={(e) => setLogTarget(e.target.value)}
+                  style={{ ...inputStyle, width: 'auto', maxWidth: '220px' }}
+                >
+                  <option value="">All Modules</option>
+                  {logTargets.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={autoRefreshLogs}
+                    onChange={(e) => setAutoRefreshLogs(e.target.checked)}
+                  />
+                  Auto
+                </label>
+                <button type="button" onClick={loadLogs} className="btn btn-secondary btn-sm" disabled={loadingLogs}>
+                  <RefreshCw size={14} /> Refresh
+                </button>
+                <button type="button" onClick={handleClearLogs} className="btn btn-ghost btn-sm" style={{ color: '#ef4444' }}>
+                  <Trash2 size={14} /> Clear
+                </button>
+              </div>
+
+              <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
+                Showing {logs.length} of {logTotal} buffered entries
+              </div>
+
+              <div
+                style={{
+                  maxHeight: '520px',
+                  overflowY: 'auto',
+                  background: 'var(--bg-primary)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '10px',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontSize: '0.78rem',
+                }}
+              >
+                {logs.length === 0 ? (
+                  <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                    No log entries match your filters.
+                  </div>
+                ) : (
+                  logs.map((entry) => (
+                    <div
+                      key={entry.id}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '175px 62px 170px 1fr',
+                        gap: '0.6rem',
+                        padding: '0.45rem 0.7rem',
+                        borderBottom: '1px solid var(--border-color)',
+                        alignItems: 'start',
+                      }}
+                    >
+                      <span style={{ color: 'var(--text-secondary)' }}>{entry.timestamp}</span>
+                      <span style={{ color: levelColor(entry.level), fontWeight: 700 }}>{entry.level}</span>
+                      <span style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.target}>
+                        {entry.target}
+                      </span>
+                      <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word' }}>{entry.message}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : (
+            <div style={cardStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1rem' }}>Persistent Audit Trail</h3>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                    Recorded administrative actions stored in SQLite ({auditLogs.length} shown)
+                  </p>
+                </div>
+                <button type="button" onClick={loadAuditLogs} className="btn btn-secondary btn-sm" disabled={loadingAudit}>
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              </div>
+              {loadingAudit && auditLogs.length === 0 ? (
                 <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                  No log entries match your filters.
+                  Loading audit trail...
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                  No audit events recorded yet.
                 </div>
               ) : (
-                logs.map((entry) => (
-                  <div
-                    key={entry.id}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '175px 62px 170px 1fr',
-                      gap: '0.6rem',
-                      padding: '0.45rem 0.7rem',
-                      borderBottom: '1px solid var(--border-color)',
-                      alignItems: 'start',
-                    }}
-                  >
-                    <span style={{ color: 'var(--text-secondary)' }}>{entry.timestamp}</span>
-                    <span style={{ color: levelColor(entry.level), fontWeight: 700 }}>{entry.level}</span>
-                    <span style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.target}>
-                      {entry.target}
-                    </span>
-                    <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word' }}>{entry.message}</span>
-                  </div>
-                ))
+                <div style={{ overflowX: 'auto', maxHeight: '520px', overflowY: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)' }}>
+                        <th style={{ padding: '0.55rem' }}>Timestamp</th>
+                        <th style={{ padding: '0.55rem' }}>Actor</th>
+                        <th style={{ padding: '0.55rem' }}>Action</th>
+                        <th style={{ padding: '0.55rem' }}>Details</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {auditLogs.map((entry) => (
+                        <tr key={entry.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                          <td style={{ padding: '0.55rem', whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                            {entry.timestamp}
+                          </td>
+                          <td style={{ padding: '0.55rem', fontWeight: 500 }}>
+                            {entry.actor_email || entry.actor_id || 'system'}
+                          </td>
+                          <td style={{ padding: '0.55rem' }}>
+                            <code style={{ padding: '0.15rem 0.45rem', borderRadius: '6px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', fontSize: '0.78rem', color: 'var(--accent)' }}>
+                              {entry.action}
+                            </code>
+                          </td>
+                          <td style={{ padding: '0.55rem', color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
+                            {entry.details || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -932,8 +1085,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {activeTab === 'exports' && (
         <div style={{ display: 'grid', gap: '1.25rem' }}>
           <div style={cardStyle}>
-            <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>Export Options</h3>
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem' }}>Export & Import Options</h3>
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
               <a
                 href={api.getUserExportUrl()}
                 download
@@ -950,6 +1103,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               >
                 <Download size={14} /> Export All Recipes (ZIP)
               </a>
+              <input
+                ref={importZipInputRef}
+                id="admin-import-recipes-zip-input"
+                type="file"
+                accept=".zip,application/zip"
+                onChange={handleImportRecipesZip}
+                style={{ display: 'none' }}
+              />
+              <button
+                id="admin-import-recipes-zip-btn"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={importingZip}
+                onClick={() => importZipInputRef.current?.click()}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <Upload size={14} /> {importingZip ? 'Importing...' : 'Import Recipes (ZIP)'}
+              </button>
             </div>
           </div>
 
@@ -988,10 +1159,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <td style={{ padding: '0.6rem', color: 'var(--text-secondary)' }}>{formatUnixTimestamp(b.created_at)}</td>
                         <td style={{ padding: '0.6rem', textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              title={`Restore ${b.filename}`}
+                              disabled={restoringBackup === b.filename}
+                              onClick={() => handleRestoreBackup(b.filename)}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--accent)' }}
+                            >
+                              <RotateCcw size={14} />
+                              <span>{restoringBackup === b.filename ? 'Restoring...' : 'Restore'}</span>
+                            </button>
                             <a
                               href={api.getAdminBackupDownloadUrl(b.filename)}
                               download
                               className="btn btn-ghost btn-sm"
+                              title={`Download ${b.filename}`}
                               style={{ textDecoration: 'none' }}
                             >
                               <Download size={14} />
@@ -999,6 +1182,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
+                              title={`Delete ${b.filename}`}
                               style={{ color: '#ef4444' }}
                               onClick={() => handleDeleteBackup(b.filename)}
                             >

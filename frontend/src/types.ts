@@ -94,6 +94,15 @@ export interface AdminLogsResponse {
   targets: string[];
 }
 
+export interface AuditLogEntry {
+  id: number;
+  timestamp: string;
+  actor_id?: string | null;
+  actor_email?: string | null;
+  action: string;
+  details?: string | null;
+}
+
 export interface AdminSettings {
   oidc_enabled: boolean;
   oidc_provider_name: string;

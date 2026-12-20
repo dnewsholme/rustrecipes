@@ -4,7 +4,6 @@ use scraper::{Html, Selector};
 use serde_json::Value;
 use thiserror::Error;
 use tracing::{error, info, warn};
-use yt_transcript_rs::YouTubeTranscriptApi;
 
 #[derive(Debug, Error)]
 pub enum ImportError {
@@ -777,17 +776,128 @@ fn extract_recipe_url_from_description(desc: &str) -> Option<String> {
     })
 }
 
+async fn fetch_youtube_transcript_json3(video_id: &str) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+    let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+    let html = client
+        .get(&watch_url)
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Watch page fetch failed: {e}"))?
+        .text()
+        .await
+        .map_err(|e| format!("Watch page body read failed: {e}"))?;
+
+    let marker = "\"captionTracks\":";
+    let start = html
+        .find(marker)
+        .ok_or_else(|| "No captionTracks found on watch page".to_string())?
+        + marker.len();
+    let rest = &html[start..];
+    // Find matching closing bracket for the JSON array
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut end_idx = None;
+    for (idx, ch) in rest.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if in_str {
+            match ch {
+                '\\' => escape = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end_idx = Some(idx + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let array_slice =
+        &rest[..end_idx.ok_or_else(|| "Malformed captionTracks array".to_string())?];
+    let tracks: Vec<Value> = serde_json::from_str(array_slice)
+        .map_err(|e| format!("Failed to parse captionTracks JSON: {e}"))?;
+    if tracks.is_empty() {
+        return Err("captionTracks is empty".to_string());
+    }
+
+    let chosen = tracks
+        .iter()
+        .find(|t| {
+            t.get("languageCode")
+                .and_then(Value::as_str)
+                .map(|c| c == "en" || c.starts_with("en-"))
+                .unwrap_or(false)
+        })
+        .unwrap_or(&tracks[0]);
+
+    let mut base_url = chosen
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Caption track missing baseUrl".to_string())?
+        .to_string();
+    if !base_url.contains("fmt=") {
+        if base_url.contains('?') {
+            base_url.push_str("&fmt=json3");
+        } else {
+            base_url.push_str("?fmt=json3");
+        }
+    }
+
+    let caption_json: Value = client
+        .get(&base_url)
+        .send()
+        .await
+        .map_err(|e| format!("Caption fetch failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Caption JSON parse failed: {e}"))?;
+
+    let mut parts = Vec::new();
+    if let Some(events) = caption_json.get("events").and_then(Value::as_array) {
+        for ev in events {
+            if let Some(segs) = ev.get("segs").and_then(Value::as_array) {
+                for seg in segs {
+                    if let Some(text) = seg.get("utf8").and_then(Value::as_str) {
+                        let clean = text.replace('\n', " ");
+                        let trimmed = clean.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(parts.join(" "))
+}
+
 pub async fn import_recipe_from_youtube(url: &str) -> Result<Recipe, ImportError> {
     let video_id = extract_youtube_id(url).ok_or(ImportError::ParseFailed)?;
 
     info!("Fetching transcript for YouTube video: {}", video_id);
-    let api = YouTubeTranscriptApi::new(None, None, None).map_err(|_| ImportError::ParseFailed)?;
-
-    // Try English first, then any other language
-    let transcript_res = api.fetch_transcript(&video_id, &["en"], true).await;
-
-    let transcript_text = match transcript_res {
-        Ok(t) => t.text(),
+    let transcript_text = match fetch_youtube_transcript_json3(&video_id).await {
+        Ok(t) => t,
         Err(e) => {
             warn!(
                 "Failed to fetch transcript: {}. Falling back to metadata only.",

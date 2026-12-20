@@ -186,6 +186,19 @@ pub fn db_init(
         [],
     )?;
 
+    // Create audit_log table for persistent admin audit trail
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            actor_id TEXT,
+            actor_email TEXT,
+            action TEXT NOT NULL,
+            details TEXT
+        )",
+        [],
+    )?;
+
     // Seed default admin user if no users exist and admin_email is provided
     let mut stmt = conn.prepare("SELECT COUNT(*) FROM users")?;
     let count: i64 = stmt.query_row([], |row| row.get(0))?;
@@ -1611,6 +1624,238 @@ pub fn resolve_db_backup_path(filename: &str) -> Result<PathBuf, std::io::Error>
         ));
     }
     Ok(path)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub timestamp: String,
+    pub actor_id: Option<String>,
+    pub actor_email: Option<String>,
+    pub action: String,
+    pub details: Option<String>,
+}
+
+pub fn append_audit_log(
+    actor_id: Option<&str>,
+    actor_email: Option<&str>,
+    action: &str,
+    details: Option<&str>,
+) -> Result<(), std::io::Error> {
+    let conn = rusqlite::Connection::open(get_db_path())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.execute(
+        "CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            actor_id TEXT,
+            actor_email TEXT,
+            action TEXT NOT NULL,
+            details TEXT
+        )",
+        [],
+    );
+    conn.execute(
+        "INSERT INTO audit_log (actor_id, actor_email, action, details) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![actor_id, actor_email, action, details],
+    )
+    .map(|_| ())
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+pub fn list_audit_logs(limit: usize) -> Vec<AuditLogEntry> {
+    let conn = match rusqlite::Connection::open(get_db_path()) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.execute(
+        "CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            actor_id TEXT,
+            actor_email TEXT,
+            action TEXT NOT NULL,
+            details TEXT
+        )",
+        [],
+    );
+    let mut stmt = match conn.prepare(
+        "SELECT id, timestamp, actor_id, actor_email, action, details \
+         FROM audit_log ORDER BY id DESC LIMIT ?1",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = stmt.query_map([limit as i64], |row| {
+        Ok(AuditLogEntry {
+            id: row.get(0)?,
+            timestamp: row.get(1)?,
+            actor_id: row.get(2)?,
+            actor_email: row.get(3)?,
+            action: row.get(4)?,
+            details: row.get(5)?,
+        })
+    });
+    match rows {
+        Ok(iter) => iter.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn restore_db_backup(filename: &str) -> Result<BackupFileInfo, std::io::Error> {
+    if !filename.ends_with(".db") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Only .db backup files can be restored",
+        ));
+    }
+    let backup_path = resolve_db_backup_path(filename)?;
+
+    // Validate that the selected backup is a readable SQLite database containing expected schema
+    let backup_conn = rusqlite::Connection::open_with_flags(
+        &backup_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Invalid SQLite backup file: {e}"),
+        )
+    })?;
+    let has_recipes: i64 = backup_conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='recipes'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Backup validation failed: {e}"),
+            )
+        })?;
+    if has_recipes == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Backup file does not contain a valid Recipe Manager schema",
+        ));
+    }
+    drop(backup_conn);
+
+    // Snapshot the current database first for safety
+    let safety_snapshot = create_db_backup()?;
+
+    let db_path = PathBuf::from(get_db_path());
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = db_path.with_extension("db.restore.tmp");
+    std::fs::copy(&backup_path, &tmp_path)?;
+    std::fs::rename(&tmp_path, &db_path)?;
+
+    // Clean up any stale WAL/SHM sidecar files after atomic replace
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    let shm_path = PathBuf::from(format!("{}-shm", db_path.display()));
+    let _ = std::fs::remove_file(wal_path);
+    let _ = std::fs::remove_file(shm_path);
+
+    Ok(safety_snapshot)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ZipImportSummary {
+    pub imported: usize,
+    pub updated: usize,
+    pub failed: usize,
+    pub errors: Vec<String>,
+}
+
+pub fn import_all_recipes_zip(
+    zip_bytes: &[u8],
+    fallback_owner_id: &str,
+) -> Result<ZipImportSummary, Box<dyn std::error::Error + Send + Sync>> {
+    use std::io::Read;
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(cursor)?;
+    let mut imported = 0usize;
+    let mut updated = 0usize;
+    let mut failed = 0usize;
+    let mut errors = Vec::new();
+
+    for i in 0..archive.len() {
+        let mut entry = match archive.by_index(i) {
+            Ok(e) => e,
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("Entry {i}: {e}"));
+                continue;
+            }
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = match entry.name() {
+            Ok(n) => n.to_string(),
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("Entry {i}: invalid filename ({e})"));
+                continue;
+            }
+        };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let mut contents = String::new();
+        if let Err(e) = entry.read_to_string(&mut contents) {
+            failed += 1;
+            errors.push(format!("{name}: failed to read ({e})"));
+            continue;
+        }
+        let mut recipe: Recipe = match serde_json::from_str(&contents) {
+            Ok(r) => r,
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("{name}: invalid recipe JSON ({e})"));
+                continue;
+            }
+        };
+        if recipe.title.trim().is_empty() {
+            failed += 1;
+            errors.push(format!("{name}: recipe title is empty"));
+            continue;
+        }
+        if recipe.id.trim().is_empty() {
+            recipe.id = slug::slugify(&recipe.title);
+            if recipe.id.is_empty() {
+                recipe.id = uuid::Uuid::new_v4().to_string();
+            }
+        }
+        if recipe.owner_id.trim().is_empty() || find_user_by_id(&recipe.owner_id).is_none() {
+            recipe.owner_id = fallback_owner_id.to_string();
+        }
+        let existed = read_recipe(&recipe.id).is_some();
+        match save_recipe(&recipe) {
+            Ok(()) => {
+                if existed {
+                    updated += 1;
+                } else {
+                    imported += 1;
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("{name}: failed to save ({e})"));
+            }
+        }
+    }
+
+    Ok(ZipImportSummary {
+        imported,
+        updated,
+        failed,
+        errors,
+    })
 }
 
 pub fn export_all_recipes_zip() -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {

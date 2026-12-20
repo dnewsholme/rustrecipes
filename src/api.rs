@@ -1,7 +1,7 @@
 use crate::{AppState, models::Recipe, storage};
 use axum::{
     Router,
-    extract::{FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Multipart, Path, Query, State},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Json, Response},
     routing::{delete, get, post},
@@ -109,6 +109,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
             post(admin_reset_password),
         )
         .route("/admin/logs", get(admin_get_logs).delete(admin_clear_logs))
+        .route("/admin/audit-logs", get(admin_get_audit_logs))
         .route(
             "/admin/settings",
             get(admin_get_settings)
@@ -126,7 +127,12 @@ pub fn router(_state: AppState) -> Router<AppState> {
             "/admin/backups/{filename}",
             get(admin_download_backup).delete(admin_delete_backup),
         )
+        .route(
+            "/admin/backups/{filename}/restore",
+            post(admin_restore_backup),
+        )
         .route("/admin/export/recipes", get(admin_export_all_recipes))
+        .route("/admin/import/recipes", post(admin_import_all_recipes))
         .route(
             "/mcp",
             post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
@@ -1732,6 +1738,7 @@ pub async fn admin_delete_user(
     blocking(move || storage::delete_user(&target_id))
         .await?
         .map_err(|e| ApiError::Internal(format!("Failed to delete user: {e}")))?;
+    record_audit(&user, "user.delete", format!("Deleted user {id}")).await;
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
@@ -1761,6 +1768,12 @@ pub async fn admin_reset_password(
     blocking(move || storage::update_user_password(&target_id2, &hashed))
         .await?
         .map_err(|e| ApiError::Internal(format!("Failed to update password: {e}")))?;
+    record_audit(
+        &user,
+        "user.password_reset",
+        format!("Reset password for user {} ({})", target_user.email, id),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
@@ -1786,6 +1799,21 @@ pub async fn toggle_recipe_favorite_api(
 // ---------------------------------------------------------------------------
 // Extended Admin APIs (Users, Logs, OIDC Settings, System Info, Backups/Export)
 // ---------------------------------------------------------------------------
+
+async fn record_audit(user: &CurrentUser, action: &str, details: String) {
+    let actor_id = user.id.clone();
+    let action = action.to_string();
+    let _ = blocking(move || {
+        let actor_email = storage::find_user_by_id(&actor_id).map(|u| u.email);
+        let _ = storage::append_audit_log(
+            Some(&actor_id),
+            actor_email.as_deref(),
+            &action,
+            Some(&details),
+        );
+    })
+    .await;
+}
 
 #[derive(Deserialize)]
 pub struct AdminCreateUserPayload {
@@ -1839,6 +1867,15 @@ pub async fn admin_create_user(
         "Admin {} created user {} (is_admin={})",
         user.id, new_user.email, new_user.is_admin
     );
+    record_audit(
+        &user,
+        "user.create",
+        format!(
+            "Created user {} (id={}, is_admin={})",
+            new_user.email, new_user.id, new_user.is_admin
+        ),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -1878,6 +1915,15 @@ pub async fn admin_update_user_role(
         "Admin {} updated role for user {} -> is_admin={}",
         user.id, id, payload.is_admin
     );
+    record_audit(
+        &user,
+        "user.role_change",
+        format!(
+            "Updated role for user {id} to is_admin={}",
+            payload.is_admin
+        ),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "success": true,
         "id": id,
@@ -1930,7 +1976,30 @@ pub async fn admin_clear_logs(
         "recipemanager::logs",
         "Application logs cleared by administrator",
     );
+    record_audit(
+        &user,
+        "logs.clear",
+        "Cleared in-memory application logs".into(),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "success": true })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminAuditLogsQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_get_audit_logs(
+    user: CurrentUser,
+    Query(query): Query<AdminAuditLogsQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let limit = query.limit.unwrap_or(100).clamp(1, 1000);
+    let entries = blocking(move || storage::list_audit_logs(limit)).await?;
+    Ok(Json(serde_json::json!({ "entries": entries })))
 }
 
 fn mask_secret(s: &str) -> String {
@@ -2059,6 +2128,12 @@ pub async fn admin_update_settings(
     save_opt("oidc_userinfo_url", payload.oidc_userinfo_url)?;
 
     info!("Admin {} updated OIDC/system settings", user.id);
+    record_audit(
+        &user,
+        "settings.oidc_update",
+        "Updated OIDC/system settings".into(),
+    )
+    .await;
     admin_get_settings(State(state), user).await
 }
 
@@ -2093,21 +2168,21 @@ pub async fn get_about_info(State(state): State<AppState>) -> ApiResult<Json<ser
     let stats = blocking(storage::get_system_stats).await?;
     let eff_oidc = state.effective_oidc();
     let components = serde_json::json!([
-        { "name": "Axum", "version": "0.8.9", "category": "Backend", "description": "Async HTTP web framework & REST routing" },
-        { "name": "Tokio", "version": "1.54+", "category": "Backend", "description": "Asynchronous Rust runtime" },
-        { "name": "rusqlite", "version": "0.44.0", "category": "Database", "description": "Bundled SQLite driver" },
+        { "name": "Axum", "version": option_env!("COMP_AXUM").unwrap_or("0.8.9"), "category": "Backend", "description": "Async HTTP web framework & REST routing" },
+        { "name": "Tokio", "version": option_env!("COMP_TOKIO").unwrap_or("1.53+"), "category": "Backend", "description": "Asynchronous Rust runtime" },
+        { "name": "rusqlite", "version": option_env!("COMP_RUSQLITE").unwrap_or("0.44.0"), "category": "Database", "description": "Bundled SQLite driver" },
         { "name": "SQLite", "version": stats.sqlite_version, "category": "Database", "description": "Embedded relational database engine" },
-        { "name": "Askama", "version": "0.16.1", "category": "Backend", "description": "Compile-time HTML template engine" },
-        { "name": "reqwest", "version": "0.13.5", "category": "Backend", "description": "HTTP client for imports & OIDC discovery" },
-        { "name": "webauthn-rs", "version": "0.5.5", "category": "Security", "description": "WebAuthn / Passkey authentication" },
-        { "name": "ammonia", "version": "4.2.6", "category": "Security", "description": "HTML XSS sanitizer" },
-        { "name": "zip", "version": "9.10.0", "category": "Storage", "description": "Paprika import & recipe ZIP export" },
+        { "name": "Askama", "version": option_env!("COMP_ASKAMA").unwrap_or("0.16.1"), "category": "Backend", "description": "Compile-time HTML template engine" },
+        { "name": "reqwest", "version": option_env!("COMP_REQWEST").unwrap_or("0.13.5"), "category": "Backend", "description": "HTTP client for imports & OIDC discovery" },
+        { "name": "webauthn-rs", "version": option_env!("COMP_WEBAUTHN").unwrap_or("0.5.5"), "category": "Security", "description": "WebAuthn / Passkey authentication" },
+        { "name": "ammonia", "version": option_env!("COMP_AMMONIA").unwrap_or("4.2.0"), "category": "Security", "description": "HTML XSS sanitizer" },
+        { "name": "zip", "version": option_env!("COMP_ZIP").unwrap_or("9.0.0"), "category": "Storage", "description": "Paprika import & recipe ZIP export" },
         { "name": "MCP Server", "version": "2025-11-25", "category": "Integration", "description": "Streamable HTTP JSON-RPC 2.0 endpoint (/mcp)" },
-        { "name": "React", "version": "19.3.1", "category": "Frontend", "description": "Component-based SPA UI library" },
-        { "name": "Vite", "version": "8.4.4", "category": "Frontend", "description": "Frontend build tool & bundler" },
-        { "name": "TypeScript", "version": "7.0.2", "category": "Frontend", "description": "Typed JavaScript superset" },
-        { "name": "Chart.js", "version": "4.6.1", "category": "Frontend", "description": "Combustion probe temperature charts" },
-        { "name": "Lucide Icons", "version": "1.63.0", "category": "Frontend", "description": "UI icon library" }
+        { "name": "React", "version": option_env!("COMP_REACT").unwrap_or("19.3.1"), "category": "Frontend", "description": "Component-based SPA UI library" },
+        { "name": "Vite", "version": option_env!("COMP_VITE").unwrap_or("8.4.4"), "category": "Frontend", "description": "Frontend build tool & bundler" },
+        { "name": "TypeScript", "version": option_env!("COMP_TYPESCRIPT").unwrap_or("7.0.2"), "category": "Frontend", "description": "Typed JavaScript superset" },
+        { "name": "Chart.js", "version": option_env!("COMP_CHARTJS").unwrap_or("4.6.1"), "category": "Frontend", "description": "Combustion probe temperature charts" },
+        { "name": "Lucide Icons", "version": option_env!("COMP_LUCIDE").unwrap_or("1.63.0"), "category": "Frontend", "description": "UI icon library" }
     ]);
 
     Ok(Json(serde_json::json!({
@@ -2171,6 +2246,15 @@ pub async fn admin_create_backup(
         "Admin {} created database backup {}",
         user.id, info.filename
     );
+    record_audit(
+        &user,
+        "backup.create",
+        format!(
+            "Created backup {} ({} bytes)",
+            info.filename, info.size_bytes
+        ),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(serde_json::json!(info))))
 }
 
@@ -2220,7 +2304,45 @@ pub async fn admin_delete_backup(
         return Err(ApiError::NotFound);
     }
     info!("Admin {} deleted backup {}", user.id, filename);
+    record_audit(&user, "backup.delete", format!("Deleted backup {filename}")).await;
     Ok(Json(serde_json::json!({ "success": true })))
+}
+
+pub async fn admin_restore_backup(
+    user: CurrentUser,
+    Path(filename): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let fname = filename.clone();
+    let safety_snapshot = blocking(move || storage::restore_db_backup(&fname))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData => {
+                ApiError::BadRequest(e.to_string())
+            }
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(format!("Failed to restore backup: {e}")),
+        })?;
+    info!(
+        "Admin {} restored database from {} (safety snapshot: {})",
+        user.id, filename, safety_snapshot.filename
+    );
+    record_audit(
+        &user,
+        "backup.restore",
+        format!(
+            "Restored database from {filename} (safety snapshot: {})",
+            safety_snapshot.filename
+        ),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "restored_from": filename,
+        "safety_snapshot": safety_snapshot.filename,
+    })))
 }
 
 pub async fn admin_export_all_recipes(user: CurrentUser) -> ApiResult<Response> {
@@ -2235,6 +2357,12 @@ pub async fn admin_export_all_recipes(user: CurrentUser) -> ApiResult<Response> 
         user.id,
         zip_bytes.len()
     );
+    record_audit(
+        &user,
+        "recipes.export_zip",
+        format!("Exported all recipes ZIP ({} bytes)", zip_bytes.len()),
+    )
+    .await;
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/zip")
@@ -2244,6 +2372,62 @@ pub async fn admin_export_all_recipes(user: CurrentUser) -> ApiResult<Response> 
         )
         .body(axum::body::Body::from(zip_bytes))
         .map_err(|e| ApiError::Internal(format!("Failed to build response: {e}")))
+}
+
+pub async fn admin_import_all_recipes(
+    user: CurrentUser,
+    mut multipart: Multipart,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let mut zip_bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("Invalid multipart upload: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "file" || zip_bytes.is_none() {
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| ApiError::BadRequest(format!("Failed to read uploaded file: {e}")))?;
+            if !bytes.is_empty() {
+                zip_bytes = Some(bytes.to_vec());
+                if name == "file" {
+                    break;
+                }
+            }
+        }
+    }
+    let data = zip_bytes.ok_or_else(|| {
+        ApiError::BadRequest("No ZIP file uploaded (expected field 'file').".into())
+    })?;
+    let owner_id = user.id.clone();
+    let summary = blocking(move || storage::import_all_recipes_zip(&data, &owner_id))
+        .await?
+        .map_err(|e| ApiError::BadRequest(format!("Failed to import recipes ZIP: {e}")))?;
+    info!(
+        "Admin {} imported recipes ZIP (imported={}, updated={}, failed={})",
+        user.id, summary.imported, summary.updated, summary.failed
+    );
+    record_audit(
+        &user,
+        "recipes.import_zip",
+        format!(
+            "Imported recipes ZIP (imported={}, updated={}, failed={})",
+            summary.imported, summary.updated, summary.failed
+        ),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "imported": summary.imported,
+        "updated": summary.updated,
+        "failed": summary.failed,
+        "errors": summary.errors,
+    })))
 }
 
 #[cfg(test)]
@@ -3330,5 +3514,303 @@ mod tests {
 
         let _ = storage::delete_recipe("alice-priv-tok");
         let _ = storage::delete_recipe("bob-priv-tok");
+    }
+
+    #[tokio::test]
+    async fn test_get_about_info_returns_build_time_components() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state);
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/about")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = json_body(res).await;
+
+        assert_eq!(body["app_name"], "Recipe Manager");
+        assert_eq!(body["mcp_enabled"], true);
+        let components = body["components"].as_array().expect("components array");
+        let find_ver = |name: &str| -> String {
+            components
+                .iter()
+                .find(|c| c["name"] == name)
+                .and_then(|c| c["version"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+
+        assert!(!find_ver("Axum").is_empty());
+        assert_eq!(
+            find_ver("Axum"),
+            option_env!("COMP_AXUM").unwrap_or("0.8.9")
+        );
+        assert_eq!(
+            find_ver("Tokio"),
+            option_env!("COMP_TOKIO").unwrap_or("1.53+")
+        );
+        assert_eq!(
+            find_ver("rusqlite"),
+            option_env!("COMP_RUSQLITE").unwrap_or("0.44.0")
+        );
+        assert_eq!(
+            find_ver("React"),
+            option_env!("COMP_REACT").unwrap_or("19.3.1")
+        );
+        assert_eq!(
+            find_ver("Vite"),
+            option_env!("COMP_VITE").unwrap_or("8.4.4")
+        );
+        assert_eq!(
+            find_ver("TypeScript"),
+            option_env!("COMP_TYPESCRIPT").unwrap_or("7.0.2")
+        );
+        assert!(!find_ver("SQLite").is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_mcp_initialize_tools_and_auth() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state);
+
+        // 1. initialize
+        let init_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocolVersion": "2025-11-25" }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let init_res = app.clone().oneshot(init_req).await.unwrap();
+        assert_eq!(init_res.status(), StatusCode::OK);
+        let init_body = json_body(init_res).await;
+        assert_eq!(init_body["result"]["protocolVersion"], "2025-11-25");
+        assert!(init_body["result"]["serverInfo"]["name"].is_string());
+
+        // 2. tools/list
+        let list_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/list"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let list_res = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_body = json_body(list_res).await;
+        let tools = list_body["result"]["tools"]
+            .as_array()
+            .expect("tools array");
+        assert!(tools.iter().any(|t| t["name"] == "list_recipes"));
+        assert!(tools.iter().any(|t| t["name"] == "get_system_info"));
+
+        // 3. unauthenticated get_system_info is rejected
+        let unauth_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": { "name": "get_system_info", "arguments": {} }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let unauth_res = app.clone().oneshot(unauth_req).await.unwrap();
+        assert_eq!(unauth_res.status(), StatusCode::OK);
+        let unauth_body = json_body(unauth_res).await;
+        assert_eq!(unauth_body["result"]["isError"], true);
+
+        // 4. authenticated list_recipes succeeds
+        let auth_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::from(
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": { "name": "list_recipes", "arguments": {} }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let auth_res = app.oneshot(auth_req).await.unwrap();
+        assert_eq!(auth_res.status(), StatusCode::OK);
+        let auth_body = json_body(auth_res).await;
+        assert_eq!(auth_body["result"]["isError"], false);
+        assert!(auth_body["result"]["content"][0]["text"].is_string());
+    }
+
+    #[tokio::test]
+    async fn test_admin_logs_audit_settings_and_backups() {
+        let state = test_state();
+        state
+            .log_buffer
+            .push("INFO", "test::target", "Sample diagnostic log line");
+        let app = router(state.clone()).with_state(state);
+
+        // Save previous OIDC settings so we restore cleanly after testing
+        let prev_secret = storage::get_setting("oidc_client_secret");
+        let prev_provider = storage::get_setting("oidc_provider_name");
+
+        // 1. GET /admin/logs returns pushed entry; DELETE /admin/logs clears and audits
+        let get_logs_req = Request::builder()
+            .method("GET")
+            .uri("/admin/logs?limit=50")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let get_logs_res = app.clone().oneshot(get_logs_req).await.unwrap();
+        assert_eq!(get_logs_res.status(), StatusCode::OK);
+        let logs_body = json_body(get_logs_res).await;
+        assert!(
+            logs_body["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["message"] == "Sample diagnostic log line")
+        );
+
+        let del_logs_req = Request::builder()
+            .method("DELETE")
+            .uri("/admin/logs")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let del_logs_res = app.clone().oneshot(del_logs_req).await.unwrap();
+        assert_eq!(del_logs_res.status(), StatusCode::OK);
+
+        // 2. PUT/GET /admin/settings masks OIDC client secret
+        let raw_secret = "super-secret-value-123456";
+        let put_settings_req = Request::builder()
+            .method("PUT")
+            .uri("/admin/settings")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "oidc_provider_name": "Pocket ID Test",
+                    "oidc_client_secret": raw_secret
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let put_settings_res = app.clone().oneshot(put_settings_req).await.unwrap();
+        assert_eq!(put_settings_res.status(), StatusCode::OK);
+        let put_body = json_body(put_settings_res).await;
+        assert_eq!(put_body["oidc_client_secret_configured"], true);
+        let masked = put_body["oidc_client_secret_masked"].as_str().unwrap();
+        assert!(masked.contains("••••"));
+        assert!(!masked.contains(raw_secret));
+
+        let get_settings_req = Request::builder()
+            .method("GET")
+            .uri("/admin/settings")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let get_settings_res = app.clone().oneshot(get_settings_req).await.unwrap();
+        assert_eq!(get_settings_res.status(), StatusCode::OK);
+        let get_settings_body = json_body(get_settings_res).await;
+        assert_eq!(get_settings_body["oidc_provider_name"], "Pocket ID Test");
+        assert_eq!(get_settings_body["oidc_client_secret_masked"], masked);
+
+        // 3. POST/GET/DELETE /admin/backups
+        let create_bkp_req = Request::builder()
+            .method("POST")
+            .uri("/admin/backups")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let create_bkp_res = app.clone().oneshot(create_bkp_req).await.unwrap();
+        assert_eq!(create_bkp_res.status(), StatusCode::CREATED);
+        let bkp_body = json_body(create_bkp_res).await;
+        let filename = bkp_body["filename"].as_str().unwrap().to_string();
+        assert!(filename.ends_with(".db"));
+
+        let list_bkp_req = Request::builder()
+            .method("GET")
+            .uri("/admin/backups")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let list_bkp_res = app.clone().oneshot(list_bkp_req).await.unwrap();
+        assert_eq!(list_bkp_res.status(), StatusCode::OK);
+        let list_bkp_body = json_body(list_bkp_res).await;
+        assert!(
+            list_bkp_body["backups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["filename"] == filename)
+        );
+
+        let del_bkp_req = Request::builder()
+            .method("DELETE")
+            .uri(format!("/admin/backups/{filename}"))
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let del_bkp_res = app.clone().oneshot(del_bkp_req).await.unwrap();
+        assert_eq!(del_bkp_res.status(), StatusCode::OK);
+
+        // 4. GET /admin/audit-logs includes the recorded admin actions
+        let audit_req = Request::builder()
+            .method("GET")
+            .uri("/admin/audit-logs?limit=50")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let audit_res = app.oneshot(audit_req).await.unwrap();
+        assert_eq!(audit_res.status(), StatusCode::OK);
+        let audit_body = json_body(audit_res).await;
+        let entries = audit_body["entries"].as_array().expect("entries array");
+        assert!(entries.iter().any(|e| e["action"] == "logs.clear"));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e["action"] == "settings.oidc_update")
+        );
+        assert!(entries.iter().any(|e| e["action"] == "backup.create"));
+        assert!(entries.iter().any(|e| e["action"] == "backup.delete"));
+
+        // Restore previous settings
+        match prev_secret {
+            Some(v) => {
+                let _ = storage::set_setting("oidc_client_secret", &v);
+            }
+            None => {
+                let _ = storage::delete_setting("oidc_client_secret");
+            }
+        }
+        match prev_provider {
+            Some(v) => {
+                let _ = storage::set_setting("oidc_provider_name", &v);
+            }
+            None => {
+                let _ = storage::delete_setting("oidc_provider_name");
+            }
+        }
     }
 }
