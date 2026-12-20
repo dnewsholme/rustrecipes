@@ -133,6 +133,12 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/admin/export/recipes", get(admin_export_all_recipes))
         .route("/admin/import/recipes", post(admin_import_all_recipes))
+        .route("/admin/jobs", get(admin_list_jobs))
+        .route(
+            "/admin/jobs/{id}",
+            axum::routing::put(admin_update_job).post(admin_update_job),
+        )
+        .route("/admin/jobs/{id}/run", post(admin_run_job))
         .route(
             "/mcp",
             post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
@@ -1813,6 +1819,60 @@ async fn record_audit(user: &CurrentUser, action: &str, details: String) {
         );
     })
     .await;
+}
+
+#[derive(Deserialize)]
+pub struct UpdateJobPayload {
+    pub enabled: Option<bool>,
+    pub interval_hours: Option<u64>,
+}
+
+pub async fn admin_list_jobs(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let jobs = blocking(crate::jobs::list_jobs).await?;
+    Ok(Json(serde_json::json!({ "jobs": jobs })))
+}
+
+pub async fn admin_update_job(
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateJobPayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let job_id = id.clone();
+    let updated =
+        blocking(move || crate::jobs::update_job(&job_id, payload.enabled, payload.interval_hours))
+            .await?
+            .map_err(ApiError::BadRequest)?;
+    record_audit(
+        &user,
+        "job.update",
+        format!(
+            "Updated scheduled job {}: enabled={}, interval_hours={}",
+            updated.id, updated.enabled, updated.interval_hours
+        ),
+    )
+    .await;
+    Ok(Json(serde_json::json!(updated)))
+}
+
+pub async fn admin_run_job(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let job_id = id.clone();
+    let actor = user.id.clone();
+    let updated = blocking(move || crate::jobs::run_job_now(&job_id, &actor))
+        .await?
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(serde_json::json!(updated)))
 }
 
 #[derive(Deserialize)]
@@ -3812,5 +3872,63 @@ mod tests {
                 let _ = storage::delete_setting("oidc_provider_name");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_admin_scheduled_jobs_api() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state);
+
+        // List jobs (should contain sqlite_backup defaulting to 24h)
+        let list_req = Request::builder()
+            .method("GET")
+            .uri("/admin/jobs")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let list_res = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let body = json_body(list_res).await;
+        let jobs = body["jobs"].as_array().expect("jobs array");
+        assert!(jobs.iter().any(|j| {
+            j["id"] == "sqlite_backup" && j["enabled"] == true && j["interval_hours"] == 24
+        }));
+
+        // Update interval and enabled flag
+        let put_req = Request::builder()
+            .method("PUT")
+            .uri("/admin/jobs/sqlite_backup")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"enabled":false,"interval_hours":12}"#))
+            .unwrap();
+        let put_res = app.clone().oneshot(put_req).await.unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+        let put_body = json_body(put_res).await;
+        assert_eq!(put_body["enabled"], false);
+        assert_eq!(put_body["interval_hours"], 12);
+
+        // Trigger immediate run
+        let run_req = Request::builder()
+            .method("POST")
+            .uri("/admin/jobs/sqlite_backup/run")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let run_res = app.clone().oneshot(run_req).await.unwrap();
+        assert_eq!(run_res.status(), StatusCode::OK);
+        let run_body = json_body(run_res).await;
+        assert_eq!(run_body["last_status"], "ok");
+
+        // Restore default 24h enabled state
+        let reset_req = Request::builder()
+            .method("PUT")
+            .uri("/admin/jobs/sqlite_backup")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"enabled":true,"interval_hours":24}"#))
+            .unwrap();
+        let reset_res = app.oneshot(reset_req).await.unwrap();
+        assert_eq!(reset_res.status(), StatusCode::OK);
     }
 }

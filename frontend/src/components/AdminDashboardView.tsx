@@ -22,6 +22,8 @@ import {
   Save,
   Sparkles,
   Info,
+  Clock,
+  Play,
 } from 'lucide-react';
 import { AboutView } from './AboutView';
 import type {
@@ -31,11 +33,12 @@ import type {
   AuditLogEntry,
   BackupFileInfo,
   LogEntry,
+  ScheduledJob,
   User,
 } from '../types';
 import { api } from '../api';
 
-type AdminTab = 'overview' | 'users' | 'oidc' | 'logs' | 'exports' | 'mcp' | 'about';
+type AdminTab = 'overview' | 'users' | 'oidc' | 'logs' | 'exports' | 'jobs' | 'mcp' | 'about';
 
 interface AdminDashboardViewProps {
   currentUser: User | null;
@@ -117,6 +120,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // MCP copy state
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Scheduled Jobs state
+  const [jobs, setJobs] = useState<ScheduledJob[]>([]);
+  const [jobIntervals, setJobIntervals] = useState<Record<string, string>>({});
+  const [loadingJobs, setLoadingJobs] = useState(false);
+  const [runningJobId, setRunningJobId] = useState<string | null>(null);
+  const [savingJobId, setSavingJobId] = useState<string | null>(null);
+
   const showNotice = (type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
     if (type === 'ok') {
@@ -197,6 +207,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   }, []);
 
+  const loadJobs = useCallback(async () => {
+    setLoadingJobs(true);
+    try {
+      const list = await api.listAdminJobs();
+      setJobs(list);
+      const map: Record<string, string> = {};
+      for (const j of list) map[j.id] = String(j.interval_hours);
+      setJobIntervals(map);
+    } catch (e: any) {
+      showNotice('err', e.message || 'Failed to load scheduled jobs');
+    } finally {
+      setLoadingJobs(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'overview' || activeTab === 'mcp') loadSystemInfo();
     if (activeTab === 'users') loadUsers();
@@ -206,7 +231,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       else loadLogs();
     }
     if (activeTab === 'exports') loadBackups();
-  }, [activeTab, logsSubTab, loadSystemInfo, loadUsers, loadSettings, loadLogs, loadAuditLogs, loadBackups]);
+    if (activeTab === 'jobs') loadJobs();
+  }, [activeTab, logsSubTab, loadSystemInfo, loadUsers, loadSettings, loadLogs, loadAuditLogs, loadBackups, loadJobs]);
 
   useEffect(() => {
     if (activeTab !== 'logs' || logsSubTab !== 'app' || !autoRefreshLogs) return;
@@ -427,6 +453,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { id: 'oidc', label: 'OIDC & Auth', icon: <KeyRound size={16} /> },
     { id: 'logs', label: 'Logs', icon: <ScrollText size={16} /> },
     { id: 'exports', label: 'Exports & Backups', icon: <Database size={16} /> },
+    { id: 'jobs', label: 'Scheduled Jobs', icon: <Clock size={16} /> },
     { id: 'mcp', label: 'MCP Server', icon: <Plug size={16} /> },
     { id: 'about', label: 'About', icon: <Info size={16} /> },
   ];
@@ -1268,6 +1295,155 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Scheduled Jobs Tab */}
+      {activeTab === 'jobs' && (
+        <div style={{ display: 'grid', gap: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
+            <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </div>
+          {jobs.length === 0 ? (
+            <div style={cardStyle}>No scheduled jobs registered.</div>
+          ) : (
+            jobs.map((job) => (
+              <div key={job.id} style={{ ...cardStyle, display: 'grid', gap: '0.85rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>{job.name}</strong>
+                      <span
+                        className={`badge ${job.enabled ? 'badge-success' : ''}`}
+                        style={{ fontSize: '0.72rem' }}
+                      >
+                        {job.enabled ? 'Enabled' : 'Disabled'}
+                      </span>
+                      {job.last_status && (
+                        <span
+                          className={`badge ${job.last_status === 'ok' ? 'badge-success' : ''}`}
+                          style={{
+                            fontSize: '0.72rem',
+                            color: job.last_status === 'ok' ? undefined : 'var(--danger)',
+                          }}
+                        >
+                          Last: {job.last_status.toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <p style={{ margin: '0.3rem 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                      {job.description}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    id={`run-job-${job.id}-btn`}
+                    className="btn btn-primary btn-sm"
+                    disabled={runningJobId === job.id}
+                    onClick={async () => {
+                      setRunningJobId(job.id);
+                      try {
+                        await api.runAdminJob(job.id);
+                        showNotice('ok', `Job "${job.name}" completed.`);
+                        loadJobs();
+                      } catch (e: any) {
+                        showNotice('err', e.message || 'Job failed');
+                      } finally {
+                        setRunningJobId(null);
+                      }
+                    }}
+                  >
+                    <Play size={14} /> {runningJobId === job.id ? 'Running...' : 'Run Now'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                  <div>
+                    Last Run:{' '}
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {job.last_run_epoch ? formatUnixTimestamp(String(job.last_run_epoch)) : 'Never'}
+                    </strong>
+                  </div>
+                  <div>
+                    Next Run:{' '}
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
+                    </strong>
+                  </div>
+                </div>
+
+                {job.last_error && (
+                  <div style={{ fontSize: '0.82rem', color: 'var(--danger)', background: 'rgba(239,68,68,0.1)', padding: '0.5rem 0.75rem', borderRadius: '8px' }}>
+                    {job.last_error}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.88rem' }}>
+                    <input
+                      type="checkbox"
+                      checked={job.enabled}
+                      disabled={savingJobId === job.id}
+                      onChange={async (e) => {
+                        setSavingJobId(job.id);
+                        try {
+                          await api.updateAdminJob(job.id, { enabled: e.target.checked });
+                          showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
+                          loadJobs();
+                        } catch (err: any) {
+                          showNotice('err', err.message || 'Failed to update job');
+                        } finally {
+                          setSavingJobId(null);
+                        }
+                      }}
+                    />
+                    Enabled
+                  </label>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+                    Every
+                    <input
+                      type="number"
+                      min={1}
+                      max={720}
+                      value={jobIntervals[job.id] ?? String(job.interval_hours)}
+                      onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
+                      style={{ ...inputStyle, width: '80px', padding: '0.35rem 0.5rem' }}
+                    />
+                    hours
+                  </label>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={savingJobId === job.id}
+                    onClick={async () => {
+                      const hrs = Number(jobIntervals[job.id]);
+                      if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
+                        showNotice('err', 'Interval must be between 1 and 720 hours.');
+                        return;
+                      }
+                      setSavingJobId(job.id);
+                      try {
+                        await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
+                        showNotice('ok', 'Schedule saved.');
+                        loadJobs();
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Failed to save schedule');
+                      } finally {
+                        setSavingJobId(null);
+                      }
+                    }}
+                  >
+                    <Save size={14} /> Save Interval
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 

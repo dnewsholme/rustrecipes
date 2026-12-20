@@ -103,6 +103,18 @@ export interface AuditLogEntry {
   details?: string | null;
 }
 
+export interface ScheduledJob {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  interval_hours: number;
+  last_run_epoch?: number | null;
+  next_run_epoch?: number | null;
+  last_status?: string | null;
+  last_error?: string | null;
+}
+
 export interface AdminSettings {
   oidc_enabled: boolean;
   oidc_provider_name: string;

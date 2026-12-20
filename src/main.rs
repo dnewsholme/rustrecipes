@@ -3,6 +3,7 @@
 mod api;
 mod conversions;
 mod importer;
+mod jobs;
 mod logs;
 mod mcp;
 mod models;
@@ -1947,6 +1948,7 @@ async fn main() {
     };
 
     storage::db_init(&state.password_hash, &admin_email).unwrap();
+    jobs::spawn_scheduler();
 
     let protected_routes = Router::new()
         .route("/upload", post(upload_image))

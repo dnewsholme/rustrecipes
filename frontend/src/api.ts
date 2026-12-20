@@ -11,6 +11,7 @@ import type {
   MealPlanItem,
   Recipe,
   RecipeInput,
+  ScheduledJob,
   ShoppingListItem,
 } from './types';
 
@@ -558,5 +559,26 @@ export const api = {
 
   async getAboutInfo(): Promise<AboutInfo> {
     return request<AboutInfo>('/about');
+  },
+
+  async listAdminJobs(): Promise<ScheduledJob[]> {
+    const res = await request<{ jobs: ScheduledJob[] }>('/admin/jobs');
+    return res.jobs || [];
+  },
+
+  async updateAdminJob(
+    id: string,
+    payload: { enabled?: boolean; interval_hours?: number }
+  ): Promise<ScheduledJob> {
+    return request<ScheduledJob>(`/admin/jobs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async runAdminJob(id: string): Promise<ScheduledJob> {
+    return request<ScheduledJob>(`/admin/jobs/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    });
   },
 };

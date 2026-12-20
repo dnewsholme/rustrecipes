@@ -1570,7 +1570,11 @@ pub fn create_db_backup() -> Result<BackupFileInfo, std::io::Error> {
     let dur = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let filename = format!("recipes_backup_{}.db", dur.as_secs());
+    let filename = format!(
+        "recipes_backup_{}_{}.db",
+        dur.as_secs(),
+        &uuid::Uuid::new_v4().to_string()[..8]
+    );
     let dest = dir.join(&filename);
     let dest_str = dest.to_string_lossy().replace('\'', "''");
     let conn = rusqlite::Connection::open(get_db_path())

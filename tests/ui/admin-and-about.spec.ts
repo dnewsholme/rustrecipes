@@ -33,6 +33,12 @@ test.describe('Admin Panel Tabs & About', () => {
     await expect(page.locator('h3', { hasText: 'SQLite Database Backups' })).toBeVisible();
     await expect(page.locator('#admin-import-recipes-zip-btn')).toBeVisible();
 
+    // Scheduled Jobs tab
+    await page.getByRole('button', { name: 'Scheduled Jobs', exact: true }).click();
+    await expect(page.locator('h3', { hasText: 'Scheduled Jobs' })).toBeVisible();
+    await expect(page.getByText('SQLite Database Backup')).toBeVisible();
+    await expect(page.locator('#run-job-sqlite_backup-btn')).toBeVisible();
+
     // MCP Server tab
     await page.getByRole('button', { name: 'MCP Server', exact: true }).click();
     await expect(page.locator('h3', { hasText: 'Model Context Protocol (MCP) Server' })).toBeVisible();
