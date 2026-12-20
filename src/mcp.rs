@@ -96,10 +96,11 @@ pub async fn mcp_get_not_allowed() -> Response {
 struct McpCaller {
     id: String,
     is_admin: bool,
+    auth_method: &'static str,
 }
 
 fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
-    // 1. Bearer token (env API_TOKEN or user-scoped DB token)
+    // 1. Bearer token (env API_TOKEN, user-scoped DB token, or OAuth access token)
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -116,6 +117,7 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
                         return Some(McpCaller {
                             id: admin_id,
                             is_admin: true,
+                            auth_method: "env_token",
                         });
                     }
                 }
@@ -123,12 +125,14 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
                     return Some(McpCaller {
                         id: user.id,
                         is_admin: user.is_admin,
+                        auth_method: "api_token",
                     });
                 }
                 if let Some(user) = storage::find_user_by_oauth_access_token(token) {
                     return Some(McpCaller {
                         id: user.id,
                         is_admin: user.is_admin,
+                        auth_method: "oauth",
                     });
                 }
             }
@@ -149,11 +153,16 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
                 return Some(McpCaller {
                     id: admin_id,
                     is_admin: true,
+                    auth_method: "session_cookie",
                 });
             }
         } else if let Some(uid) = storage::resolve_session_user_id(val) {
             let is_admin = storage::is_user_admin(&uid);
-            return Some(McpCaller { id: uid, is_admin });
+            return Some(McpCaller {
+                id: uid,
+                is_admin,
+                auth_method: "session_cookie",
+            });
         }
     }
 
@@ -167,7 +176,11 @@ pub async fn handle_mcp(
     body: Bytes,
 ) -> Response {
     let caller = resolve_caller(&state, &headers);
-    if caller.is_none() {
+    let Some(ref caller_ref) = caller else {
+        tracing::warn!(
+            target: "mcp",
+            "MCP unauthorized request (401); returning OAuth resource_metadata challenge"
+        );
         let metadata_url = crate::mcp_oauth::resource_metadata_url(&headers, state.app_base);
         let challenge = format!("Bearer resource_metadata=\"{metadata_url}\"");
         return (
@@ -183,13 +196,27 @@ pub async fn handle_mcp(
             .to_string(),
         )
             .into_response();
-    }
+    };
 
     let value: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(e) => return rpc_err(Value::Null, PARSE_ERROR, format!("Parse error: {e}")),
+        Err(e) => {
+            tracing::warn!(
+                target: "mcp",
+                user_id = %caller_ref.id,
+                auth = caller_ref.auth_method,
+                "MCP parse error: {e}"
+            );
+            return rpc_err(Value::Null, PARSE_ERROR, format!("Parse error: {e}"));
+        }
     };
     if value.is_array() {
+        tracing::warn!(
+            target: "mcp",
+            user_id = %caller_ref.id,
+            auth = caller_ref.auth_method,
+            "MCP rejected JSON-RPC batch request"
+        );
         return rpc_err(
             Value::Null,
             INVALID_REQUEST,
@@ -217,19 +244,116 @@ pub async fn handle_mcp(
 
     // Notifications (no id) get 202 Accepted with empty body.
     let Some(id) = id else {
+        tracing::debug!(
+            target: "mcp",
+            method = method,
+            user_id = %caller_ref.id,
+            auth = caller_ref.auth_method,
+            "MCP notification received"
+        );
         return StatusCode::ACCEPTED.into_response();
     };
     let params = obj.get("params").cloned().unwrap_or(Value::Null);
 
+    let started = std::time::Instant::now();
     let outcome: Result<Value, RpcError> = match method {
-        "initialize" => Ok(initialize_result(&params)),
+        "initialize" => {
+            let result = initialize_result(&params);
+            let client_name = params
+                .get("clientInfo")
+                .and_then(|c| c.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let protocol_version = result
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            tracing::info!(
+                target: "mcp",
+                user_id = %caller_ref.id,
+                auth = caller_ref.auth_method,
+                client = client_name,
+                protocol = protocol_version,
+                "MCP initialize"
+            );
+            Ok(result)
+        }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_catalog() })),
-        "tools/call" => tools_call(&state, caller.as_ref(), params).await,
-        _ => Err(RpcError::new(
-            METHOD_NOT_FOUND,
-            format!("Method not found: {method}"),
-        )),
+        "tools/list" => {
+            let tools = tool_catalog();
+            tracing::info!(
+                target: "mcp",
+                user_id = %caller_ref.id,
+                auth = caller_ref.auth_method,
+                tool_count = tools.len(),
+                "MCP tools/list"
+            );
+            Ok(json!({ "tools": tools }))
+        }
+        "tools/call" => {
+            let tool_name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let res = tools_call(&state, caller.as_ref(), params.clone()).await;
+            let elapsed_ms = started.elapsed().as_millis();
+            match &res {
+                Ok(val) => {
+                    let is_err = val.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                    if is_err {
+                        let msg = val
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.first())
+                            .and_then(|c| c.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool error");
+                        tracing::warn!(
+                            target: "mcp",
+                            tool = tool_name,
+                            user_id = %caller_ref.id,
+                            auth = caller_ref.auth_method,
+                            elapsed_ms = elapsed_ms,
+                            "MCP tool call returned error: {msg}"
+                        );
+                    } else {
+                        tracing::info!(
+                            target: "mcp",
+                            tool = tool_name,
+                            user_id = %caller_ref.id,
+                            auth = caller_ref.auth_method,
+                            elapsed_ms = elapsed_ms,
+                            "MCP tool call succeeded"
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        target: "mcp",
+                        tool = tool_name,
+                        user_id = %caller_ref.id,
+                        auth = caller_ref.auth_method,
+                        elapsed_ms = elapsed_ms,
+                        code = e.code,
+                        "MCP tool call RPC error: {}", e.message
+                    );
+                }
+            }
+            res
+        }
+        _ => {
+            tracing::warn!(
+                target: "mcp",
+                method = method,
+                user_id = %caller_ref.id,
+                auth = caller_ref.auth_method,
+                "MCP unknown method"
+            );
+            Err(RpcError::new(
+                METHOD_NOT_FOUND,
+                format!("Method not found: {method}"),
+            ))
+        }
     };
 
     match outcome {

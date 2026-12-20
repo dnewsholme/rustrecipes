@@ -731,21 +731,33 @@ pub async fn token(headers: HeaderMap, body: Bytes) -> Response {
                 OAUTH_ACCESS_TTL_SECS,
                 OAUTH_REFRESH_TTL_SECS,
             ) {
-                Some(pair) => json_no_store(
-                    StatusCode::OK,
-                    json!({
-                        "access_token": pair.access_token,
-                        "token_type": "Bearer",
-                        "expires_in": pair.expires_in,
-                        "refresh_token": pair.refresh_token,
-                        "scope": pair.scope
-                    }),
-                ),
-                None => oauth_error(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_grant",
-                    "Invalid or expired refresh_token",
-                ),
+                Some(pair) => {
+                    tracing::info!(
+                        client_id = %client.client_id,
+                        "Rotated OAuth refresh token"
+                    );
+                    json_no_store(
+                        StatusCode::OK,
+                        json!({
+                            "access_token": pair.access_token,
+                            "token_type": "Bearer",
+                            "expires_in": pair.expires_in,
+                            "refresh_token": pair.refresh_token,
+                            "scope": pair.scope
+                        }),
+                    )
+                }
+                None => {
+                    tracing::warn!(
+                        client_id = %client.client_id,
+                        "OAuth refresh token rejected (invalid or expired)"
+                    );
+                    oauth_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_grant",
+                        "Invalid or expired refresh_token",
+                    )
+                }
             }
         }
         _ => oauth_error(
@@ -762,6 +774,7 @@ pub async fn revoke(body: Bytes) -> Response {
         url::form_urlencoded::parse(&body).into_owned().collect();
     if let Some(tok) = parsed.get("token") {
         storage::revoke_oauth_token(tok);
+        tracing::info!("Revoked OAuth MCP token");
     }
     StatusCode::OK.into_response()
 }
