@@ -12,23 +12,24 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
 
   test('should display desktop header layout and hide mobile bottom nav', async ({ page }) => {
     await expect(page.locator('#profile-dropdown-btn')).toBeVisible();
-    await expect(page.locator('#settings-dropdown-btn')).toBeVisible();
+    await expect(page.locator('#sidebar-timer-btn')).toBeVisible();
+    await expect(page.locator('#sidebar-settings-btn')).toBeVisible();
     await expect(page.locator('#temps-toggle-btn')).toBeVisible();
 
-    // Mobile bottom navigation is hidden on desktop
+    // Mobile bottom navigation and duplicate settings gear are hidden on desktop
     await expect(page.locator('#mobile-bottom-nav')).not.toBeVisible();
+    await expect(page.locator('#settings-dropdown-btn')).not.toBeVisible();
 
     // Standalone passkeys button is not in the top navigation bar
     await expect(page.locator('#modern-manage-passkeys-btn')).toHaveCount(0);
   });
 
-  test('Settings menu links to User Settings page with WakeLock, Dark Mode, and Default Units', async ({ page }) => {
-    await page.click('#settings-dropdown-btn');
-    await expect(page.locator('#settings-dropdown')).toBeVisible();
+  test('Sidebar links to Cooking Timer and Settings page with WakeLock, Dark Mode, and Default Units', async ({ page }) => {
+    await page.click('#sidebar-timer-btn');
+    await expect(page.locator('#timer-panel')).toBeVisible();
+    await page.click('#sidebar-timer-btn');
 
-    await expect(page.locator('#timer-toggle-btn')).toBeVisible();
-    await expect(page.locator('#open-user-settings-btn')).toBeVisible();
-    await page.click('#open-user-settings-btn');
+    await page.click('#sidebar-settings-btn');
     await expect(page).toHaveURL(/\/settings/);
     await expect(page.locator('#user-settings-view')).toBeVisible();
 

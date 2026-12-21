@@ -77,9 +77,14 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     // Title should be rustrecipes
     await expect(page).toHaveTitle('rustrecipes');
 
-    // Wakelock button should exist inside User Settings page
-    await page.click('#settings-dropdown-btn');
-    await page.click('#open-user-settings-btn');
+    // Wakelock button should exist inside Settings page (via sidebar on desktop, dropdown on mobile)
+    const isMobile = await page.evaluate(() => window.innerWidth <= 900);
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#open-user-settings-btn');
+    } else {
+      await page.click('#sidebar-settings-btn');
+    }
     await expect(page).toHaveURL(/\/settings/);
     const wakeLockBtn = page.locator('#wakelock-btn');
     await expect(wakeLockBtn).toBeVisible();

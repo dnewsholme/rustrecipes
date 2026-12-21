@@ -6,10 +6,14 @@ test.describe('Cooking Timer', () => {
     await page.goto('/');
   });
 
-  test('can set and start a timer from settings menu', async ({ page }) => {
-    // Open settings menu and then timer panel
-    await page.click('#settings-dropdown-btn');
-    await page.click('#timer-toggle-btn');
+  test('can set and start a timer from sidebar or settings menu', async ({ page }) => {
+    const isMobile = await page.evaluate(() => window.innerWidth <= 900);
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#timer-toggle-btn');
+    } else {
+      await page.click('#sidebar-timer-btn');
+    }
     await expect(page.locator('#timer-panel')).toBeVisible();
 
     // Set 3 seconds
@@ -21,23 +25,30 @@ test.describe('Cooking Timer', () => {
 
     // Wait for it to finish (allow some buffer)
     await expect(page.locator('#timer-start-btn')).toHaveText('Stop Alarm', { timeout: 10000 });
-    await expect(page.locator('#timer-toggle-btn')).toHaveClass(/alarm-pulsing/);
+    const triggerBtn = isMobile ? '#settings-dropdown-btn' : '#sidebar-timer-btn';
+    await expect(page.locator(triggerBtn)).toHaveClass(/alarm-pulsing/);
   });
 
-  test('can dismiss alarm by clicking settings header icon', async ({ page }) => {
-    await page.click('#settings-dropdown-btn');
-    await page.click('#timer-toggle-btn');
+  test('can dismiss alarm by clicking timer trigger button', async ({ page }) => {
+    const isMobile = await page.evaluate(() => window.innerWidth <= 900);
+    const triggerBtn = isMobile ? '#settings-dropdown-btn' : '#sidebar-timer-btn';
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#timer-toggle-btn');
+    } else {
+      await page.click('#sidebar-timer-btn');
+    }
     await page.fill('#timer-s', '1');
     await page.click('#timer-start-btn');
 
     // Wait for alarm
-    await expect(page.locator('#settings-dropdown-btn')).toHaveClass(/alarm-pulsing/, { timeout: 5000 });
+    await expect(page.locator(triggerBtn)).toHaveClass(/alarm-pulsing/, { timeout: 5000 });
 
-    // Click settings header icon to stop alarm
-    await page.click('#settings-dropdown-btn');
+    // Click trigger button to stop alarm
+    await page.click(triggerBtn);
 
     // Check it stopped
-    await expect(page.locator('#settings-dropdown-btn')).not.toHaveClass(/alarm-pulsing/);
+    await expect(page.locator(triggerBtn)).not.toHaveClass(/alarm-pulsing/);
     await expect(page.locator('#timer-display')).toHaveText('00:00:00');
   });
 
@@ -47,8 +58,13 @@ test.describe('Cooking Timer', () => {
     const slug = await createRecipeFromFixture(page, 'tests/fixtures/test-recipe.md');
 
     await page.goto(`/recipe/${slug}`);
-    await page.click('#settings-dropdown-btn');
-    await page.click('#timer-toggle-btn');
+    const isMobile = await page.evaluate(() => window.innerWidth <= 900);
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#timer-toggle-btn');
+    } else {
+      await page.click('#sidebar-timer-btn');
+    }
     await expect(page.locator('#timer-suggestions')).toBeVisible();
 
     // Click a suggestion (e.g., Cook time)

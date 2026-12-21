@@ -88,6 +88,8 @@ export const Header: React.FC<HeaderProps> = ({
 
   const profileRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const timerPanelRef = useRef<HTMLDivElement>(null);
+  const sidebarTimerRef = useRef<HTMLButtonElement>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const mobileAddRef = useRef<HTMLDivElement>(null);
 
@@ -206,7 +208,12 @@ export const Header: React.FC<HeaderProps> = ({
       if (profileRef.current && !profileRef.current.contains(target)) {
         setProfileDropdownOpen(false);
       }
-      if (settingsRef.current && !settingsRef.current.contains(target)) {
+      if (
+        settingsRef.current &&
+        !settingsRef.current.contains(target) &&
+        !(timerPanelRef.current && timerPanelRef.current.contains(target)) &&
+        !(sidebarTimerRef.current && sidebarTimerRef.current.contains(target))
+      ) {
         setSettingsDropdownOpen(false);
         setTimerOpen(false);
       }
@@ -411,6 +418,36 @@ export const Header: React.FC<HeaderProps> = ({
             </a>
 
             <button
+              ref={sidebarTimerRef}
+              id="sidebar-timer-btn"
+              type="button"
+              onClick={() => {
+                if (timerAlarm) {
+                  setTimerAlarm(false);
+                  setTimerRemaining(0);
+                  setTimerRunning(false);
+                } else {
+                  setTimerOpen((prev) => !prev);
+                }
+              }}
+              className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop sidebar-nav-between ${timerAlarm ? 'alarm-pulsing' : timerOpen ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <span className="sidebar-nav-label">
+                <Clock size={17} />
+                <span>Cooking Timer</span>
+              </span>
+              {timerAlarm ? (
+                <span className="badge badge-danger" style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem' }}>
+                  Done!
+                </span>
+              ) : timerRunning ? (
+                <span className="badge badge-accent" style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem' }}>
+                  {formatTimerDisplay(timerRemaining)}
+                </span>
+              ) : null}
+            </button>
+
+            <button
               id="sidebar-settings-btn"
               type="button"
               onClick={() => navigate('settings')}
@@ -435,8 +472,8 @@ export const Header: React.FC<HeaderProps> = ({
 
             <div className="header-utility-row">
 
-            {/* Settings Menu (Cooking Timer, WakeLock, Dark Mode toggle) */}
-            <div ref={settingsRef} style={{ position: 'relative' }}>
+            {/* Mobile Settings Menu (Cooking Timer + link to Settings) */}
+            <div ref={settingsRef} className="hide-when-sidebar" style={{ position: 'relative' }}>
               <button
                 id="settings-dropdown-btn"
                 onClick={() => {
@@ -540,16 +577,19 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 </div>
               )}
+            </div>
 
-              {/* Timer Panel */}
+              {/* Timer Panel (shared between desktop sidebar & mobile settings menu) */}
               {timerOpen && (
                 <div
+                  ref={timerPanelRef}
                   id="timer-panel"
                   className="card glass"
                   style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 0.5rem)',
-                    right: 0,
+                    position: 'fixed',
+                    ...(window.innerWidth > 900
+                      ? { bottom: '5rem', left: '1rem' }
+                      : { top: '4.25rem', right: '1rem' }),
                     minWidth: '260px',
                     padding: '1.25rem',
                     borderRadius: 'var(--radius-md)',
@@ -625,7 +665,6 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </div>
               )}
-            </div>
 
             {!auth.user && (
               <button
