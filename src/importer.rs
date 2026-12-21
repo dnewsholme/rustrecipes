@@ -337,7 +337,9 @@ pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String,
     } else {
         let text = resp.text().await.unwrap_or_default();
         let preview: String = text.chars().take(200).collect();
-        Err(format!("Gemini '{model}' returned HTTP {status}: {preview}"))
+        Err(format!(
+            "Gemini '{model}' returned HTTP {status}: {preview}"
+        ))
     }
 }
 
