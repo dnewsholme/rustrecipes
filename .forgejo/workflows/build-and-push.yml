@@ -33,7 +33,7 @@ jobs:
 
       - name: Run tests & generate code coverage in tester container
         run: |
-          docker build --target tester -t recipemanager-tester:test -f Dockerfile .
+          DOCKER_BUILDKIT=1 docker build --target tester -t recipemanager-tester:test -f Dockerfile .
           trap 'docker rm -f recipemanager-test-run >/dev/null 2>&1 || true' EXIT
           docker rm -f recipemanager-test-run >/dev/null 2>&1 || true
           docker create --name recipemanager-test-run recipemanager-tester:test \
@@ -129,7 +129,9 @@ jobs:
       - name: Run cargo-audit vulnerability scan
         run: |
           mkdir -p security-reports
-          docker build --target tester -t recipemanager-tester:test -f Dockerfile .
+          if ! docker image inspect recipemanager-tester:test >/dev/null 2>&1; then
+            DOCKER_BUILDKIT=1 docker build --target tester -t recipemanager-tester:test -f Dockerfile .
+          fi
           trap 'docker rm -f cargo-audit-scan >/dev/null 2>&1 || true' EXIT
           docker rm -f cargo-audit-scan >/dev/null 2>&1 || true
           docker create --name cargo-audit-scan recipemanager-tester:test \

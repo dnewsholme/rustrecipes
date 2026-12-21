@@ -1,8 +1,9 @@
+# syntax=docker/dockerfile:1
 # Stage 1: Build the Vite frontend SPA
 FROM node:20-bookworm-slim AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -21,32 +22,47 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 
 # Create a dummy src/main.rs to pre-build dependencies
-RUN mkdir src && \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/app/target \
+    mkdir -p src && \
     echo "fn main() {}" > src/main.rs && \
     cargo build --release && \
     rm -rf src
 
 # Copy the actual source code, templates, and static files
 # Note: Askama requires templates to be present during compilation!
+COPY build.rs ./
 COPY src src
 COPY templates templates
 COPY static static
 
-# Touch main.rs to force recompilation of the actual code
-RUN touch src/main.rs && APP_VERSION=$APP_VERSION cargo build --release
+# Touch main.rs to force recompilation of the actual code and copy artifacts out of cache mount
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/app/target \
+    touch src/main.rs && \
+    APP_VERSION=$APP_VERSION cargo build --release && \
+    mkdir -p /out && \
+    cp /app/target/release/recipemanager /app/target/release/hash_password /out/
 
-# Stage 2b: Test, coverage, and security audit stage
+# Stage 2b: Test, coverage, and security audit stage (prebuilt tools for fast CI)
 FROM rust:1.93-slim-bookworm AS tester
-RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev curl && rm -rf /var/lib/apt/lists/* \
+ARG CARGO_AUDIT_VERSION=0.23.0
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev curl ca-certificates tar gzip && rm -rf /var/lib/apt/lists/* \
     && rustup component add llvm-tools-preview \
-    && cargo install cargo-llvm-cov cargo-audit --locked
+    && ARCH="$(uname -m)" \
+    && if [ "$ARCH" = "x86_64" ]; then TRIPLE="x86_64-unknown-linux-gnu"; MUSL_TRIPLE="x86_64-unknown-linux-musl"; else TRIPLE="aarch64-unknown-linux-gnu"; MUSL_TRIPLE="aarch64-unknown-linux-musl"; fi \
+    && curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${TRIPLE}.tar.gz" | tar -xz -C /usr/local/cargo/bin \
+    && (curl -fsSL "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_VERSION}/cargo-audit-${MUSL_TRIPLE}-v${CARGO_AUDIT_VERSION}.tgz" | tar -xz --strip-components=1 -C /usr/local/cargo/bin --wildcards '*/cargo-audit' || cargo install cargo-audit --locked) \
+    && cargo-llvm-cov --version && cargo audit --version
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
+COPY build.rs ./
 COPY src src
 COPY tests tests
 COPY templates templates
 COPY static static
-COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Stage 3: Create a minimal runtime image
 FROM debian:bookworm-slim
@@ -60,8 +76,8 @@ RUN groupadd -r appuser -g 1000 && useradd -r -g appuser -u 1000 -d /app -s /sbi
 WORKDIR /app
 
 # Copy the compiled binaries from the builder
-COPY --from=builder /app/target/release/recipemanager ./
-COPY --from=builder /app/target/release/hash_password ./
+COPY --from=builder /out/recipemanager ./
+COPY --from=builder /out/hash_password ./
 
 # Copy static assets (served directly by axum)
 COPY --from=builder /app/static ./static

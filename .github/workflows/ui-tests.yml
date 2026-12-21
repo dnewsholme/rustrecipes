@@ -17,20 +17,15 @@ on:
       - '.agents/**'
 
 jobs:
-  test:
+  build:
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shardIndex: [1, 2, 3, 4]
-        shardTotal: [4]
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
-      
+
     - name: Rust Cache
       uses: Swatinem/rust-cache@v2
 
@@ -39,9 +34,7 @@ jobs:
       with:
         node-version: 20
         cache: 'npm'
-
-    - name: Install dependencies
-      run: npm install
+        cache-dependency-path: frontend/package-lock.json
 
     - name: Build frontend SPA
       run: |
@@ -52,8 +45,46 @@ jobs:
     - name: Build Rust Server
       run: cargo build --bin recipemanager
 
-    - name: Install Playwright Browsers
-      run: npx playwright install --with-deps
+    - name: Upload built server and frontend
+      uses: actions/upload-artifact@v4
+      with:
+        name: ui-test-app
+        path: |
+          target/debug/recipemanager
+          frontend/dist
+        retention-days: 1
+
+  test:
+    needs: build
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shardIndex: [1, 2, 3, 4]
+        shardTotal: [4]
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20
+        cache: 'npm'
+
+    - name: Download built server and frontend
+      uses: actions/download-artifact@v4
+      with:
+        name: ui-test-app
+
+    - name: Make server binary executable
+      run: chmod +x target/debug/recipemanager
+
+    - name: Install Playwright dependencies
+      run: npm ci
+
+    - name: Install Playwright Chromium
+      run: npx playwright install --with-deps chromium
 
     - name: Create data directories
       run: mkdir -p data/recipes data/uploads
@@ -62,6 +93,8 @@ jobs:
       run: npx playwright test --project=chromium --workers=1 --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}
       env:
         CI: true
+        USE_BINARY: "1"
+        BINARY_PATH: ./target/debug/recipemanager
         COOKIE_SECURE: "false"
         ADMIN_EMAIL: admin@example.com
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
