@@ -122,6 +122,10 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [shareCopied, setShareCopied] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [shares, setShares] = useState<any[]>([]);
+  const [userShares, setUserShares] = useState<any[]>([]);
+  const [userDirectory, setUserDirectory] = useState<Array<{ id: string; email: string }>>([]);
+  const [shareTargetUserId, setShareTargetUserId] = useState<string>('');
+  const [myHousehold, setMyHousehold] = useState<any | null>(null);
   const [cookLog, setCookLog] = useState<any[]>([]);
   const [cookRating, setCookRating] = useState<number>(5);
   const [cookNote, setCookNote] = useState('');
@@ -131,6 +135,9 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
     if (auth.user && recipeId) {
       api.getCookLog(recipeId).then((res) => setCookLog(res.entries || [])).catch(() => { });
       api.listRecipeShares(recipeId).then((res) => setShares(res.shares || [])).catch(() => { });
+      api.listRecipeUserShares(recipeId).then((res) => setUserShares(res.shares || [])).catch(() => { });
+      api.listUserDirectory().then((res) => setUserDirectory(res.users || [])).catch(() => { });
+      api.getHousehold().then((res) => setMyHousehold(res.household)).catch(() => { });
     }
   }, [auth.user, recipeId]);
 
@@ -649,6 +656,95 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               Dismiss
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Share Directly with Registered Users / Household */}
+      {canModify && (shareUrl || userShares.length > 0) && (
+        <div className="card no-print" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
+          <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>
+            Share Directly with Registered Users ({userShares.length})
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+            <select
+              className="input"
+              aria-label="Select user to share recipe with"
+              value={shareTargetUserId}
+              onChange={(e) => setShareTargetUserId(e.target.value)}
+              style={{ width: '240px' }}
+            >
+              <option value="">Select registered user...</option>
+              {userDirectory.map((u) => (
+                <option key={u.id} value={u.id}>{u.email}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!shareTargetUserId}
+              onClick={async () => {
+                setShareError(null);
+                try {
+                  const res = await api.shareRecipeWithUser(recipe.id, { user_id: shareTargetUserId });
+                  setUserShares(res.shares || []);
+                  setShareTargetUserId('');
+                } catch (err: any) {
+                  setShareError(err.message || 'Failed to share with user');
+                }
+              }}
+            >
+              Share with User
+            </button>
+            {myHousehold && (myHousehold.members || []).length > 1 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={async () => {
+                  setShareError(null);
+                  try {
+                    const res = await api.shareRecipeWithUser(recipe.id, { share_with_household: true });
+                    setUserShares(res.shares || []);
+                  } catch (err: any) {
+                    setShareError(err.message || 'Failed to share with household');
+                  }
+                }}
+              >
+                Share with {myHousehold.name}
+              </button>
+            )}
+          </div>
+          {userShares.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+              {userShares.map((s: any) => (
+                <span
+                  key={s.user_id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    padding: '0.2rem 0.55rem',
+                    borderRadius: '999px',
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border)',
+                    fontSize: '0.8rem',
+                  }}
+                >
+                  <span>{s.email}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0 0.2rem', fontSize: '0.75rem', color: 'var(--danger)' }}
+                    onClick={async () => {
+                      await api.unshareRecipeWithUser(recipe.id, s.user_id);
+                      setUserShares((prev) => prev.filter((x) => x.user_id !== s.user_id));
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

@@ -278,6 +278,25 @@ pub fn db_init(
         [],
     )?;
 
+    // Direct recipe sharing between registered users
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_user_shares (
+            recipe_id TEXT NOT NULL,
+            shared_with_user_id TEXT NOT NULL,
+            shared_by_user_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (recipe_id, shared_with_user_id),
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE,
+            FOREIGN KEY(shared_with_user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(shared_by_user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_recipe_user_shares_target ON recipe_user_shares(shared_with_user_id)",
+        [],
+    );
+
     // #4 Cooking history & personal ratings
     conn.execute(
         "CREATE TABLE IF NOT EXISTS recipe_cook_log (
@@ -906,7 +925,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
                     r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?1 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
-             WHERE r.is_public = 1 OR r.owner_id = ?1",
+             WHERE r.is_public = 1 OR r.owner_id = ?1 OR EXISTS (SELECT 1 FROM recipe_user_shares WHERE recipe_id = r.id AND shared_with_user_id = ?1)",
         ),
         None => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
@@ -3385,6 +3404,109 @@ pub fn resolve_recipe_share_token(raw_token: &str) -> Option<String> {
         return None;
     }
     Some(recipe_id)
+}
+
+// ===========================================================================
+// Direct Recipe Sharing Between Registered Users
+// ===========================================================================
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RecipeUserShareInfo {
+    pub recipe_id: String,
+    pub user_id: String,
+    pub email: String,
+    pub shared_by_user_id: String,
+    pub created_at: i64,
+}
+
+pub fn share_recipe_with_user(
+    recipe_id: &str,
+    target_user_id: &str,
+    shared_by_user_id: &str,
+) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT OR REPLACE INTO recipe_user_shares (recipe_id, shared_with_user_id, shared_by_user_id, created_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![recipe_id, target_user_id, shared_by_user_id, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    bump_recipes_version();
+    Ok(())
+}
+
+pub fn unshare_recipe_with_user(
+    recipe_id: &str,
+    target_user_id: &str,
+) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let deleted = conn
+        .execute(
+            "DELETE FROM recipe_user_shares WHERE recipe_id = ?1 AND shared_with_user_id = ?2",
+            rusqlite::params![recipe_id, target_user_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if deleted > 0 {
+        bump_recipes_version();
+    }
+    Ok(deleted)
+}
+
+pub fn list_recipe_user_shares(recipe_id: &str) -> Vec<RecipeUserShareInfo> {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut stmt = match conn.prepare(
+        "SELECT s.recipe_id, s.shared_with_user_id, COALESCE(u.email, s.shared_with_user_id), s.shared_by_user_id, s.created_at \
+         FROM recipe_user_shares s \
+         LEFT JOIN users u ON u.id = s.shared_with_user_id \
+         WHERE s.recipe_id = ?1 \
+         ORDER BY s.created_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([recipe_id], |row| {
+        Ok(RecipeUserShareInfo {
+            recipe_id: row.get(0)?,
+            user_id: row.get(1)?,
+            email: row.get(2)?,
+            shared_by_user_id: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn is_recipe_shared_with_user(recipe_id: &str, user_id: &str) -> bool {
+    let Ok(conn) = open_db() else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM recipe_user_shares WHERE recipe_id = ?1 AND shared_with_user_id = ?2 LIMIT 1",
+        rusqlite::params![recipe_id, user_id],
+        |_| Ok(true),
+    )
+    .unwrap_or(false)
+}
+
+pub fn list_recipe_ids_shared_with_user(user_id: &str) -> std::collections::HashSet<String> {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => return std::collections::HashSet::new(),
+    };
+    let mut stmt = match conn
+        .prepare("SELECT recipe_id FROM recipe_user_shares WHERE shared_with_user_id = ?1")
+    {
+        Ok(s) => s,
+        Err(_) => return std::collections::HashSet::new(),
+    };
+    stmt.query_map([user_id], |row| row.get::<_, String>(0))
+        .map(|iter| iter.flatten().collect())
+        .unwrap_or_default()
 }
 
 // ===========================================================================

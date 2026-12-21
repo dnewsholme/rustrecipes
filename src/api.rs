@@ -162,6 +162,15 @@ pub fn router(_state: AppState) -> Router<AppState> {
             "/recipes/{id}/shares/{share_id}",
             delete(delete_recipe_share_api),
         )
+        .route("/users/directory", get(list_user_directory_api))
+        .route(
+            "/recipes/{id}/user-shares",
+            get(list_recipe_user_shares_api).post(create_recipe_user_share_api),
+        )
+        .route(
+            "/recipes/{id}/user-shares/{user_id}",
+            delete(delete_recipe_user_share_api),
+        )
         .route("/share/{token}", get(get_shared_recipe_api))
         .route(
             "/recipes/{id}/cook-log",
@@ -287,7 +296,10 @@ impl CurrentUser {
 pub(crate) struct MaybeUser(pub Option<CurrentUser>);
 
 fn can_view(user: Option<&CurrentUser>, recipe: &Recipe) -> bool {
-    recipe.is_public || user.is_some_and(|u| u.can_modify(recipe))
+    recipe.is_public
+        || user.is_some_and(|u| {
+            u.can_modify(recipe) || storage::is_recipe_shared_with_user(&recipe.id, &u.id)
+        })
 }
 
 fn admin_user_id() -> Option<String> {
@@ -485,6 +497,7 @@ struct RecipeSummary {
     favorite: bool,
     has_video: bool,
     has_combustion: bool,
+    shared_with_me: bool,
     cook_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_made_at: Option<i64>,
@@ -543,7 +556,13 @@ async fn list_recipes(
         user_id, query.q, query.tag
     );
     let uid_for_cook = user_id.clone();
+    let uid_for_shares = user_id.clone();
     let recipes = blocking(move || storage::list_recipes_for_user(user_id.as_deref())).await?;
+    let shared_ids: std::collections::HashSet<String> = if let Some(uid) = uid_for_shares {
+        blocking(move || storage::list_recipe_ids_shared_with_user(&uid)).await?
+    } else {
+        std::collections::HashSet::new()
+    };
     let cook_summaries: std::collections::HashMap<String, storage::RecipeCookSummary> =
         if let Some(uid) = uid_for_cook {
             blocking(move || {
@@ -600,6 +619,7 @@ async fn list_recipes(
             let favorite = r.favorite;
 
             let cook = cook_summaries.get(&r.id);
+            let shared_with_me = shared_ids.contains(&r.id);
             RecipeSummary {
                 id: r.id,
                 title: r.title,
@@ -614,6 +634,7 @@ async fn list_recipes(
                 favorite,
                 has_video,
                 has_combustion,
+                shared_with_me,
                 cook_count: cook.map(|c| c.cook_count).unwrap_or(0),
                 last_made_at: cook.map(|c| c.last_made_at),
                 avg_rating: cook.and_then(|c| c.avg_rating),
@@ -3004,6 +3025,132 @@ async fn get_shared_recipe_api(Path(token): Path<String>) -> ApiResult<Json<Reci
 }
 
 // ---------------------------------------------------------------------------
+// Direct Recipe Sharing Between Registered Users
+// ---------------------------------------------------------------------------
+
+async fn list_user_directory_api(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    let me = user.id;
+    let users = blocking(move || {
+        storage::list_users()
+            .into_iter()
+            .filter(|u| u.id != me)
+            .map(|u| serde_json::json!({ "id": u.id, "email": u.email }))
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "users": users })))
+}
+
+async fn list_recipe_user_shares_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let lookup_id = id.clone();
+    let recipe = blocking(move || storage::read_recipe(&lookup_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !user.can_modify(&recipe) {
+        return Err(ApiError::Forbidden);
+    }
+    let shares = blocking(move || storage::list_recipe_user_shares(&id)).await?;
+    Ok(Json(serde_json::json!({ "shares": shares })))
+}
+
+#[derive(Deserialize, Default)]
+struct CreateUserShareRequest {
+    user_id: Option<String>,
+    email: Option<String>,
+    share_with_household: Option<bool>,
+}
+
+async fn create_recipe_user_share_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(payload): Json<CreateUserShareRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let lookup_id = id.clone();
+    let recipe = blocking(move || storage::read_recipe(&lookup_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !user.can_modify(&recipe) {
+        return Err(ApiError::Forbidden);
+    }
+
+    let actor_id = user.id.clone();
+    let rid = id.clone();
+    let updated_shares = blocking(
+        move || -> Result<Vec<storage::RecipeUserShareInfo>, ApiError> {
+            let mut target_ids: Vec<String> = Vec::new();
+            if payload.share_with_household == Some(true)
+                && let Some(hh) = storage::get_user_household(&actor_id)
+            {
+                for m in hh.members {
+                    if m.user_id != actor_id {
+                        target_ids.push(m.user_id);
+                    }
+                }
+            }
+            if let Some(uid) = payload.user_id.filter(|s| !s.trim().is_empty()) {
+                let trimmed = uid.trim();
+                if storage::find_user_by_id(trimmed).is_some() && trimmed != actor_id {
+                    target_ids.push(trimmed.to_string());
+                } else {
+                    return Err(ApiError::NotFound);
+                }
+            }
+            if let Some(email) = payload.email.filter(|s| !s.trim().is_empty()) {
+                let trimmed = email.trim();
+                if let Some(target) = storage::find_user_by_email(trimmed) {
+                    if target.id != actor_id {
+                        target_ids.push(target.id);
+                    }
+                } else {
+                    return Err(ApiError::NotFound);
+                }
+            }
+            if target_ids.is_empty() {
+                return Err(bad_request(
+                    "Provide a user_id, email, or household member to share with",
+                ));
+            }
+            target_ids.sort();
+            target_ids.dedup();
+            for tid in target_ids {
+                storage::share_recipe_with_user(&rid, &tid, &actor_id)
+                    .map_err(|e| ApiError::Internal(format!("failed to share recipe: {e}")))?;
+            }
+            Ok(storage::list_recipe_user_shares(&rid))
+        },
+    )
+    .await??;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "shares": updated_shares })),
+    ))
+}
+
+async fn delete_recipe_user_share_api(
+    user: CurrentUser,
+    Path((id, target_user_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let lookup_id = id.clone();
+    let recipe = blocking(move || storage::read_recipe(&lookup_id))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !user.can_modify(&recipe) && user.id != target_user_id {
+        return Err(ApiError::Forbidden);
+    }
+    let deleted = blocking(move || storage::unshare_recipe_with_user(&id, &target_user_id))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to unshare recipe: {e}")))?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
 // #4 Cooking History & Personal Ratings ("Made It" Log)
 // ---------------------------------------------------------------------------
 
@@ -4891,6 +5038,145 @@ mod tests {
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case("vegetarian"))
         );
+    }
+
+    #[tokio::test]
+    async fn test_direct_user_to_user_recipe_sharing() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state.clone());
+        let admin = storage::list_users()
+            .into_iter()
+            .find(|u| u.is_admin)
+            .unwrap();
+        let bob_id = "bob-share-id";
+        save_test_user(bob_id, "bob-share@example.com");
+        let (_, bob_token) = storage::create_user_api_token(bob_id, "bob-tok").unwrap();
+
+        let priv_recipe = Recipe {
+            id: "alice-secret-share".to_string(),
+            title: "Secret Family Stew".to_string(),
+            markdown: "Simmer quietly".to_string(),
+            is_public: false,
+            owner_id: admin.id.clone(),
+            ..Default::default()
+        };
+        storage::save_recipe(&priv_recipe).unwrap();
+
+        // Bob cannot view before sharing
+        let before = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/recipes/alice-secret-share")
+                    .header("Authorization", format!("Bearer {bob_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(before.status(), StatusCode::FORBIDDEN);
+
+        // User directory lists Bob for Admin
+        let dir_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/users/directory")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dir_res.status(), StatusCode::OK);
+        let dir_json = json_body(dir_res).await;
+        assert!(
+            dir_json["users"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|u| u["email"] == "bob-share@example.com")
+        );
+
+        // Share directly with Bob
+        let share_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/recipes/alice-secret-share/user-shares")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"email":"bob-share@example.com"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(share_res.status(), StatusCode::CREATED);
+
+        // Bob sees it in list_recipes with shared_with_me: true
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/recipes")
+                    .header("Authorization", format!("Bearer {bob_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json = json_body(list_res).await;
+        let found = list_json["recipes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "alice-secret-share")
+            .expect("shared recipe visible to Bob");
+        assert_eq!(found["shared_with_me"], true);
+
+        // Bob can fetch full recipe detail
+        let detail_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/recipes/alice-secret-share")
+                    .header("Authorization", format!("Bearer {bob_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_res.status(), StatusCode::OK);
+
+        // Revoke share
+        let unshare_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/recipes/alice-secret-share/user-shares/{bob_id}"))
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unshare_res.status(), StatusCode::NO_CONTENT);
+
+        // Bob is blocked again
+        let after = app
+            .oneshot(
+                Request::builder()
+                    .uri("/recipes/alice-secret-share")
+                    .header("Authorization", format!("Bearer {bob_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

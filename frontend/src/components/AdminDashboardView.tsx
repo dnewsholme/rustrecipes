@@ -1562,8 +1562,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           ) : (
             jobs.map((job) => (
               <div key={job.id} style={{ ...cardStyle, display: 'grid', gap: '0.85rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
-                  <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                       <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>{job.name}</strong>
                       <span
@@ -1592,6 +1592,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     type="button"
                     id={`run-job-${job.id}-btn`}
                     className="btn btn-primary btn-sm"
+                    style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                     disabled={runningJobId === job.id}
                     onClick={async () => {
                       setRunningJobId(job.id);

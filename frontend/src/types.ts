@@ -39,6 +39,7 @@ export interface Recipe {
   has_video?: boolean;
   has_combustion?: boolean;
   is_public: boolean;
+  shared_with_me?: boolean;
   owner_id: string;
   owner_email?: string | null;
   is_owner?: boolean;

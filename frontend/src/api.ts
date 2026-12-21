@@ -647,6 +647,32 @@ export const api = {
     );
   },
 
+  // Direct recipe sharing between registered users
+  async listUserDirectory(): Promise<{ users: Array<{ id: string; email: string }> }> {
+    return request<{ users: Array<{ id: string; email: string }> }>('/users/directory');
+  },
+
+  async listRecipeUserShares(id: string): Promise<{ shares: Array<{ recipe_id: string; user_id: string; email: string; shared_by_user_id: string; created_at: number }> }> {
+    return request(`/recipes/${encodeURIComponent(id)}/user-shares`);
+  },
+
+  async shareRecipeWithUser(
+    id: string,
+    payload: { user_id?: string; email?: string; share_with_household?: boolean }
+  ): Promise<{ shares: Array<{ recipe_id: string; user_id: string; email: string; shared_by_user_id: string; created_at: number }> }> {
+    return request(`/recipes/${encodeURIComponent(id)}/user-shares`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async unshareRecipeWithUser(id: string, userId: string): Promise<void> {
+    await request<void>(
+      `/recipes/${encodeURIComponent(id)}/user-shares/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
   // #4 Cook Log & Ratings
   async getCookLog(id: string): Promise<{ entries: any[] }> {
     return request<{ entries: any[] }>(`/recipes/${encodeURIComponent(id)}/cook-log`);

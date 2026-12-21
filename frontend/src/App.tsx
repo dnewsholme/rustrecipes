@@ -498,7 +498,7 @@ export const App: React.FC = () => {
     // If logged in and NOT admin: only show own recipes by default, unless showPublic is true
     if (auth.user && !auth.user.is_admin) {
       const isOwner = r.owner_id === auth.user.id;
-      if (!isOwner && (!showPublic || !r.is_public)) {
+      if (!isOwner && !r.shared_with_me && (!showPublic || !r.is_public)) {
         return false;
       }
     }
