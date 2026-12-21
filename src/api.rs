@@ -313,6 +313,12 @@ impl CurrentUser {
 /// Optional authentication: `None` for anonymous callers.
 pub(crate) struct MaybeUser(pub Option<CurrentUser>);
 
+fn user_log_label(user_id: &str) -> String {
+    storage::find_user_by_id(user_id)
+        .map(|u| u.email)
+        .unwrap_or_else(|| user_id.to_string())
+}
+
 fn can_view(user: Option<&CurrentUser>, recipe: &Recipe) -> bool {
     let require_login = storage::get_setting("require_login").as_deref() == Some("true");
     if require_login && user.is_none() {
@@ -701,7 +707,11 @@ async fn get_recipe(
     }
 
     let user_id = user.as_ref().map(|u| u.id.clone());
-    info!("API get_recipe: id='{}', user={:?}", id, user_id);
+    let user_label = user_id
+        .as_deref()
+        .map(user_log_label)
+        .unwrap_or_else(|| "anonymous".to_string());
+    info!("API get_recipe: id='{}', user='{}'", id, user_label);
     let recipe = blocking(move || storage::read_recipe_for_user(&id, user_id.as_deref()))
         .await?
         .ok_or(ApiError::NotFound)?;
@@ -877,7 +887,11 @@ async fn update_recipe(
     Json(input): Json<RecipeInput>,
 ) -> ApiResult<Json<Recipe>> {
     input.validate()?;
-    info!("API update_recipe: user='{}', id='{}'", user.id, id);
+    info!(
+        "API update_recipe: user='{}', id='{}'",
+        user_log_label(&user.id),
+        id
+    );
 
     let lookup_id = id.clone();
     let existing = blocking(move || storage::read_recipe(&lookup_id))
@@ -1103,7 +1117,11 @@ async fn bulk_update_recipes(
 }
 
 async fn delete_recipe(user: CurrentUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    info!("API delete_recipe: user='{}', id='{}'", user.id, id);
+    info!(
+        "API delete_recipe: user='{}', id='{}'",
+        user_log_label(&user.id),
+        id
+    );
     let lookup_id = id.clone();
     let existing = blocking(move || storage::read_recipe(&lookup_id))
         .await?
@@ -1163,7 +1181,11 @@ async fn save_recipe_notes_api(
     Json(payload): Json<SaveNotesRequest>,
 ) -> ApiResult<Json<NotesResponse>> {
     check_len("notes", &payload.notes, MAX_NOTES_LEN)?;
-    info!("API save_recipe_notes: user='{}', id='{}'", user.id, id);
+    info!(
+        "API save_recipe_notes: user='{}', id='{}'",
+        user_log_label(&user.id),
+        id
+    );
     load_viewable_recipe(&user, &id).await?;
 
     let notes = payload.notes;
@@ -1196,7 +1218,11 @@ async fn import_recipe(
     if req.url.trim().is_empty() {
         return Err(bad_request("'url' must not be empty"));
     }
-    info!("API import_recipe: user='{}', url='{}'", user.id, req.url);
+    info!(
+        "API import_recipe: user='{}', url='{}'",
+        user_log_label(&user.id),
+        req.url
+    );
     check_len("url", &req.url, MAX_URL_LEN)?;
 
     match crate::importer::import_recipe_from_url(&req.url).await {
@@ -1315,7 +1341,7 @@ async fn generate_shopping_list(
 }
 
 async fn get_shopping_list(user: CurrentUser) -> ApiResult<impl IntoResponse> {
-    info!("API get_shopping_list: user='{}'", user.id);
+    info!("API get_shopping_list: user='{}'", user_log_label(&user.id));
     // An empty list is a valid state, so return `[]` rather than 404.
     let scope_id = storage::resolve_household_scope(&user.id);
     let items = blocking(move || storage::read_shopping_list(&scope_id))
@@ -1350,7 +1376,10 @@ async fn update_shopping_list(
 }
 
 async fn clear_shopping_list(user: CurrentUser) -> ApiResult<StatusCode> {
-    info!("API clear_shopping_list: user='{}'", user.id);
+    info!(
+        "API clear_shopping_list: user='{}'",
+        user_log_label(&user.id)
+    );
     let scope_id = storage::resolve_household_scope(&user.id);
     blocking(move || storage::delete_shopping_list(&scope_id))
         .await?
@@ -1724,7 +1753,7 @@ fn normalize_day_of_week(day: Option<&str>) -> ApiResult<Option<String>> {
 }
 
 async fn get_meal_plan(user: CurrentUser) -> ApiResult<impl IntoResponse> {
-    info!("API get_meal_plan: user_id='{}'", user.id);
+    info!("API get_meal_plan: user='{}'", user_log_label(&user.id));
     let viewer = user.clone();
     let items = blocking(move || {
         let scope_id = storage::resolve_household_scope(&viewer.id);
@@ -1991,7 +2020,7 @@ pub async fn get_current_user_api(
 }
 
 pub async fn export_user_data_api(user: CurrentUser) -> ApiResult<Response> {
-    info!("API export_user_data: user_id='{}'", user.id);
+    info!("API export_user_data: user='{}'", user_log_label(&user.id));
     let data = blocking(move || storage::export_user_data(&user.id))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to export user data: {e}")))?;
@@ -2797,7 +2826,10 @@ pub async fn admin_update_settings(
     }
     save_opt("google_redirect_uri", payload.google_redirect_uri)?;
 
-    info!("Admin {} updated OIDC/system settings", user.id);
+    info!(
+        "Admin {} updated OIDC/system settings",
+        user_log_label(&user.id)
+    );
     record_audit(
         &user,
         "settings.oidc_update",
@@ -3050,7 +3082,11 @@ pub async fn admin_delete_backup(
     if !deleted {
         return Err(ApiError::NotFound);
     }
-    info!("Admin {} deleted backup {}", user.id, filename);
+    info!(
+        "Admin {} deleted backup {}",
+        user_log_label(&user.id),
+        filename
+    );
     record_audit(&user, "backup.delete", format!("Deleted backup {filename}")).await;
     Ok(Json(serde_json::json!({ "success": true })))
 }

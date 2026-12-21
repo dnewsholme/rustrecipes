@@ -2473,8 +2473,10 @@ pub fn list_audit_logs(limit: usize) -> Vec<AuditLogEntry> {
         [],
     );
     let mut stmt = match conn.prepare(
-        "SELECT id, timestamp, actor_id, actor_email, action, details \
-         FROM audit_log ORDER BY id DESC LIMIT ?1",
+        "SELECT id, timestamp, actor_id, actor_email, action, details FROM ( \
+             SELECT id, timestamp, actor_id, actor_email, action, details \
+             FROM audit_log ORDER BY id DESC LIMIT ?1 \
+         ) ORDER BY id ASC",
     ) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
