@@ -3,7 +3,10 @@
   "name": "RustRecipes",
   "short_name": "RustRecipes",
   "description": "Fast, modern recipe manager with unit conversions, scaling, meal planning, and timers.",
-  "categories": ["food", "lifestyle"],
+  "categories": [
+    "food",
+    "lifestyle"
+  ],
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -41,21 +44,39 @@
       "short_name": "Shopping",
       "description": "Open your shared shopping list",
       "url": "./shopping-list",
-      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     },
     {
       "name": "Meal Plan",
       "short_name": "Meal Plan",
       "description": "View your weekly meal plan",
       "url": "./meal-plan",
-      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     },
     {
       "name": "Cooking Temps",
       "short_name": "Temps",
       "description": "Quick meat temperature reference",
       "url": "./temps",
-      "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }]
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ],
   "share_target": {
