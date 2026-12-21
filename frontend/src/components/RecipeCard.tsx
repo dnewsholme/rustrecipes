@@ -1,5 +1,5 @@
 import React from 'react';
-import { Star, Clock, Utensils } from 'lucide-react';
+import { Star, Clock, Utensils, Users } from 'lucide-react';
 import type { Recipe } from '../types';
 import { resolveMediaUrl, resolveThumbUrl, getAppBase } from '../api';
 
@@ -179,6 +179,45 @@ export const RecipeCard: React.FC<RecipeCardProps> = React.memo(({
             )}
             {recipe.servings && (
               <span>{recipe.servings} servings</span>
+            )}
+            {recipe.shared_with_me && (
+              <span
+                className="badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  fontSize: '0.72rem',
+                  background: 'rgba(99, 102, 241, 0.14)',
+                  color: '#818cf8',
+                }}
+                title="Shared directly with you"
+              >
+                <Users size={11} /> Shared
+              </span>
+            )}
+            {recipe.avg_rating != null && recipe.avg_rating > 0 && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.2rem',
+                  color: '#f59e0b',
+                  fontWeight: 600,
+                }}
+                title={`Average rating ${recipe.avg_rating.toFixed(1)} / 5`}
+              >
+                <Star size={12} fill="#f59e0b" />
+                {recipe.avg_rating.toFixed(1)}
+              </span>
+            )}
+            {recipe.cook_count != null && recipe.cook_count > 0 && (
+              <span
+                style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}
+                title={`Made ${recipe.cook_count} ${recipe.cook_count === 1 ? 'time' : 'times'}`}
+              >
+                Made {recipe.cook_count}×
+              </span>
             )}
           </div>
 

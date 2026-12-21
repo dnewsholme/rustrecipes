@@ -3524,6 +3524,16 @@ pub struct CookLogEntry {
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
+pub struct RecentCookLogEntry {
+    pub id: String,
+    pub recipe_id: String,
+    pub recipe_title: String,
+    pub rating: Option<i32>,
+    pub note: String,
+    pub made_at: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct RecipeCookSummary {
     pub recipe_id: String,
     pub cook_count: usize,
@@ -3578,6 +3588,37 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
             id: row.get(0)?,
             recipe_id: row.get(1)?,
             user_id: row.get(2)?,
+            rating: row.get(3)?,
+            note: row.get(4)?,
+            made_at: row.get(5)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEntry> {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let mut stmt = match conn.prepare(
+        "SELECT c.id, c.recipe_id, COALESCE(r.title, c.recipe_id), c.rating, c.note, c.made_at \
+         FROM recipe_cook_log c \
+         LEFT JOIN recipes r ON r.id = c.recipe_id \
+         WHERE c.user_id = ?1 \
+         ORDER BY c.made_at DESC \
+         LIMIT ?2",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map(rusqlite::params![user_id, limit as i64], |row| {
+        Ok(RecentCookLogEntry {
+            id: row.get(0)?,
+            recipe_id: row.get(1)?,
+            recipe_title: row.get(2)?,
             rating: row.get(3)?,
             note: row.get(4)?,
             made_at: row.get(5)?,

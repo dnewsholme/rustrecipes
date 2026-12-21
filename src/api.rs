@@ -172,6 +172,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
             delete(delete_recipe_user_share_api),
         )
         .route("/share/{token}", get(get_shared_recipe_api))
+        .route("/cook-log", get(list_recent_cook_logs_api))
         .route(
             "/recipes/{id}/cook-log",
             get(list_cook_log_api).post(add_cook_log_api),
@@ -688,13 +689,18 @@ async fn get_recipe(
         return Err(ApiError::Forbidden);
     }
 
-    let converted = crate::conversions::convert_recipe(
+    let mut converted = crate::conversions::convert_recipe(
         recipe,
         query.unit.as_deref(),
         query.temp.as_deref(),
         query.scale,
         query.bakers.unwrap_or(false),
     );
+    if user.is_some() && !converted.owner_id.is_empty() && converted.owner_email.is_none() {
+        let oid = converted.owner_id.clone();
+        converted.owner_email =
+            blocking(move || storage::find_user_by_id(&oid).map(|u| u.email)).await?;
+    }
     Ok(Json(converted))
 }
 
@@ -3158,6 +3164,21 @@ async fn delete_recipe_user_share_api(
 struct AddCookLogRequest {
     rating: Option<i32>,
     note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RecentCookLogQuery {
+    limit: Option<usize>,
+}
+
+async fn list_recent_cook_logs_api(
+    user: CurrentUser,
+    Query(query): Query<RecentCookLogQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let limit = query.limit.unwrap_or(30).clamp(1, 100);
+    let entries = blocking(move || storage::list_recent_cook_logs(&uid, limit)).await?;
+    Ok(Json(serde_json::json!({ "entries": entries })))
 }
 
 async fn list_cook_log_api(

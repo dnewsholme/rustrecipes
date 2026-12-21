@@ -126,6 +126,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [savingJobId, setSavingJobId] = useState<string | null>(null);
+  const [jobSearch, setJobSearch] = useState('');
+  const [jobDurations, setJobDurations] = useState<Record<string, number>>({});
 
   const showNotice = (type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
@@ -1549,18 +1551,50 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       )}
 
       {/* Scheduled Jobs Tab */}
-      {activeTab === 'jobs' && (
+      {activeTab === 'jobs' && (() => {
+        const enabledCount = jobs.filter((j) => j.enabled).length;
+        const errorCount = jobs.filter((j) => j.last_status && j.last_status !== 'ok').length;
+        const q = jobSearch.trim().toLowerCase();
+        const visibleJobs = q
+          ? jobs.filter(
+              (j) =>
+                j.name.toLowerCase().includes(q) ||
+                j.description.toLowerCase().includes(q) ||
+                j.id.toLowerCase().includes(q)
+            )
+          : jobs;
+        return (
         <div style={{ display: 'grid', gap: '1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
-            <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
-              <RefreshCw size={14} /> Refresh
-            </button>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
+              <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                {jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} · {enabledCount} enabled ·{' '}
+                <span style={{ color: errorCount > 0 ? 'var(--danger)' : undefined }}>
+                  {errorCount} {errorCount === 1 ? 'error' : 'errors'}
+                </span>
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <input
+                type="search"
+                className="input"
+                placeholder="Filter jobs..."
+                value={jobSearch}
+                onChange={(e) => setJobSearch(e.target.value)}
+                style={{ width: 200, padding: '0.35rem 0.65rem', fontSize: '0.84rem' }}
+              />
+              <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
+                <RefreshCw size={14} /> Refresh
+              </button>
+            </div>
           </div>
-          {jobs.length === 0 ? (
-            <div style={cardStyle}>No scheduled jobs registered.</div>
+          {visibleJobs.length === 0 ? (
+            <div style={cardStyle}>
+              {jobs.length === 0 ? 'No scheduled jobs registered.' : 'No scheduled jobs match your filter.'}
+            </div>
           ) : (
-            jobs.map((job) => (
+            visibleJobs.map((job) => (
               <div key={job.id} style={{ ...cardStyle, display: 'grid', gap: '0.85rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -1596,9 +1630,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     disabled={runningJobId === job.id}
                     onClick={async () => {
                       setRunningJobId(job.id);
+                      const started = performance.now();
                       try {
                         await api.runAdminJob(job.id);
-                        showNotice('ok', `Job "${job.name}" completed.`);
+                        const elapsedMs = Math.round(performance.now() - started);
+                        setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
+                        showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
                         loadJobs();
                       } catch (e: any) {
                         showNotice('err', e.message || 'Job failed');
@@ -1624,6 +1661,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
                     </strong>
                   </div>
+                  {jobDurations[job.id] != null && (
+                    <div style={{ color: 'var(--success, #10b981)' }}>
+                      Last manual run: <strong>{jobDurations[job.id]}ms</strong>
+                    </div>
+                  )}
                 </div>
 
                 {job.last_error && (
@@ -1696,7 +1738,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             ))
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* About Tab */}
       {activeTab === 'about' && (

@@ -10,8 +10,10 @@ import {
   Plus,
   GripVertical,
   Users,
+  Clock,
+  Star,
 } from 'lucide-react';
-import type { MealPlanItem, Recipe } from '../types';
+import type { MealPlanItem, Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveMediaUrl } from '../api';
 
 export const DAYS_OF_WEEK = [
@@ -53,6 +55,8 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const [hhName, setHhName] = useState('');
   const [hhCode, setHhCode] = useState('');
   const [hhError, setHhError] = useState<string | null>(null);
+  const [recentCooks, setRecentCooks] = useState<RecentCookLogEntry[]>([]);
+  const [showRecentCooks, setShowRecentCooks] = useState(false);
   const [batchMultipliers, setBatchMultipliers] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(localStorage.getItem('meal_plan_multipliers') || '{}');
@@ -111,6 +115,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   useEffect(() => {
     loadMeals();
     api.getHousehold().then((res) => setHousehold(res.household)).catch(() => {});
+    api.getRecentCookLogs(20).then((res) => setRecentCooks(res.entries || [])).catch(() => {});
   }, []);
 
   const handleManualMealChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -782,6 +787,110 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
           })}
         </div>
       </div>
+
+      {/* Recently Made Cook History Timeline */}
+      <section
+        id="recent-cooks-section"
+        style={{
+          marginTop: '1.5rem',
+          padding: '1rem 1.15rem',
+          borderRadius: 'var(--radius-lg)',
+          border: '1px solid var(--border)',
+          background: 'var(--bg-secondary)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            cursor: 'pointer',
+          }}
+          onClick={() => setShowRecentCooks((v) => !v)}
+        >
+          <h2
+            style={{
+              fontSize: '0.95rem',
+              fontWeight: 700,
+              margin: 0,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+            }}
+          >
+            <Clock size={16} />
+            <span>Recently Made</span>
+            <span className="badge" style={{ fontSize: '0.72rem' }}>
+              {recentCooks.length}
+            </span>
+          </h2>
+          <button type="button" className="btn btn-ghost btn-sm">
+            {showRecentCooks ? 'Hide' : 'Show'}
+          </button>
+        </div>
+
+        {showRecentCooks && (
+          <div style={{ marginTop: '0.85rem', display: 'grid', gap: '0.6rem' }}>
+            {recentCooks.length === 0 ? (
+              <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                No cook logs yet. Mark a planned meal as made or log a cook on any recipe!
+              </div>
+            ) : (
+              recentCooks.map((entry) => (
+                <div
+                  key={entry.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: 'var(--radius-md)',
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-primary)',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => onSelectRecipe(entry.recipe_id)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: 'var(--text-primary)',
+                          fontWeight: 600,
+                          fontSize: '0.9rem',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        {entry.recipe_title}
+                      </button>
+                      {entry.rating != null && entry.rating > 0 && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem', color: '#f59e0b', fontSize: '0.8rem', fontWeight: 600 }}>
+                          <Star size={12} fill="#f59e0b" />
+                          {entry.rating}/5
+                        </span>
+                      )}
+                    </div>
+                    {entry.note && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        {entry.note}
+                      </div>
+                    )}
+                  </div>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', flexShrink: 0 }}>
+                    {new Date(entry.made_at * 1000).toLocaleDateString()}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

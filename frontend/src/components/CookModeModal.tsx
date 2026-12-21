@@ -4,11 +4,12 @@ import type { Recipe } from '../types';
 
 interface CookModeModalProps {
   recipe: Recipe;
+  scale?: number;
   onClose: () => void;
   onStartTimer: (label: string, minutes: number) => void;
 }
 
-export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, onClose, onStartTimer }) => {
+export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1, onClose, onStartTimer }) => {
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
@@ -147,9 +148,16 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, onClose, o
         paddingBottom: '1rem',
         borderBottom: '1px solid var(--border)',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
           <div>
-            <span className="badge badge-accent" style={{ marginBottom: '0.25rem' }}>COOK MODE</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.25rem' }}>
+              <span className="badge badge-accent">COOK MODE</span>
+              {scale !== 1 && (
+                <span className="badge" style={{ background: 'rgba(99, 102, 241, 0.14)', color: '#818cf8' }}>
+                  Scaled {scale}×{recipe.servings ? ` (${recipe.servings} servings)` : ''}
+                </span>
+              )}
+            </div>
             <h2 style={{ fontSize: '1.4rem', fontWeight: 800 }}>{recipe.title}</h2>
           </div>
           <div

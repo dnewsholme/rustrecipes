@@ -678,6 +678,10 @@ export const api = {
     return request<{ entries: any[] }>(`/recipes/${encodeURIComponent(id)}/cook-log`);
   },
 
+  async getRecentCookLogs(limit = 30): Promise<{ entries: import('./types').RecentCookLogEntry[] }> {
+    return request<{ entries: import('./types').RecentCookLogEntry[] }>(`/cook-log?limit=${limit}`);
+  },
+
   async addCookLog(id: string, rating: number | null, note: string): Promise<any> {
     return request<any>(`/recipes/${encodeURIComponent(id)}/cook-log`, {
       method: 'POST',

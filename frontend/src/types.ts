@@ -259,3 +259,12 @@ export interface CreatedApiToken {
   token_prefix: string;
   created_at: string;
 }
+
+export interface RecentCookLogEntry {
+  id: string;
+  recipe_id: string;
+  recipe_title: string;
+  rating?: number | null;
+  note: string;
+  made_at: number;
+}

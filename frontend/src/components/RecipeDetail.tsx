@@ -588,6 +588,28 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       </div>
 
       {/* Share Link Feedback Banner (#3) - immediately visible below action bar */}
+      {auth.user && auth.user.id !== recipe.owner_id && recipe.owner_email && (
+        <div
+          id="shared-recipe-banner"
+          style={{
+            padding: '0.65rem 1rem',
+            borderRadius: '10px',
+            border: '1px solid rgba(99, 102, 241, 0.3)',
+            background: 'rgba(99, 102, 241, 0.08)',
+            color: 'var(--text-primary)',
+            fontSize: '0.86rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <span>
+            Shared by <strong>{recipe.owner_email}</strong>
+            {!canModify ? ' — read-only view' : ''}
+          </span>
+        </div>
+      )}
+
       {shareError && (
         <div
           className="card no-print"
@@ -922,6 +944,24 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 {s}x
               </button>
             ))}
+            {scale !== 1 && (
+              <button
+                type="button"
+                className="badge"
+                onClick={() => handleScaleChange(1)}
+                style={{
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: 'rgba(99, 102, 241, 0.14)',
+                  color: '#818cf8',
+                  fontSize: '0.75rem',
+                  padding: '0.25rem 0.55rem',
+                }}
+                title="Reset scaling to 1x"
+              >
+                Scaled to {recipe.servings ?? `${scale}×`} · Reset
+              </button>
+            )}
           </div>
 
           {/* Unit System */}
@@ -1553,6 +1593,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       {cookModeOpen && (
         <CookModeModal
           recipe={recipe}
+          scale={scale}
           onClose={() => setCookModeOpen(false)}
           onStartTimer={onStartTimer}
         />

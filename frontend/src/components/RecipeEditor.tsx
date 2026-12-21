@@ -28,6 +28,12 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
   const [imageUrl, setImageUrl] = useState(initialRecipe?.image || '');
   const [combustionUrl, setCombustionUrl] = useState(initialRecipe?.combustion_csv || '');
   const [isPublic, setIsPublic] = useState(initialRecipe?.is_public ?? true);
+  const [householdName, setHouseholdName] = useState<string | null>(null);
+  const [shareWithHousehold, setShareWithHousehold] = useState(false);
+
+  useEffect(() => {
+    api.getHousehold().then((res) => setHouseholdName(res.household?.name || null)).catch(() => {});
+  }, []);
 
   const [ingredientsText, setIngredientsText] = useState(
     initialRecipe?.ingredients?.join('\n') || ''
@@ -199,23 +205,29 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     };
 
     try {
+      let savedRecipe: Recipe;
       const editId = initialRecipe?.id?.trim();
       if (isEditing && editId) {
         try {
-          const updated = await api.updateRecipe(editId, input);
-          onSave(updated);
+          savedRecipe = await api.updateRecipe(editId, input);
         } catch (updateErr: any) {
           if (updateErr?.message?.toLowerCase().includes('not found')) {
-            const created = await api.createRecipe(input);
-            onSave(created);
+            savedRecipe = await api.createRecipe(input);
           } else {
             throw updateErr;
           }
         }
       } else {
-        const created = await api.createRecipe(input);
-        onSave(created);
+        savedRecipe = await api.createRecipe(input);
       }
+      if (shareWithHousehold && householdName) {
+        try {
+          await api.shareRecipeWithUser(savedRecipe.id, { share_with_household: true });
+        } catch (shareErr) {
+          console.error('Failed to share with household:', shareErr);
+        }
+      }
+      onSave(savedRecipe);
     } catch (err: any) {
       setError(err.message || 'Failed to save recipe');
     } finally {
@@ -528,7 +540,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
           </div>
 
           {/* Public Toggle */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', paddingTop: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap', paddingTop: '0.5rem' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.95rem' }}>
               <input
                 id="is_public"
@@ -539,6 +551,18 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
               />
               <span>Public Recipe (visible to visitors without logging in)</span>
             </label>
+            {householdName && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.95rem' }}>
+                <input
+                  id="share_with_household"
+                  type="checkbox"
+                  checked={shareWithHousehold}
+                  onChange={(e) => setShareWithHousehold(e.target.checked)}
+                  style={{ width: 18, height: 18, accentColor: 'var(--accent)' }}
+                />
+                <span>Share with household ({householdName})</span>
+              </label>
+            )}
           </div>
         </form>
       </div>

@@ -37,6 +37,7 @@ import {
   X,
   Search,
   Clock,
+  Users,
 } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -63,7 +64,7 @@ export const App: React.FC = () => {
   const [isTagsExpanded, setIsTagsExpanded] = useState<boolean>(false);
   const [tagSearch, setTagSearch] = useState('');
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
-  const [filterTab, setFilterTab] = useState<'all' | 'favorites' | 'mine'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'favorites' | 'mine' | 'shared'>('all');
   const [sortOrder, setSortOrder] = useState<'default' | 'recent' | 'rating' | 'least-recent'>('default');
   const [sharedRecipe, setSharedRecipe] = useState<Recipe | null>(null);
   const [sharedError, setSharedError] = useState<string | null>(null);
@@ -504,6 +505,7 @@ export const App: React.FC = () => {
     }
 
     if (filterTab === 'favorites' && !r.favorite) return false;
+    if (filterTab === 'shared' && !r.shared_with_me) return false;
     if (selectedTags.has('has-video') && !r.has_video && !r.video_url) return false;
     if (selectedTags.has('has-combustion') && !r.has_combustion && !r.combustion_csv) return false;
     if (selectedTags.has('is-favorite') && !r.favorite) return false;
@@ -668,6 +670,17 @@ export const App: React.FC = () => {
                   <Star size={14} fill={filterTab === 'favorites' ? '#fff' : 'none'} />
                   <span>Favorites</span>
                 </button>
+                {auth.user && (
+                  <button
+                    id="filter-tab-shared"
+                    onClick={() => setFilterTab('shared')}
+                    className={`btn btn-sm ${filterTab === 'shared' ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                  >
+                    <Users size={14} />
+                    <span>Shared with me</span>
+                  </button>
+                )}
                 <select
                   aria-label="Sort recipes"
                   className="input"
