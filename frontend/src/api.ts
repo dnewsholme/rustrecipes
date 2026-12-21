@@ -545,9 +545,10 @@ export const api = {
     });
   },
 
-  async testAdminGemini(): Promise<{ ok: boolean; message?: string; error?: string }> {
+  async testAdminGemini(model?: string): Promise<{ ok: boolean; message?: string; error?: string }> {
     return request('/admin/settings/gemini/test', {
       method: 'POST',
+      body: JSON.stringify({ model: model || undefined }),
     });
   },
 

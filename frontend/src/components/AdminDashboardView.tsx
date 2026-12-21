@@ -99,6 +99,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [smtpPasswordInput, setSmtpPasswordInput] = useState('');
   const [testingGemini, setTestingGemini] = useState(false);
+  const [geminiTestResult, setGeminiTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [geminiModels, setGeminiModels] = useState<Array<{ id: string; display_name: string }>>([]);
   const [loadingGeminiModels, setLoadingGeminiModels] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
@@ -1335,12 +1336,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     disabled={testingGemini}
                     onClick={async () => {
                       setTestingGemini(true);
+                      setGeminiTestResult(null);
                       try {
-                        const res = await api.testAdminGemini();
-                        if (res.ok) showNotice('ok', res.message || 'Gemini key is valid.');
-                        else showNotice('err', res.error || 'Gemini key test failed.');
+                        const res = await api.testAdminGemini(settings.gemini_model || undefined);
+                        if (res.ok) {
+                          const msg = res.message || 'Gemini key is valid.';
+                          setGeminiTestResult({ ok: true, text: msg });
+                          showNotice('ok', msg);
+                        } else {
+                          const msg = res.error || 'Gemini key test failed.';
+                          setGeminiTestResult({ ok: false, text: msg });
+                          showNotice('err', msg);
+                        }
                       } catch (e: any) {
-                        showNotice('err', e.message || 'Gemini key test failed.');
+                        const msg = e.message || 'Gemini key test failed.';
+                        setGeminiTestResult({ ok: false, text: msg });
+                        showNotice('err', msg);
                       } finally {
                         setTestingGemini(false);
                       }
@@ -1349,6 +1360,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     {testingGemini ? 'Testing...' : 'Test Gemini Key'}
                   </button>
                 </div>
+                {geminiTestResult && (
+                  <div
+                    role="status"
+                    style={{
+                      fontSize: '0.84rem',
+                      padding: '0.55rem 0.75rem',
+                      borderRadius: '8px',
+                      background: geminiTestResult.ok ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)',
+                      color: geminiTestResult.ok ? '#10b981' : '#ef4444',
+                      border: `1px solid ${geminiTestResult.ok ? 'rgba(16,185,129,0.35)' : 'rgba(239,68,68,0.35)'}`,
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {geminiTestResult.text}
+                  </div>
+                )}
               </div>
 
               {/* Email (SMTP) Configuration */}

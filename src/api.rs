@@ -2926,11 +2926,20 @@ pub async fn admin_list_gemini_models(user: CurrentUser) -> ApiResult<Json<serde
     }
 }
 
-pub async fn admin_test_gemini(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+#[derive(Deserialize, Default)]
+pub struct TestGeminiPayload {
+    pub model: Option<String>,
+}
+
+pub async fn admin_test_gemini(
+    user: CurrentUser,
+    payload: Option<Json<TestGeminiPayload>>,
+) -> ApiResult<Json<serde_json::Value>> {
     if !user.is_admin {
         return Err(ApiError::Forbidden);
     }
-    match crate::importer::test_gemini_api_key().await {
+    let model = payload.and_then(|p| p.0.model);
+    match crate::importer::test_gemini_api_key(model.as_deref()).await {
         Ok(msg) => Ok(Json(serde_json::json!({
             "ok": true,
             "message": msg,
