@@ -313,6 +313,54 @@ body {
   overflow-x: clip;
 }
 
+/* Hover-over info tooltips for Admin & User Settings */
+.setting-help {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: help;
+  vertical-align: middle;
+  margin-left: 0.3rem;
+}
+
+.setting-help:hover,
+.setting-help:focus-visible {
+  color: var(--accent);
+}
+
+.setting-help-bubble {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(260px, 78vw);
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+  z-index: 1200;
+}
+
+.setting-help:hover .setting-help-bubble,
+.setting-help:focus-visible .setting-help-bubble {
+  opacity: 1;
+  visibility: visible;
+}
+
 @media (min-width: 900px) {
   .show-when-sidebar {
     display: flex !important;

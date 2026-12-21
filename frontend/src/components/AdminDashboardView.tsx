@@ -38,7 +38,16 @@ import type {
 } from '../types';
 import { api } from '../api';
 
-type AdminTab = 'overview' | 'users' | 'oidc' | 'logs' | 'exports' | 'jobs' | 'mcp' | 'about';
+type AdminTab = 'overview' | 'users' | 'oidc' | 'integrations' | 'site' | 'logs' | 'exports' | 'jobs' | 'mcp' | 'about';
+
+const SettingHelp: React.FC<{ text: string }> = ({ text }) => (
+  <span className="setting-help" tabIndex={0} aria-label={text}>
+    <Info size={13} />
+    <span className="setting-help-bubble" role="tooltip">
+      {text}
+    </span>
+  </span>
+);
 
 interface AdminDashboardViewProps {
   currentUser: User | null;
@@ -289,7 +298,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (activeTab === 'overview') loadTagsList();
     if (activeTab === 'mcp') loadMcpExtras();
     if (activeTab === 'users') loadUsers();
-    if (activeTab === 'oidc') {
+    if (activeTab === 'oidc' || activeTab === 'site') {
+      loadSettings();
+    }
+    if (activeTab === 'integrations') {
       loadSettings();
       loadGeminiModels(false);
     }
@@ -535,6 +547,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { id: 'overview', label: 'Overview', icon: <Activity size={16} /> },
     { id: 'users', label: 'Users', icon: <Users size={16} /> },
     { id: 'oidc', label: 'OIDC & Auth', icon: <KeyRound size={16} /> },
+    { id: 'integrations', label: 'AI & Email', icon: <Sparkles size={16} /> },
+    { id: 'site', label: 'Site Settings', icon: <Shield size={16} /> },
     { id: 'logs', label: 'Logs', icon: <ScrollText size={16} /> },
     { id: 'exports', label: 'Exports & Backups', icon: <Database size={16} /> },
     { id: 'jobs', label: 'Scheduled Jobs', icon: <Clock size={16} /> },
@@ -1165,10 +1179,78 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
 
-              {/* Gemini AI Configuration */}
+              {/* Registration & Access Control */}
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Registration &amp; Access Control</h4>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.allow_registration !== false}
+                    onChange={(e) => setSettings({ ...settings, allow_registration: e.target.checked })}
+                  />
+                  <span>
+                    Allow public self-registration
+                    <SettingHelp text="When disabled, only admins can create local accounts (OIDC/SSO sign-ins still work)." />
+                  </span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.require_login)}
+                    onChange={(e) => setSettings({ ...settings, require_login: e.target.checked })}
+                  />
+                  <span>
+                    Private-instance mode
+                    <SettingHelp text="Requires users to sign in before viewing any recipes, even ones marked public." />
+                  </span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.sso_only_mode)}
+                    onChange={(e) => setSettings({ ...settings, sso_only_mode: e.target.checked })}
+                  />
+                  <span>
+                    SSO-only mode
+                    <SettingHelp text="Blocks local email/password login whenever OIDC or Google OAuth is configured." />
+                  </span>
+                </label>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    Allowed Signup Domains (optional)
+                    <SettingHelp text="Comma-separated list of email domains allowed to register (e.g. example.com). Leave blank to allow any domain." />
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.allowed_signup_domains || ''}
+                    onChange={(e) => setSettings({ ...settings, allowed_signup_domains: e.target.value })}
+                    placeholder="example.com, family.org"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={savingOidc}>
+                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save Auth Settings'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div>Loading authentication settings...</div>
+          )}
+        </div>
+      )}
+
+      {/* AI & Email Tab */}
+      {activeTab === 'integrations' && (
+        <div className="admin-tab-grid">
+          {settings ? (
+            <form onSubmit={handleSaveOidc} style={{ ...cardStyle, display: 'grid', gap: '1.25rem' }}>
+              {/* Gemini AI Configuration */}
+              <div style={{ display: 'grid', gap: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Gemini AI Configuration</h4>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Gemini AI Configuration</h3>
                   <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                     {settings.gemini_api_key_configured
                       ? `Configured (${settings.gemini_api_key_masked})`
@@ -1180,6 +1262,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                       Gemini API Key {settings.gemini_api_key_configured ? `(saved: ${settings.gemini_api_key_masked})` : ''}
+                      <SettingHelp text="Used for AI recipe imports from URLs, text, YouTube transcripts, and cookbook photos. Overrides GEMINI_API_KEY env var." />
                     </label>
                     <input
                       id="admin-gemini-api-key-input"
@@ -1194,6 +1277,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.15rem' }}>
                       <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                         Gemini Model {geminiModels.length > 0 ? `(${geminiModels.length} live)` : ''}
+                        <SettingHelp text="Fetched directly from Gemini's /v1beta/models API. Automatically falls back if the primary model returns 503." />
                       </label>
                       <button
                         type="button"
@@ -1265,15 +1349,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     {testingGemini ? 'Testing...' : 'Test Gemini Key'}
                   </button>
                 </div>
-                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                  Used for AI recipe extraction from URLs, text, YouTube transcripts, and cookbook photos. Overrides the <code>GEMINI_API_KEY</code> environment variable immediately.
-                </p>
               </div>
 
               {/* Email (SMTP) Configuration */}
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Email (SMTP) Configuration</h4>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Email (SMTP) Configuration</h3>
                   {settings.smtp_env_configured && (
                     <span className="badge" style={{ fontSize: '0.72rem' }}>Env fallback detected</span>
                   )}
@@ -1286,7 +1367,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     checked={Boolean(settings.smtp_enabled)}
                     onChange={(e) => setSettings({ ...settings, smtp_enabled: e.target.checked })}
                   />
-                  Enable SMTP Email Delivery
+                  <span>
+                    Enable SMTP Email Delivery
+                    <SettingHelp text="Turns outbound SMTP email on or off globally." />
+                  </span>
                 </label>
 
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
@@ -1296,12 +1380,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     checked={settings.welcome_email_enabled !== false}
                     onChange={(e) => setSettings({ ...settings, welcome_email_enabled: e.target.checked })}
                   />
-                  Send Welcome Email on Registration
+                  <span>
+                    Send Welcome Email on Registration
+                    <SettingHelp text="Sends a welcome email in the background whenever a new user registers or signs in for the first time via OAuth/OIDC." />
+                  </span>
                 </label>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Host</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      SMTP Host
+                      <SettingHelp text="Hostname or IP of your SMTP mail relay (e.g. smtp.gmail.com, smtp.brevo.com)." />
+                    </label>
                     <input
                       id="admin-smtp-host"
                       type="text"
@@ -1312,7 +1402,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Port</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      SMTP Port
+                      <SettingHelp text="Usually 587 for STARTTLS, 465 for implicit TLS/SSL, or 25/1025 for plain relays." />
+                    </label>
                     <input
                       id="admin-smtp-port"
                       type="text"
@@ -1323,7 +1416,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Encryption / TLS</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Encryption / TLS
+                      <SettingHelp text="Must match your SMTP server's port requirement (STARTTLS on 587, TLS/SSL on 465)." />
+                    </label>
                     <select
                       id="admin-smtp-tls"
                       value={settings.smtp_tls || 'starttls'}
@@ -1336,7 +1432,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Username</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      SMTP Username
+                      <SettingHelp text="Leave blank if your internal SMTP relay does not require authentication." />
+                    </label>
                     <input
                       id="admin-smtp-user"
                       type="text"
@@ -1349,6 +1448,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                       SMTP Password {settings.smtp_password_configured ? `(saved: ${settings.smtp_password_masked})` : ''}
+                      <SettingHelp text="Stored securely in SQLite. Leave blank to keep the existing saved password." />
                     </label>
                     <input
                       id="admin-smtp-password"
@@ -1360,7 +1460,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>From Email</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      From Email
+                      <SettingHelp text="Sender email address shown in the From header of outgoing emails." />
+                    </label>
                     <input
                       id="admin-smtp-from-email"
                       type="email"
@@ -1371,7 +1474,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>From Name</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      From Name
+                      <SettingHelp text="Friendly sender display name (also used in welcome email subjects)." />
+                    </label>
                     <input
                       id="admin-smtp-from-name"
                       type="text"
@@ -1413,113 +1519,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
 
-              {/* Registration & Access Control */}
-              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
-                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Registration &amp; Access Control</h4>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={settings.allow_registration !== false}
-                    onChange={(e) => setSettings({ ...settings, allow_registration: e.target.checked })}
-                  />
-                  Allow public self-registration
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.require_login)}
-                    onChange={(e) => setSettings({ ...settings, require_login: e.target.checked })}
-                  />
-                  Private-instance mode (require login to view recipes)
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.sso_only_mode)}
-                    onChange={(e) => setSettings({ ...settings, sso_only_mode: e.target.checked })}
-                  />
-                  SSO-only mode (disable local password login when OIDC/Google is enabled)
-                </label>
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Allowed Signup Domains (comma-separated, optional)</label>
-                  <input
-                    type="text"
-                    value={settings.allowed_signup_domains || ''}
-                    onChange={(e) => setSettings({ ...settings, allowed_signup_domains: e.target.value })}
-                    placeholder="example.com, family.org"
-                    style={inputStyle}
-                  />
-                </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={savingOidc}>
+                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save AI & Email Settings'}
+                </button>
               </div>
+            </form>
+          ) : (
+            <div>Loading integration settings...</div>
+          )}
+        </div>
+      )}
 
-              {/* Security, Rate Limits & Defaults */}
-              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
-                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Security, Rate Limits &amp; Defaults</h4>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+      {/* Site Settings Tab */}
+      {activeTab === 'site' && (
+        <div className="admin-tab-grid">
+          {settings ? (
+            <form onSubmit={handleSaveOidc} style={{ ...cardStyle, display: 'grid', gap: '1.25rem' }}>
+              {/* Branding & Announcements */}
+              <div style={{ display: 'grid', gap: '0.75rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Branding &amp; Announcements</h3>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Share Link Expiry (days)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={settings.share_default_expiry_days ?? 7}
-                      onChange={(e) => setSettings({ ...settings, share_default_expiry_days: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Session Lifetime (days)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={settings.session_lifetime_days ?? 30}
-                      onChange={(e) => setSettings({ ...settings, session_lifetime_days: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Auth Rate Limit (/min)</label>
-                    <input
-                      type="number"
-                      min={5}
-                      max={1000}
-                      value={settings.rate_limit_auth_per_min ?? 30}
-                      onChange={(e) => setSettings({ ...settings, rate_limit_auth_per_min: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>API Rate Limit (/min)</label>
-                    <input
-                      type="number"
-                      min={10}
-                      max={5000}
-                      value={settings.rate_limit_api_per_min ?? 120}
-                      onChange={(e) => setSettings({ ...settings, rate_limit_api_per_min: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>MCP Rate Limit (/min)</label>
-                    <input
-                      type="number"
-                      min={5}
-                      max={2000}
-                      value={settings.rate_limit_mcp_per_min ?? 60}
-                      onChange={(e) => setSettings({ ...settings, rate_limit_mcp_per_min: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Branding & Operations */}
-              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
-                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Branding &amp; Operations</h4>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Site Title / App Name</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Site Title / App Name
+                      <SettingHelp text="Displayed in the browser tab title and outgoing emails." />
+                    </label>
                     <input
                       type="text"
                       value={settings.site_title || 'RustRecipes'}
@@ -1529,18 +1554,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Backup Retention Count</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={settings.job_sqlite_backup_retention ?? 7}
-                      onChange={(e) => setSettings({ ...settings, job_sqlite_backup_retention: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Runtime Log Level</label>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Runtime Log Level
+                      <SettingHelp text="Takes effect immediately without restarting the server." />
+                    </label>
                     <select
                       value={settings.runtime_log_level || 'INFO'}
                       onChange={(e) => setSettings({ ...settings, runtime_log_level: e.target.value })}
@@ -1553,42 +1570,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <option value="TRACE">TRACE</option>
                     </select>
                   </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Max Upload Size (MB)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={200}
-                      value={settings.max_upload_size_mb ?? 20}
-                      onChange={(e) => setSettings({ ...settings, max_upload_size_mb: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Thumbnail Width (px)</label>
-                    <input
-                      type="number"
-                      min={160}
-                      max={1600}
-                      value={settings.thumbnail_width_px ?? 480}
-                      onChange={(e) => setSettings({ ...settings, thumbnail_width_px: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Thumbnail Quality (30-100)</label>
-                    <input
-                      type="number"
-                      min={30}
-                      max={100}
-                      value={settings.thumbnail_quality ?? 80}
-                      onChange={(e) => setSettings({ ...settings, thumbnail_quality: Number(e.target.value) })}
-                      style={inputStyle}
-                    />
-                  </div>
                 </div>
                 <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Announcement / Maintenance Banner (optional)</label>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    Announcement / Maintenance Banner (optional)
+                    <SettingHelp text="When non-empty, displays a banner across the top of the app for all users." />
+                  </label>
                   <input
                     type="text"
                     value={settings.maintenance_banner || ''}
@@ -1597,8 +1584,88 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     style={inputStyle}
                   />
                 </div>
+              </div>
+
+              {/* Security, Rate Limits & Defaults */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Security, Rate Limits &amp; Defaults</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Share Link Expiry (days)
+                      <SettingHelp text="Default lifetime applied when creating a new private recipe share link." />
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={settings.share_default_expiry_days ?? 7}
+                      onChange={(e) => setSettings({ ...settings, share_default_expiry_days: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Session Lifetime (days)
+                      <SettingHelp text="How long login and OIDC sessions stay valid before requiring sign-in again." />
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={settings.session_lifetime_days ?? 30}
+                      onChange={(e) => setSettings({ ...settings, session_lifetime_days: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Auth Rate Limit (/min)
+                      <SettingHelp text="Maximum login/auth requests per minute per client IP." />
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={1000}
+                      value={settings.rate_limit_auth_per_min ?? 30}
+                      onChange={(e) => setSettings({ ...settings, rate_limit_auth_per_min: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      API Rate Limit (/min)
+                      <SettingHelp text="Maximum REST API requests per minute per client IP." />
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={5000}
+                      value={settings.rate_limit_api_per_min ?? 120}
+                      onChange={(e) => setSettings({ ...settings, rate_limit_api_per_min: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      MCP Rate Limit (/min)
+                      <SettingHelp text="Maximum MCP JSON-RPC requests per minute per client IP." />
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={2000}
+                      value={settings.rate_limit_mcp_per_min ?? 60}
+                      onChange={(e) => setSettings({ ...settings, rate_limit_mcp_per_min: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
                 <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>CORS Allowed Origins (comma-separated, optional)</label>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    CORS Allowed Origins (optional)
+                    <SettingHelp text="Comma-separated list of external browser origins allowed to call the API." />
+                  </label>
                   <input
                     type="text"
                     value={settings.cors_allowed_origins || ''}
@@ -1609,14 +1676,77 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
 
+              {/* Storage & Media Optimization */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Storage &amp; Media Optimization</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Backup Retention Count
+                      <SettingHelp text="Number of automated SQLite backups kept by the scheduled backup job." />
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={settings.job_sqlite_backup_retention ?? 7}
+                      onChange={(e) => setSettings({ ...settings, job_sqlite_backup_retention: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Max Upload Size (MB)
+                      <SettingHelp text="Maximum size allowed for recipe image and CSV uploads." />
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={settings.max_upload_size_mb ?? 20}
+                      onChange={(e) => setSettings({ ...settings, max_upload_size_mb: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Thumbnail Width (px)
+                      <SettingHelp text="Target pixel width for generated card thumbnails." />
+                    </label>
+                    <input
+                      type="number"
+                      min={160}
+                      max={1600}
+                      value={settings.thumbnail_width_px ?? 480}
+                      onChange={(e) => setSettings({ ...settings, thumbnail_width_px: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Thumbnail Quality (30-100)
+                      <SettingHelp text="WebP/JPEG compression quality for card thumbnails (higher = sharper, larger files)." />
+                    </label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={100}
+                      value={settings.thumbnail_quality ?? 80}
+                      onChange={(e) => setSettings({ ...settings, thumbnail_quality: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={savingOidc}>
-                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save Settings'}
+                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save Site Settings'}
                 </button>
               </div>
             </form>
           ) : (
-            <div>Loading OIDC settings...</div>
+            <div>Loading site settings...</div>
           )}
         </div>
       )}

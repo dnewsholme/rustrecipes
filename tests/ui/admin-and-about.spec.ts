@@ -19,6 +19,15 @@ test.describe('Admin Panel Tabs & About', () => {
     await page.getByRole('button', { name: 'OIDC & Auth', exact: true }).click();
     await expect(page.locator('h3', { hasText: 'OpenID Connect (OIDC) Settings' })).toBeVisible();
 
+    // AI & Email tab
+    await page.getByRole('button', { name: 'AI & Email', exact: true }).click();
+    await expect(page.locator('h3', { hasText: 'Gemini AI Configuration' })).toBeVisible();
+    await expect(page.locator('h3', { hasText: 'Email (SMTP) Configuration' })).toBeVisible();
+
+    // Site Settings tab
+    await page.getByRole('button', { name: 'Site Settings', exact: true }).click();
+    await expect(page.locator('h3', { hasText: 'Branding & Announcements' })).toBeVisible();
+
     // Logs tab + Audit Trail sub-tab
     await page.getByRole('button', { name: 'Logs', exact: true }).click();
     await expect(page.locator('#admin-logs-subtab-app')).toBeVisible();
@@ -65,7 +74,7 @@ test.describe('Admin Panel Tabs & About', () => {
 
     await page.goto('/admin');
     await expect(page.locator('h1', { hasText: 'Administration' })).toBeVisible();
-    const tabs = ['Overview', 'Users', 'OIDC & Auth', 'Logs', 'Exports & Backups', 'Scheduled Jobs', 'MCP Server', 'About'];
+    const tabs = ['Overview', 'Users', 'OIDC & Auth', 'AI & Email', 'Site Settings', 'Logs', 'Exports & Backups', 'Scheduled Jobs', 'MCP Server', 'About'];
     for (const tab of tabs) {
       await page.getByRole('button', { name: tab, exact: true }).click();
       await page.waitForTimeout(150);
