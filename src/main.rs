@@ -789,7 +789,16 @@ async fn register_submit(
     (updated_jar, Redirect::to(&format!("{}/", state.app_base))).into_response()
 }
 
-async fn login_google(State(state): State<AppState>, jar: PrivateCookieJar) -> impl IntoResponse {
+#[derive(Deserialize, Default)]
+struct OAuthLinkQuery {
+    link: Option<String>,
+}
+
+async fn login_google(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Query(query): Query<OAuthLinkQuery>,
+) -> impl IntoResponse {
     let config = match &state.google_oauth {
         Some(c) => c,
         None => {
@@ -833,7 +842,18 @@ async fn login_google(State(state): State<AppState>, jar: PrivateCookieJar) -> i
         .append_pair("state", &state_token)
         .append_pair("prompt", "select_account");
 
-    let updated_jar = jar.add(state_cookie);
+    let mut updated_jar = jar.add(state_cookie);
+    if query.link.as_deref() == Some("1")
+        && let Some(uid) = get_session_user_id(&updated_jar).await
+    {
+        let link_cookie = Cookie::build(("link_account_user", uid))
+            .path(cookie_path)
+            .http_only(true)
+            .secure(is_cookie_secure())
+            .same_site(SameSite::Lax)
+            .build();
+        updated_jar = updated_jar.add(link_cookie);
+    }
     (updated_jar, Redirect::to(auth_url.as_str())).into_response()
 }
 
@@ -850,6 +870,7 @@ struct GoogleTokenResponse {
 
 #[derive(Deserialize)]
 struct GoogleUserInfo {
+    sub: Option<String>,
     email: String,
     email_verified: Option<bool>,
 }
@@ -1030,8 +1051,43 @@ async fn login_google_callback(
             .into_response();
     }
 
-    let user = match storage::find_user_by_email(&user_info.email) {
-        Some(u) => u,
+    let link_target_uid = jar.get("link_account_user").map(|c| c.value().to_string());
+    let jar = jar.remove(Cookie::build("link_account_user").path(cookie_path).build());
+    let provider_uid = user_info
+        .sub
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&user_info.email)
+        .trim()
+        .to_string();
+
+    if let Some(target_uid) = link_target_uid {
+        return match storage::link_account(&target_uid, "google", &provider_uid, &user_info.email) {
+            Ok(_) => (
+                jar,
+                Redirect::to(&format!("{}/settings?linked=google", state.app_base)),
+            )
+                .into_response(),
+            Err(e) => (
+                jar,
+                Redirect::to(&format!(
+                    "{}/settings?link_error={}",
+                    state.app_base,
+                    url::form_urlencoded::byte_serialize(e.to_string().as_bytes())
+                        .collect::<String>()
+                )),
+            )
+                .into_response(),
+        };
+    }
+
+    let user = match storage::find_user_by_linked_account("google", &provider_uid)
+        .or_else(|| storage::find_user_by_email(&user_info.email))
+    {
+        Some(u) => {
+            let _ = storage::link_account(&u.id, "google", &provider_uid, &user_info.email);
+            u
+        }
         None => {
             let user_id = uuid::Uuid::new_v4().to_string();
             let new_user = models::User {
@@ -1042,6 +1098,7 @@ async fn login_google_callback(
                 is_admin: false,
             };
             let _ = storage::save_user(&new_user);
+            let _ = storage::link_account(&new_user.id, "google", &provider_uid, &user_info.email);
             email::send_welcome_email_bg(&new_user.email, state.app_base);
             new_user
         }
@@ -1061,7 +1118,11 @@ async fn login_google_callback(
     (updated_jar, Redirect::to(&target)).into_response()
 }
 
-async fn login_oidc(State(state): State<AppState>, jar: PrivateCookieJar) -> impl IntoResponse {
+async fn login_oidc(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Query(query): Query<OAuthLinkQuery>,
+) -> impl IntoResponse {
     let effective_oidc = state.effective_oidc();
     let config = match &effective_oidc {
         Some(c) => c,
@@ -1146,7 +1207,18 @@ async fn login_oidc(State(state): State<AppState>, jar: PrivateCookieJar) -> imp
         .append_pair("code_challenge", &code_challenge)
         .append_pair("code_challenge_method", "S256");
 
-    let updated_jar = jar.add(state_cookie).add(verifier_cookie);
+    let mut updated_jar = jar.add(state_cookie).add(verifier_cookie);
+    if query.link.as_deref() == Some("1")
+        && let Some(uid) = get_session_user_id(&updated_jar).await
+    {
+        let link_cookie = Cookie::build(("link_account_user", uid))
+            .path(cookie_path)
+            .http_only(true)
+            .secure(is_cookie_secure())
+            .same_site(SameSite::Lax)
+            .build();
+        updated_jar = updated_jar.add(link_cookie);
+    }
     (updated_jar, Redirect::to(auth_url.as_str())).into_response()
 }
 
@@ -1571,12 +1643,45 @@ async fn login_oidc_callback(
         .is_some_and(|admin_email| email.eq_ignore_ascii_case(&admin_email));
     let should_be_admin = is_oidc_group_admin || is_env_email_admin;
 
-    let user = match storage::find_user_by_email(&email) {
+    let link_target_uid = jar.get("link_account_user").map(|c| c.value().to_string());
+    let jar = jar.remove(Cookie::build("link_account_user").path(cookie_path).build());
+    let oidc_sub = user_info
+        .sub
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&email)
+        .trim()
+        .to_string();
+
+    if let Some(target_uid) = link_target_uid {
+        return match storage::link_account(&target_uid, "oidc", &oidc_sub, &email) {
+            Ok(_) => (
+                jar,
+                Redirect::to(&format!("{}/settings?linked=oidc", state.app_base)),
+            )
+                .into_response(),
+            Err(e) => (
+                jar,
+                Redirect::to(&format!(
+                    "{}/settings?link_error={}",
+                    state.app_base,
+                    url::form_urlencoded::byte_serialize(e.to_string().as_bytes())
+                        .collect::<String>()
+                )),
+            )
+                .into_response(),
+        };
+    }
+
+    let user = match storage::find_user_by_linked_account("oidc", &oidc_sub)
+        .or_else(|| storage::find_user_by_email(&email))
+    {
         Some(mut u) => {
             if u.is_admin != should_be_admin {
                 u.is_admin = should_be_admin;
                 let _ = storage::save_user(&u);
             }
+            let _ = storage::link_account(&u.id, "oidc", &oidc_sub, &email);
             u
         }
         None => {
@@ -1589,6 +1694,7 @@ async fn login_oidc_callback(
                 is_admin: should_be_admin,
             };
             let _ = storage::save_user(&new_user);
+            let _ = storage::link_account(&new_user.id, "oidc", &oidc_sub, &email);
             email::send_welcome_email_bg(&new_user.email, state.app_base);
             new_user
         }

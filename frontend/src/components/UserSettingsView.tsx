@@ -60,8 +60,31 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [userDirectory, setUserDirectory] = useState<Array<{ id: string; email: string }>>([]);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // OAuth Grants
+  // OAuth Grants & Linked Accounts
   const [oauthGrants, setOauthGrants] = useState<any[]>([]);
+  const [linkedAccounts, setLinkedAccounts] = useState<
+    Array<{ id: string; provider: string; provider_email: string; linked_at: number }>
+  >([]);
+  const [linkProviders, setLinkProviders] = useState({
+    oidc_enabled: false,
+    oidc_provider_name: 'OIDC',
+    google_enabled: false,
+  });
+
+  const loadLinkedAccounts = async () => {
+    if (!auth.user) return;
+    try {
+      const res = await api.listLinkedAccounts();
+      setLinkedAccounts(res.accounts || []);
+      setLinkProviders({
+        oidc_enabled: res.oidc_enabled,
+        oidc_provider_name: res.oidc_provider_name || 'OIDC',
+        google_enabled: res.google_enabled,
+      });
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     setPantryInput(prefs.excluded_pantry || '');
@@ -86,8 +109,22 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   };
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linked = params.get('linked');
+    const linkErr = params.get('link_error');
+    if (linked) {
+      showNotice('ok', `Successfully linked ${linked.toUpperCase()} account.`);
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (linkErr) {
+      showNotice('err', `Could not link account: ${linkErr}`);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
     if (auth.user) {
       loadHousehold();
+      loadLinkedAccounts();
       api.listUserDirectory().then((res) => setUserDirectory(res.users || [])).catch(() => {});
       fetch(`${getAppBase()}/auth/oauth/grants`)
         .then((r) => (r.ok ? r.json() : { grants: [] }))
@@ -724,6 +761,89 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                   Join Household
                 </button>
               </form>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Linked Accounts (OIDC / Google) */}
+      {auth.user && (
+        <section id="linked-accounts-section" style={cardStyle}>
+          <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Linked Accounts</h2>
+          <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+            Link external OIDC or Google accounts so you can sign in to this account using any connected provider.
+          </p>
+
+          {linkedAccounts.length === 0 ? (
+            <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+              No external accounts linked yet.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gap: '0.45rem' }}>
+              {linkedAccounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.5rem',
+                    padding: '0.55rem 0.75rem',
+                    borderRadius: '8px',
+                    background: 'var(--bg-primary)',
+                    border: '1px solid var(--border)',
+                    fontSize: '0.88rem',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, wordBreak: 'break-all' }}>
+                    <span className="badge badge-accent" style={{ fontSize: '0.7rem', textTransform: 'uppercase' }}>
+                      {acc.provider === 'oidc' ? linkProviders.oidc_provider_name : acc.provider}
+                    </span>
+                    <span>{acc.provider_email}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={async () => {
+                      if (!window.confirm(`Unlink ${acc.provider_email} (${acc.provider})?`)) return;
+                      try {
+                        await api.unlinkAccount(acc.id);
+                        setLinkedAccounts((prev) => prev.filter((a) => a.id !== acc.id));
+                        showNotice('ok', 'Account unlinked.');
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Could not unlink account.');
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} /> Unlink
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {(linkProviders.oidc_enabled || linkProviders.google_enabled) && (
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.85rem' }}>
+              {linkProviders.oidc_enabled && (
+                <a
+                  id="link-oidc-account-btn"
+                  href={`${getAppBase()}/login/oidc?link=1`}
+                  className="btn btn-secondary btn-sm"
+                >
+                  Link {linkProviders.oidc_provider_name} Account
+                </a>
+              )}
+              {linkProviders.google_enabled && (
+                <a
+                  id="link-google-account-btn"
+                  href={`${getAppBase()}/login/google?link=1`}
+                  className="btn btn-secondary btn-sm"
+                >
+                  Link Google Account
+                </a>
+              )}
             </div>
           )}
         </section>

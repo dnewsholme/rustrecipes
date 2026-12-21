@@ -349,6 +349,20 @@ pub fn db_init(
         let _ = conn.execute(col_sql, []);
     }
 
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_linked_accounts (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            provider_user_id TEXT NOT NULL,
+            provider_email TEXT NOT NULL,
+            linked_at INTEGER NOT NULL,
+            UNIQUE(provider, provider_user_id),
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     // #6 Shared households for meal plan & shopping list
     conn.execute(
         "CREATE TABLE IF NOT EXISTS households (
@@ -4126,6 +4140,128 @@ pub fn save_user_preferences(
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     Ok(normalized)
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LinkedAccount {
+    pub id: String,
+    pub user_id: String,
+    pub provider: String,
+    pub provider_user_id: String,
+    pub provider_email: String,
+    pub linked_at: i64,
+}
+
+pub fn list_linked_accounts(user_id: &str) -> Vec<LinkedAccount> {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut stmt = match conn.prepare(
+        "SELECT id, user_id, provider, provider_user_id, provider_email, linked_at \
+         FROM user_linked_accounts WHERE user_id = ?1 ORDER BY linked_at ASC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map([user_id], |row| {
+        Ok(LinkedAccount {
+            id: row.get(0)?,
+            user_id: row.get(1)?,
+            provider: row.get(2)?,
+            provider_user_id: row.get(3)?,
+            provider_email: row.get(4)?,
+            linked_at: row.get(5)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn find_user_by_linked_account(
+    provider: &str,
+    provider_user_id: &str,
+) -> Option<crate::models::User> {
+    let conn = open_db().ok()?;
+    let user_id: String = conn
+        .query_row(
+            "SELECT user_id FROM user_linked_accounts WHERE LOWER(provider) = LOWER(?1) AND provider_user_id = ?2",
+            rusqlite::params![provider, provider_user_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    find_user_by_id(&user_id)
+}
+
+pub fn link_account(
+    user_id: &str,
+    provider: &str,
+    provider_user_id: &str,
+    provider_email: &str,
+) -> Result<LinkedAccount, std::io::Error> {
+    let prov = provider.trim().to_lowercase();
+    let prov_uid = provider_user_id.trim();
+    let prov_email = provider_email.trim();
+    if prov.is_empty() || prov_uid.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Provider and external account ID are required",
+        ));
+    }
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+
+    if let Ok((existing_id, existing_owner, existing_at)) = conn.query_row(
+        "SELECT id, user_id, linked_at FROM user_linked_accounts WHERE provider = ?1 AND provider_user_id = ?2",
+        rusqlite::params![&prov, prov_uid],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+    ) {
+        if existing_owner != user_id {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "This external account is already linked to another user",
+            ));
+        }
+        let _ = conn.execute(
+            "UPDATE user_linked_accounts SET provider_email = ?1 WHERE id = ?2",
+            rusqlite::params![prov_email, &existing_id],
+        );
+        return Ok(LinkedAccount {
+            id: existing_id,
+            user_id: existing_owner,
+            provider: prov,
+            provider_user_id: prov_uid.to_string(),
+            provider_email: prov_email.to_string(),
+            linked_at: existing_at,
+        });
+    }
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT INTO user_linked_accounts (id, user_id, provider, provider_user_id, provider_email, linked_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![&id, user_id, &prov, prov_uid, prov_email, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    Ok(LinkedAccount {
+        id,
+        user_id: user_id.to_string(),
+        provider: prov,
+        provider_user_id: prov_uid.to_string(),
+        provider_email: prov_email.to_string(),
+        linked_at: now,
+    })
+}
+
+pub fn unlink_account(user_id: &str, account_id: &str) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute(
+        "DELETE FROM user_linked_accounts WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![account_id, user_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
 // ===========================================================================

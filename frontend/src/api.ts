@@ -767,6 +767,28 @@ export const api = {
     });
   },
 
+  async listLinkedAccounts(): Promise<{
+    accounts: Array<{
+      id: string;
+      user_id: string;
+      provider: string;
+      provider_user_id: string;
+      provider_email: string;
+      linked_at: number;
+    }>;
+    oidc_enabled: boolean;
+    oidc_provider_name: string;
+    google_enabled: boolean;
+  }> {
+    return request('/user/linked-accounts');
+  },
+
+  async unlinkAccount(id: string): Promise<void> {
+    await request<void>(`/user/linked-accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
   // #3 Public read-only shared recipe fetch
   async getSharedRecipe(token: string): Promise<Recipe> {
     return request<Recipe>(`/share/${encodeURIComponent(token)}`);

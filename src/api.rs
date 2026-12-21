@@ -202,6 +202,8 @@ pub fn router(_state: AppState) -> Router<AppState> {
             "/user/preferences",
             get(get_user_preferences_api).put(save_user_preferences_api),
         )
+        .route("/user/linked-accounts", get(list_linked_accounts_api))
+        .route("/user/linked-accounts/{id}", delete(unlink_account_api))
         .route("/tags", get(list_tags_api))
         .route("/tags/rename", post(rename_tag_api))
         .route("/tags/delete", post(delete_tag_api))
@@ -3606,6 +3608,58 @@ async fn save_user_preferences_api(
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to save preferences: {e}")))?;
     Ok(Json(prefs))
+}
+
+async fn list_linked_accounts_api(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let accounts = blocking(move || storage::list_linked_accounts(&uid)).await?;
+    let eff_oidc = state.effective_oidc();
+    Ok(Json(serde_json::json!({
+        "accounts": accounts,
+        "oidc_enabled": eff_oidc.is_some(),
+        "oidc_provider_name": eff_oidc.map(|o| o.provider_name).unwrap_or_else(|| "OIDC".to_string()),
+        "google_enabled": state.google_oauth.is_some(),
+    })))
+}
+
+async fn unlink_account_api(
+    user: CurrentUser,
+    Path(account_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let uid = user.id.clone();
+    let accounts = blocking({
+        let uid = uid.clone();
+        move || storage::list_linked_accounts(&uid)
+    })
+    .await?;
+    if !accounts.iter().any(|a| a.id == account_id) {
+        return Err(ApiError::NotFound);
+    }
+    let has_other_login = blocking({
+        let uid = uid.clone();
+        move || {
+            let has_pw =
+                storage::find_user_by_id(&uid).is_some_and(|u| !u.password_hash.trim().is_empty());
+            let has_passkeys = !storage::find_passkeys_by_user_id(&uid).is_empty();
+            has_pw || has_passkeys || accounts.len() > 1
+        }
+    })
+    .await?;
+    if !has_other_login {
+        return Err(bad_request(
+            "Cannot unlink your only sign-in method. Set a password or add a passkey first.",
+        ));
+    }
+    let deleted = blocking(move || storage::unlink_account(&uid, &account_id))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to unlink account: {e}")))?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------
