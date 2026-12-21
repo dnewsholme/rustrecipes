@@ -22,6 +22,42 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
 
     // Standalone passkeys button is not in the top navigation bar
     await expect(page.locator('#modern-manage-passkeys-btn')).toHaveCount(0);
+
+    // Every desktop sidebar nav item should align on the same left edge with vertically centered icon + label
+    const alignmentIssues = await page.evaluate(() => {
+      const items = Array.from(document.querySelectorAll('.sidebar-nav-item-desktop')).filter((el) => {
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && el.getBoundingClientRect().width > 0;
+      });
+      if (items.length < 2) return ['Expected at least 2 visible sidebar items'];
+      const refLeft = items[0].getBoundingClientRect().left;
+      const issues: string[] = [];
+      for (const el of items) {
+        const label = (el.textContent || '').trim();
+        const rect = el.getBoundingClientRect();
+        if (Math.abs(rect.left - refLeft) > 2) {
+          issues.push(`${label}: left=${rect.left.toFixed(1)} != ref=${refLeft.toFixed(1)}`);
+        }
+        const svg = el.querySelector('svg');
+        const textSpan = Array.from(el.querySelectorAll('span')).find(
+          (s) => s.children.length === 0 && (s.textContent || '').trim().length > 0
+        );
+        if (svg && textSpan) {
+          const sr = svg.getBoundingClientRect();
+          const tr = textSpan.getBoundingClientRect();
+          const iconCenterY = sr.top + sr.height / 2;
+          const textCenterY = tr.top + tr.height / 2;
+          if (Math.abs(iconCenterY - textCenterY) > 3) {
+            issues.push(`${label}: icon/text vertical center mismatch (${iconCenterY.toFixed(1)} vs ${textCenterY.toFixed(1)})`);
+          }
+          if (tr.left < sr.right + 4) {
+            issues.push(`${label}: insufficient gap between icon and text (${(tr.left - sr.right).toFixed(1)}px)`);
+          }
+        }
+      }
+      return issues;
+    });
+    expect(alignmentIssues).toEqual([]);
   });
 
   test('Sidebar links to Cooking Timer and Settings page with WakeLock, Dark Mode, and Default Units', async ({ page }) => {

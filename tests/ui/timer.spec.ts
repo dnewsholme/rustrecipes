@@ -14,7 +14,20 @@ test.describe('Cooking Timer', () => {
     } else {
       await page.click('#sidebar-timer-btn');
     }
-    await expect(page.locator('#timer-panel')).toBeVisible();
+    const panel = page.locator('#timer-panel');
+    await expect(panel).toBeVisible();
+
+    // Ensure the timer panel is fully inside the viewport (catches backdrop-filter/fixed bugs)
+    const box = await panel.boundingBox();
+    const vp = page.viewportSize();
+    expect(box).not.toBeNull();
+    expect(vp).not.toBeNull();
+    if (box && vp) {
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+    }
 
     // Set 3 seconds
     await page.fill('#timer-s', '3');
