@@ -399,6 +399,80 @@ pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String,
     }
 }
 
+pub async fn estimate_nutrition_with_gemini(
+    title: &str,
+    servings: Option<u32>,
+    ingredients: &[String],
+) -> Result<crate::models::NutritionInfo, String> {
+    let api_key = get_gemini_api_key()
+        .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
+    let model = crate::storage::get_setting("gemini_model")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GEMINI_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "gemini-flash-latest".to_string());
+
+    let servings_str = servings.unwrap_or(1).max(1).to_string();
+    let ing_list = ingredients.join("\n");
+    let prompt = format!(
+        "Estimate approximate nutrition PER SERVING for this recipe and return ONLY valid JSON with numeric keys: \
+         {{\"calories\": number, \"protein_g\": number, \"carbs_g\": number, \"fat_g\": number, \"fiber_g\": number, \"sugar_g\": number, \"sodium_mg\": number}}.\n\
+         Recipe: {title}\nServings: {servings_str}\nIngredients:\n{ing_list}"
+    );
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
+    );
+    let mut body = serde_json::json!({
+        "contents": [{ "parts": [{ "text": prompt }] }],
+        "generationConfig": { "responseMimeType": "application/json" }
+    });
+    if supports_thinking_level(&model) {
+        body["generationConfig"]["thinkingConfig"] = serde_json::json!({ "thinkingLevel": "LOW" });
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let resp = client
+        .post(&url)
+        .header("x-goog-api-key", &api_key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                format!("Gemini nutrition estimate timed out after 60s for '{model}'")
+            } else {
+                format!("Gemini nutrition request failed: {e}")
+            }
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        let txt = resp.text().await.unwrap_or_default();
+        let preview: String = txt.chars().take(200).collect();
+        return Err(format!("Gemini returned HTTP {status}: {preview}"));
+    }
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON from Gemini: {e}"))?;
+    let text = json["candidates"][0]["content"]["parts"][0]["text"]
+        .as_str()
+        .ok_or_else(|| "Gemini returned no nutrition text".to_string())?;
+    let cleaned = text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    serde_json::from_str::<crate::models::NutritionInfo>(cleaned)
+        .map_err(|e| format!("Failed to parse nutrition JSON: {e}"))
+}
+
 fn get_gemini_api_key() -> Option<String> {
     crate::storage::get_setting("gemini_api_key")
         .filter(|s| !s.trim().is_empty())

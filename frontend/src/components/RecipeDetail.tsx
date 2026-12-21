@@ -97,6 +97,14 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [notesSaved, setNotesSaved] = useState(false);
   const [showAllTags, setShowAllTags] = useState(false);
 
+  // #6 Collections & #12 Version history
+  const [showCollections, setShowCollections] = useState(false);
+  const [collections, setCollections] = useState<import('../types').RecipeCollection[]>([]);
+  const [newColName, setNewColName] = useState('');
+  const [newColShareHH, setNewColShareHH] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [versions, setVersions] = useState<import('../types').RecipeVersionSummary[]>([]);
+
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
@@ -575,9 +583,52 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             </button>
           )}
 
-          {/* Edit / Delete for Owner/Admin */}
+          {/* Collections (#6) */}
+          {auth.user && (
+            <button
+              type="button"
+              id="recipe-collections-btn"
+              onClick={async () => {
+                const next = !showCollections;
+                setShowCollections(next);
+                if (next) {
+                  try {
+                    const res = await api.listCollections();
+                    setCollections(res.collections || []);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              className="btn btn-secondary btn-sm"
+            >
+              <span>Collections</span>
+            </button>
+          )}
+
+          {/* Edit / Delete / History for Owner/Admin */}
           {canModify && (
             <>
+              <button
+                type="button"
+                id="recipe-history-btn"
+                onClick={async () => {
+                  const next = !showHistory;
+                  setShowHistory(next);
+                  if (next) {
+                    try {
+                      const res = await api.listRecipeVersions(recipe.id);
+                      setVersions(res.versions || []);
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }}
+                className="btn btn-secondary btn-sm"
+                title="View edit history"
+              >
+                <span>History</span>
+              </button>
               <button
                 onClick={() => onEdit(recipe)}
                 className="btn btn-secondary btn-sm"
@@ -602,6 +653,142 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       </div>
 
       {/* Share Link Feedback Banner (#3) - immediately visible below action bar */}
+      {recipe.nutrition && (
+        <div
+          id="recipe-nutrition-bar"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '0.85rem',
+            alignItems: 'center',
+            padding: '0.55rem 0.9rem',
+            borderRadius: '10px',
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border)',
+            fontSize: '0.82rem',
+            marginBottom: '0.75rem',
+          }}
+        >
+          <strong style={{ color: 'var(--accent)' }}>Per serving (est.):</strong>
+          {recipe.nutrition.calories != null && <span>{Math.round(recipe.nutrition.calories)} kcal</span>}
+          {recipe.nutrition.protein_g != null && <span>Protein {Math.round(recipe.nutrition.protein_g)}g</span>}
+          {recipe.nutrition.carbs_g != null && <span>Carbs {Math.round(recipe.nutrition.carbs_g)}g</span>}
+          {recipe.nutrition.fat_g != null && <span>Fat {Math.round(recipe.nutrition.fat_g)}g</span>}
+          {recipe.nutrition.fiber_g != null && <span>Fiber {Math.round(recipe.nutrition.fiber_g)}g</span>}
+          {recipe.nutrition.sugar_g != null && <span>Sugar {Math.round(recipe.nutrition.sugar_g)}g</span>}
+          {recipe.nutrition.sodium_mg != null && <span>Sodium {Math.round(recipe.nutrition.sodium_mg)}mg</span>}
+        </div>
+      )}
+      {showCollections && auth.user && (
+        <div
+          id="recipe-collections-panel"
+          className="card"
+          style={{ padding: '0.85rem 1rem', marginBottom: '0.75rem', display: 'grid', gap: '0.6rem' }}
+        >
+          <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Collections / Cookbooks</div>
+          {collections.length === 0 ? (
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>No collections yet. Create one below.</div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+              {collections.map((col) => {
+                const included = col.recipe_ids.includes(recipe.id);
+                return (
+                  <label key={col.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.3rem 0.6rem', borderRadius: '999px', border: '1px solid var(--border)', background: included ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-primary)', fontSize: '0.82rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={included}
+                      onChange={async () => {
+                        try {
+                          if (included) {
+                            await api.removeRecipeFromCollection(col.id, recipe.id);
+                          } else {
+                            await api.addRecipeToCollection(col.id, recipe.id);
+                          }
+                          const res = await api.listCollections();
+                          setCollections(res.collections || []);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    />
+                    <span>{col.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              type="text"
+              className="input"
+              placeholder="New collection name..."
+              value={newColName}
+              onChange={(e) => setNewColName(e.target.value)}
+              style={{ maxWidth: 220, padding: '0.35rem 0.6rem', fontSize: '0.85rem' }}
+            />
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.8rem' }}>
+              <input type="checkbox" checked={newColShareHH} onChange={(e) => setNewColShareHH(e.target.checked)} />
+              Share w/ household
+            </label>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!newColName.trim()}
+              onClick={async () => {
+                try {
+                  const created = await api.createCollection({ name: newColName.trim(), share_with_household: newColShareHH });
+                  await api.addRecipeToCollection(created.id, recipe.id);
+                  setNewColName('');
+                  setNewColShareHH(false);
+                  const res = await api.listCollections();
+                  setCollections(res.collections || []);
+                } catch {
+                  // ignore
+                }
+              }}
+            >
+              Create & Add
+            </button>
+          </div>
+        </div>
+      )}
+      {showHistory && canModify && (
+        <div
+          id="recipe-history-panel"
+          className="card"
+          style={{ padding: '0.85rem 1rem', marginBottom: '0.75rem', display: 'grid', gap: '0.5rem' }}
+        >
+          <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Version History ({versions.length})</div>
+          {versions.length === 0 ? (
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>No previous versions saved yet.</div>
+          ) : (
+            versions.map((v) => (
+              <div key={v.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', padding: '0.4rem 0.65rem', borderRadius: '6px', background: 'var(--bg-secondary)', fontSize: '0.82rem', flexWrap: 'wrap' }}>
+                <div>
+                  <strong>{v.title}</strong> · {new Date(v.created_at * 1000).toLocaleString()}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={async () => {
+                    if (!window.confirm('Restore this previous version? Current version will be saved in history.')) return;
+                    try {
+                      const restored = await api.restoreRecipeVersion(recipe.id, v.id);
+                      setRecipe(restored);
+                      const res = await api.listRecipeVersions(recipe.id);
+                      setVersions(res.versions || []);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                >
+                  Restore
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
       {auth.user && auth.user.id !== recipe.owner_id && recipe.owner_email && (
         <div
           id="shared-recipe-banner"

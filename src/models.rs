@@ -31,6 +31,24 @@ pub struct RecipeStep {
     pub section: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct NutritionInfo {
+    #[serde(default)]
+    pub calories: Option<f64>,
+    #[serde(default)]
+    pub protein_g: Option<f64>,
+    #[serde(default)]
+    pub carbs_g: Option<f64>,
+    #[serde(default)]
+    pub fat_g: Option<f64>,
+    #[serde(default)]
+    pub fiber_g: Option<f64>,
+    #[serde(default)]
+    pub sugar_g: Option<f64>,
+    #[serde(default)]
+    pub sodium_mg: Option<f64>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct Recipe {
     #[serde(default)]
@@ -62,6 +80,8 @@ pub struct Recipe {
     pub is_public: bool,
     #[serde(default)]
     pub owner_email: Option<String>,
+    #[serde(default)]
+    pub nutrition: Option<NutritionInfo>,
     #[serde(default)]
     pub structured_ingredients: Vec<RecipeIngredient>,
     #[serde(default)]

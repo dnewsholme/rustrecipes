@@ -859,4 +859,73 @@ export const api = {
       body: JSON.stringify({ tag }),
     });
   },
+
+  // #4 Nutrition estimation
+  async estimateNutrition(payload: { title: string; servings?: number | null; ingredients: string[] }) {
+    return request<import('./types').NutritionInfo>('/recipes/estimate-nutrition', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // #12 Recipe versions
+  async listRecipeVersions(recipeId: string) {
+    return request<{ versions: import('./types').RecipeVersionSummary[] }>(`/recipes/${encodeURIComponent(recipeId)}/versions`);
+  },
+  async restoreRecipeVersion(recipeId: string, versionId: number) {
+    return request<Recipe>(`/recipes/${encodeURIComponent(recipeId)}/versions/${versionId}/restore`, {
+      method: 'POST',
+    });
+  },
+
+  // #6 Collections
+  async listCollections() {
+    return request<{ collections: import('./types').RecipeCollection[] }>('/collections');
+  },
+  async createCollection(payload: { name: string; description?: string; share_with_household?: boolean }) {
+    return request<import('./types').RecipeCollection>('/collections', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  async deleteCollection(id: string) {
+    return request<{ success: boolean }>(`/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  async addRecipeToCollection(collectionId: string, recipeId: string) {
+    return request<{ success: boolean }>(`/collections/${encodeURIComponent(collectionId)}/recipes`, {
+      method: 'POST',
+      body: JSON.stringify({ recipe_id: recipeId }),
+    });
+  },
+  async removeRecipeFromCollection(collectionId: string, recipeId: string) {
+    return request<{ success: boolean }>(`/collections/${encodeURIComponent(collectionId)}/recipes/${encodeURIComponent(recipeId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // #7 Aisle customization
+  async getAislePrefs() {
+    return request<import('./types').UserAislePrefs>('/shopping-list/aisles');
+  },
+  async saveAislePrefs(prefs: import('./types').UserAislePrefs) {
+    return request<import('./types').UserAislePrefs>('/shopping-list/aisles', {
+      method: 'PUT',
+      body: JSON.stringify(prefs),
+    });
+  },
+
+  // #8 Active sessions
+  async listSessions() {
+    return request<{ sessions: import('./types').UserSessionInfo[] }>('/user/sessions');
+  },
+  async revokeSession(sessionId: string) {
+    return request<{ success: boolean }>(`/user/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  },
+  async revokeOtherSessions() {
+    return request<{ success: boolean; removed: number }>('/user/sessions/revoke-others', {
+      method: 'POST',
+    });
+  },
 };

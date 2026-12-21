@@ -210,6 +210,38 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/user/mfa/setup", post(mfa_setup_api))
         .route("/user/mfa/enable", post(mfa_enable_api))
         .route("/user/mfa/disable", post(mfa_disable_api))
+        .route("/user/sessions", get(list_user_sessions_api))
+        .route(
+            "/user/sessions/revoke-others",
+            post(revoke_other_sessions_api),
+        )
+        .route(
+            "/user/sessions/{session_id}",
+            delete(revoke_user_session_api),
+        )
+        .route("/recipes/estimate-nutrition", post(estimate_nutrition_api))
+        .route("/recipes/{id}/versions", get(list_recipe_versions_api))
+        .route(
+            "/recipes/{id}/versions/{version_id}/restore",
+            post(restore_recipe_version_api),
+        )
+        .route(
+            "/collections",
+            get(list_collections_api).post(create_collection_api),
+        )
+        .route("/collections/{id}", delete(delete_collection_api))
+        .route(
+            "/collections/{id}/recipes",
+            post(add_recipe_to_collection_api),
+        )
+        .route(
+            "/collections/{id}/recipes/{recipe_id}",
+            delete(remove_recipe_from_collection_api),
+        )
+        .route(
+            "/shopping-list/aisles",
+            get(get_aisle_prefs_api).put(save_aisle_prefs_api),
+        )
         .route("/tags", get(list_tags_api))
         .route("/tags/rename", post(rename_tag_api))
         .route("/tags/delete", post(delete_tag_api))
@@ -771,6 +803,8 @@ struct RecipeInput {
     video_url: Option<String>,
     #[serde(default)]
     is_public: Option<bool>,
+    #[serde(default)]
+    nutrition: Option<crate::models::NutritionInfo>,
 }
 
 impl RecipeInput {
@@ -834,6 +868,7 @@ impl RecipeInput {
             owner_id,
             is_public: self.is_public.unwrap_or(default_public),
             owner_email: None,
+            nutrition: self.nutrition,
             ..Default::default()
         }
     }
@@ -1921,6 +1956,7 @@ pub struct LoginPayload {
 
 pub async fn api_login(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     jar: PrivateCookieJar,
     Json(payload): Json<LoginPayload>,
 ) -> ApiResult<(PrivateCookieJar, Json<serde_json::Value>)> {
@@ -1972,7 +2008,20 @@ pub async fn api_login(
         state.app_base
     };
 
-    let cookie = Cookie::build(("admin_session", user.id.clone()))
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .unwrap_or("");
+    let session_token = format!("sess_{}", uuid::Uuid::new_v4());
+    storage::create_user_session(&session_token, &user.id, "local", ua, ip);
+
+    let cookie = Cookie::build(("admin_session", session_token))
         .path(cookie_path)
         .http_only(true)
         .secure(crate::is_cookie_secure())
@@ -2003,6 +2052,7 @@ pub struct MfaVerifyPayload {
 
 pub async fn api_mfa_verify(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     jar: PrivateCookieJar,
     Json(payload): Json<MfaVerifyPayload>,
 ) -> ApiResult<(PrivateCookieJar, Json<serde_json::Value>)> {
@@ -2051,8 +2101,19 @@ pub async fn api_mfa_verify(
             pending.oidc_sid.as_deref(),
         )
     } else {
-        user.id.clone()
+        format!("sess_{}", uuid::Uuid::new_v4())
     };
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .unwrap_or("");
+    storage::create_user_session(&session_value, &user.id, &pending.provider, ua, ip);
 
     let jar = jar.remove(
         Cookie::build(crate::MFA_PENDING_COOKIE)
@@ -4191,6 +4252,226 @@ async fn rename_tag_api(
         "to_tag": to_tag,
         "updated_recipes": updated
     })))
+}
+
+// ---------------------------------------------------------------------------
+// #4 Nutrition estimation (Gemini)
+// ---------------------------------------------------------------------------
+#[derive(Deserialize)]
+struct EstimateNutritionPayload {
+    title: String,
+    servings: Option<u32>,
+    ingredients: Vec<String>,
+}
+
+async fn estimate_nutrition_api(
+    _user: CurrentUser,
+    Json(payload): Json<EstimateNutritionPayload>,
+) -> ApiResult<Json<crate::models::NutritionInfo>> {
+    if payload.ingredients.is_empty() {
+        return Err(bad_request("Add at least one ingredient first."));
+    }
+    let info = crate::importer::estimate_nutrition_with_gemini(
+        &payload.title,
+        payload.servings,
+        &payload.ingredients,
+    )
+    .await
+    .map_err(ApiError::Internal)?;
+    Ok(Json(info))
+}
+
+// ---------------------------------------------------------------------------
+// #12 Recipe version history
+// ---------------------------------------------------------------------------
+async fn list_recipe_versions_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let rid = id.clone();
+    let versions = blocking(move || {
+        let r = storage::read_recipe(&rid)?;
+        if !r.is_public && r.owner_id != uid && !user.is_admin {
+            return None;
+        }
+        Some(storage::list_recipe_versions(&rid))
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(serde_json::json!({ "versions": versions })))
+}
+
+async fn restore_recipe_version_api(
+    user: CurrentUser,
+    Path((id, version_id)): Path<(String, i64)>,
+) -> ApiResult<Json<Recipe>> {
+    let uid = user.id.clone();
+    let rid = id.clone();
+    let allowed = blocking(move || {
+        let Some(r) = storage::read_recipe(&rid) else {
+            return Err(ApiError::NotFound);
+        };
+        if r.owner_id != uid && !user.is_admin {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(())
+    })
+    .await?;
+    allowed?;
+    let restored = blocking(move || storage::restore_recipe_version(&id, version_id))
+        .await?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(restored))
+}
+
+// ---------------------------------------------------------------------------
+// #6 Smart recipe collections / cookbooks
+// ---------------------------------------------------------------------------
+#[derive(Deserialize)]
+struct CreateCollectionPayload {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    share_with_household: bool,
+}
+
+#[derive(Deserialize)]
+struct CollectionRecipePayload {
+    recipe_id: String,
+}
+
+async fn list_collections_api(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    let collections = blocking(move || storage::list_collections_for_user(&uid)).await?;
+    Ok(Json(serde_json::json!({ "collections": collections })))
+}
+
+async fn create_collection_api(
+    user: CurrentUser,
+    Json(payload): Json<CreateCollectionPayload>,
+) -> ApiResult<Json<storage::RecipeCollection>> {
+    let name = payload.name.trim().to_string();
+    if name.is_empty() {
+        return Err(bad_request("Collection name is required."));
+    }
+    let uid = user.id;
+    let col = blocking(move || {
+        storage::create_collection(
+            &uid,
+            &name,
+            &payload.description,
+            payload.share_with_household,
+        )
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(col))
+}
+
+async fn delete_collection_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    let deleted = blocking(move || storage::delete_collection(&uid, &id))
+        .await?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !deleted {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+async fn add_recipe_to_collection_api(
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(payload): Json<CollectionRecipePayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    let ok = blocking(move || storage::add_recipe_to_collection(&uid, &id, &payload.recipe_id))
+        .await?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !ok {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+async fn remove_recipe_from_collection_api(
+    user: CurrentUser,
+    Path((id, recipe_id)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    blocking(move || storage::remove_recipe_from_collection(&uid, &id, &recipe_id))
+        .await?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+// ---------------------------------------------------------------------------
+// #7 Custom supermarket aisle ordering & ingredient->aisle overrides
+// ---------------------------------------------------------------------------
+async fn get_aisle_prefs_api(user: CurrentUser) -> ApiResult<Json<storage::UserAislePrefs>> {
+    let uid = user.id;
+    let prefs = blocking(move || storage::get_user_aisle_prefs(&uid)).await?;
+    Ok(Json(prefs))
+}
+
+async fn save_aisle_prefs_api(
+    user: CurrentUser,
+    Json(payload): Json<storage::UserAislePrefs>,
+) -> ApiResult<Json<storage::UserAislePrefs>> {
+    let uid = user.id;
+    let saved = payload.clone();
+    blocking(move || storage::save_user_aisle_prefs(&uid, &payload))
+        .await?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(saved))
+}
+
+// ---------------------------------------------------------------------------
+// #8 Active user session management
+// ---------------------------------------------------------------------------
+async fn list_user_sessions_api(
+    user: CurrentUser,
+    jar: PrivateCookieJar,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    let current_tok = jar.get("admin_session").map(|c| c.value().to_string());
+    let sessions =
+        blocking(move || storage::list_user_sessions(&uid, current_tok.as_deref())).await?;
+    Ok(Json(serde_json::json!({ "sessions": sessions })))
+}
+
+async fn revoke_user_session_api(
+    user: CurrentUser,
+    Path(session_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    let ok = blocking(move || storage::delete_user_session_by_id(&uid, &session_id))
+        .await?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if !ok {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+async fn revoke_other_sessions_api(
+    user: CurrentUser,
+    jar: PrivateCookieJar,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id;
+    let current_tok = jar.get("admin_session").map(|c| c.value().to_string());
+    let removed =
+        blocking(move || storage::delete_other_user_sessions(&uid, current_tok.as_deref()))
+            .await?
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(
+        serde_json::json!({ "success": true, "removed": removed }),
+    ))
 }
 
 #[cfg(test)]

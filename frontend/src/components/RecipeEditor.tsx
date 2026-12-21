@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Upload, Save, ArrowLeft, Wand2, Bold, Italic, Heading, Link, ListOrdered } from 'lucide-react';
-import type { Recipe, RecipeInput } from '../types';
+import type { NutritionInfo, Recipe, RecipeInput } from '../types';
 import { api } from '../api';
 
 interface RecipeEditorProps {
@@ -30,6 +30,8 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
   const [imageUrl, setImageUrl] = useState(initialRecipe?.image || '');
   const [combustionUrl, setCombustionUrl] = useState(initialRecipe?.combustion_csv || '');
   const [isPublic, setIsPublic] = useState(initialRecipe?.is_public ?? defaultIsPublic);
+  const [nutrition, setNutrition] = useState<NutritionInfo | null>(initialRecipe?.nutrition ?? null);
+  const [estimatingNutrition, setEstimatingNutrition] = useState(false);
   const [householdName, setHouseholdName] = useState<string | null>(null);
   const [shareWithHousehold, setShareWithHousehold] = useState(false);
 
@@ -54,6 +56,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     setImageUrl(initialRecipe?.image || '');
     setCombustionUrl(initialRecipe?.combustion_csv || '');
     setIsPublic(initialRecipe?.is_public ?? true);
+    setNutrition(initialRecipe?.nutrition ?? null);
     setIngredientsText(initialRecipe?.ingredients?.join('\n') || '');
     setMarkdown(initialRecipe?.markdown || '');
   }, [initialRecipe]);
@@ -204,6 +207,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
       ingredients: parsedIngredients,
       markdown: finalMarkdown,
       is_public: isPublic,
+      nutrition,
     };
 
     try {
@@ -454,11 +458,70 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
 
           {/* Ingredients Input */}
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem', flexWrap: 'wrap', gap: '0.5rem' }}>
               <label style={{ fontWeight: 600, fontSize: '0.9rem' }}>
                 Ingredients (One per line; use ## for section headers)
               </label>
+              <button
+                type="button"
+                id="estimate-nutrition-btn"
+                className="btn btn-secondary btn-sm"
+                disabled={estimatingNutrition}
+                onClick={async () => {
+                  const list = ingredientsText.split('\n').map((s) => s.trim()).filter(Boolean);
+                  if (list.length === 0) {
+                    setError('Add at least one ingredient before estimating nutrition.');
+                    return;
+                  }
+                  setEstimatingNutrition(true);
+                  setError(null);
+                  try {
+                    const est = await api.estimateNutrition({
+                      title: title.trim() || 'Untitled Recipe',
+                      servings: typeof servings === 'number' ? servings : null,
+                      ingredients: list,
+                    });
+                    setNutrition(est);
+                  } catch (err: any) {
+                    setError(err.message || 'Failed to estimate nutrition');
+                  } finally {
+                    setEstimatingNutrition(false);
+                  }
+                }}
+              >
+                <Wand2 size={14} /> {estimatingNutrition ? 'Estimating...' : 'Estimate Nutrition'}
+              </button>
             </div>
+            {nutrition && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.6rem',
+                  alignItems: 'center',
+                  marginBottom: '0.5rem',
+                  padding: '0.45rem 0.7rem',
+                  borderRadius: '8px',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                  fontSize: '0.82rem',
+                }}
+              >
+                <span><strong>Cal:</strong> {Math.round(nutrition.calories ?? 0)}</span>
+                <span><strong>P:</strong> {Math.round(nutrition.protein_g ?? 0)}g</span>
+                <span><strong>C:</strong> {Math.round(nutrition.carbs_g ?? 0)}g</span>
+                <span><strong>F:</strong> {Math.round(nutrition.fat_g ?? 0)}g</span>
+                {nutrition.fiber_g != null && <span><strong>Fiber:</strong> {Math.round(nutrition.fiber_g)}g</span>}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ marginLeft: 'auto', padding: '0.15rem 0.4rem', fontSize: '0.75rem' }}
+                  onClick={() => setNutrition(null)}
+                >
+                  Clear
+                </button>
+              </div>
+            )}
             <textarea
               id="ingredients"
               rows={8}

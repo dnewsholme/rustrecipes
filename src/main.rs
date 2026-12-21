@@ -1145,6 +1145,20 @@ async fn login_google_callback(
             u
         }
         None => {
+            if storage::get_setting("allow_registration").as_deref() == Some("false") {
+                warn!(
+                    "Google SSO signup blocked for {} because allow_registration is false",
+                    user_info.email
+                );
+                return (
+                    jar,
+                    Redirect::to(&format!(
+                        "{}/login?error=Registration+is+disabled.+Ask+an+admin+to+create+your+account.",
+                        state.app_base
+                    )),
+                )
+                    .into_response();
+            }
             let user_id = uuid::Uuid::new_v4().to_string();
             let new_user = models::User {
                 id: user_id.clone(),
@@ -1216,8 +1230,9 @@ fn finish_sso_login_or_mfa(
     let session_value = if provider == "oidc" {
         storage::create_oidc_session(&user.id, oidc_sub.or(Some(user.email.as_str())), oidc_sid)
     } else {
-        user.id.clone()
+        format!("sess_{}", uuid::Uuid::new_v4())
     };
+    storage::create_user_session(&session_value, &user.id, provider, "", "");
     let cookie = Cookie::build(("admin_session", session_value))
         .path(cookie_path)
         .http_only(true)
@@ -1798,6 +1813,20 @@ async fn login_oidc_callback(
             u
         }
         None => {
+            if storage::get_setting("allow_registration").as_deref() == Some("false") {
+                warn!(
+                    "OIDC SSO signup blocked for {} because allow_registration is false",
+                    email
+                );
+                return (
+                    jar,
+                    Redirect::to(&format!(
+                        "{}/login?error=Registration+is+disabled.+Ask+an+admin+to+create+your+account.",
+                        state.app_base
+                    )),
+                )
+                    .into_response();
+            }
             let user_id = uuid::Uuid::new_v4().to_string();
             let new_user = models::User {
                 id: user_id.clone(),

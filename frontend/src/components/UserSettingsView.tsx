@@ -71,8 +71,9 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
 
-  // OAuth Grants & Linked Accounts & MFA
+  // OAuth Grants & Linked Accounts & MFA & Sessions
   const [oauthGrants, setOauthGrants] = useState<any[]>([]);
+  const [sessions, setSessions] = useState<import('../types').UserSessionInfo[]>([]);
   const [mfaEnabled, setMfaEnabled] = useState(false);
   const [mfaRecoveryRemaining, setMfaRecoveryRemaining] = useState(0);
   const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauth_url: string; qr_data_url: string } | null>(null);
@@ -146,6 +147,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     if (auth.user) {
       loadHousehold();
       loadLinkedAccounts();
+      api.listSessions().then((res) => setSessions(res.sessions || [])).catch(() => {});
       api.getMfaStatus()
         .then((res) => {
           setMfaEnabled(res.enabled);
@@ -1186,6 +1188,85 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                   Disable MFA
                 </button>
               </div>
+            )}
+          </div>
+
+          <div id="active-sessions-section" style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'grid', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Active Sessions ({sessions.length})</div>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                  Devices currently signed in to your account.
+                </div>
+              </div>
+              {sessions.length > 1 && (
+                <button
+                  type="button"
+                  id="revoke-other-sessions-btn"
+                  className="btn btn-ghost btn-sm"
+                  style={{ color: 'var(--danger)' }}
+                  onClick={async () => {
+                    try {
+                      const res = await api.revokeOtherSessions();
+                      const fresh = await api.listSessions();
+                      setSessions(fresh.sessions || []);
+                      showNotice('ok', `Signed out ${res.removed} other session(s).`);
+                    } catch (err: any) {
+                      showNotice('err', err.message || 'Failed to revoke sessions');
+                    }
+                  }}
+                >
+                  Sign out other devices
+                </button>
+              )}
+            </div>
+            {sessions.length === 0 ? (
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>No tracked sessions yet.</div>
+            ) : (
+              sessions.map((s) => (
+                <div
+                  key={s.session_id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.5rem',
+                    padding: '0.5rem 0.75rem',
+                    borderRadius: '8px',
+                    background: 'var(--bg-primary)',
+                    border: '1px solid var(--border)',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <span>{s.provider.toUpperCase()}</span>
+                      {s.is_current && <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>Current</span>}
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', wordBreak: 'break-word' }}>
+                      {s.user_agent || 'Unknown device'}{s.ip_address ? ` · ${s.ip_address}` : ''} · Last seen {new Date(s.last_seen_at * 1000).toLocaleString()}
+                    </div>
+                  </div>
+                  {!s.is_current && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={async () => {
+                        try {
+                          await api.revokeSession(s.session_id);
+                          setSessions((prev) => prev.filter((x) => x.session_id !== s.session_id));
+                          showNotice('ok', 'Session revoked.');
+                        } catch (err: any) {
+                          showNotice('err', err.message || 'Failed to revoke session');
+                        }
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))
             )}
           </div>
 

@@ -467,6 +467,72 @@ pub fn db_init(
         [],
     )?;
     let _ = conn.execute("ALTER TABLE recipe_steps ADD COLUMN section TEXT", []);
+    let _ = conn.execute("ALTER TABLE recipes ADD COLUMN nutrition_json TEXT", []);
+
+    // #12 Recipe version history
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            recipe_id TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            saved_by TEXT,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    // #6 Smart recipe collections / cookbooks
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS collections (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            share_with_household INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS collection_recipes (
+            collection_id TEXT NOT NULL,
+            recipe_id TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY(collection_id, recipe_id),
+            FOREIGN KEY(collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    // #7 Custom supermarket aisle ordering & ingredient->aisle overrides
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_aisle_prefs (
+            user_id TEXT PRIMARY KEY,
+            aisle_order_json TEXT NOT NULL DEFAULT '[]',
+            ingredient_overrides_json TEXT NOT NULL DEFAULT '{}',
+            updated_at INTEGER NOT NULL DEFAULT 0
+        )",
+        [],
+    )?;
+
+    // #8 Active user session tracking (for device management & revocation)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_sessions (
+            session_id TEXT PRIMARY KEY,
+            token TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT 'local',
+            user_agent TEXT NOT NULL DEFAULT '',
+            ip_address TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
 
     // Create normalized recipe_tags table
     conn.execute(
@@ -1062,7 +1128,7 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
         Some(_) => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?2 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email 
+                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?2 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.id = ?1",
@@ -1070,7 +1136,7 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
         None => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email 
+                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.id = ?1",
@@ -1089,6 +1155,9 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
         let is_public_int: i32 = row.get(15)?;
         let favorite_int: i32 = row.get(13)?;
         let owner_email: Option<String> = row.get(16)?;
+        let nutrition_json: Option<String> = row.get(17).ok().flatten();
+        let nutrition: Option<crate::models::NutritionInfo> =
+            nutrition_json.and_then(|s| serde_json::from_str(&s).ok());
 
         let mut recipe = Recipe {
             id: row.get(0)?,
@@ -1109,6 +1178,7 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
             owner_id: row.get(14)?,
             is_public: is_public_int != 0,
             owner_email,
+            nutrition,
             ..Default::default()
         };
 
@@ -1207,18 +1277,85 @@ pub fn save_recipe(recipe: &Recipe) -> Result<(), std::io::Error> {
 }
 
 fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), std::io::Error> {
+    // #12 Snapshot existing recipe into recipe_versions before overwriting
+    if let Ok(existing_json) = conn.query_row(
+        "SELECT title, description, image, source_url, tags, servings, prep_time, cook_time, ingredients, markdown, combustion_csv, video_url, is_public, nutrition_json FROM recipes WHERE id = ?1",
+        [&recipe.id],
+        |row| {
+            let tags_str: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+            let ings_str: String = row.get::<_, Option<String>>(8)?.unwrap_or_default();
+            let nut_str: Option<String> = row.get(13).ok().flatten();
+            let nut_val: serde_json::Value = nut_str
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(serde_json::Value::Null);
+            Ok(serde_json::json!({
+                "id": recipe.id,
+                "title": row.get::<_, String>(0)?,
+                "description": row.get::<_, Option<String>>(1)?,
+                "image": row.get::<_, Option<String>>(2)?,
+                "source_url": row.get::<_, Option<String>>(3)?,
+                "tags": tags_str.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
+                "servings": row.get::<_, Option<u32>>(5)?,
+                "prep_time": row.get::<_, Option<String>>(6)?,
+                "cook_time": row.get::<_, Option<String>>(7)?,
+                "ingredients": ings_str.lines().collect::<Vec<_>>(),
+                "markdown": row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                "combustion_csv": row.get::<_, Option<String>>(10)?,
+                "video_url": row.get::<_, Option<String>>(11)?,
+                "is_public": row.get::<_, i32>(12).unwrap_or(1) != 0,
+                "nutrition": nut_val,
+            })
+            .to_string())
+        },
+    ) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let _ = conn.execute(
+            "INSERT INTO recipe_versions (recipe_id, snapshot_json, saved_by, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![&recipe.id, existing_json, &recipe.owner_id, now],
+        );
+        // Keep the latest 25 versions per recipe
+        let _ = conn.execute(
+            "DELETE FROM recipe_versions WHERE recipe_id = ?1 AND id NOT IN (SELECT id FROM recipe_versions WHERE recipe_id = ?1 ORDER BY id DESC LIMIT 25)",
+            [&recipe.id],
+        );
+    }
+
     let tags_str = recipe.tags.join(",");
     let ingredients_str = recipe.ingredients.join("\n");
     let is_public_int = if recipe.is_public { 1 } else { 0 };
     let favorite_int = if recipe.favorite { 1 } else { 0 };
+    let nutrition_json: Option<String> = recipe
+        .nutrition
+        .as_ref()
+        .and_then(|n| serde_json::to_string(n).ok());
 
     conn.execute(
-        "INSERT OR REPLACE INTO recipes (
+        "INSERT INTO recipes (
             id, title, description, image, source_url, tags, servings, 
             prep_time, cook_time, ingredients, markdown, combustion_csv, 
-            video_url, favorite, owner_id, is_public
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-        (
+            video_url, favorite, owner_id, is_public, nutrition_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+        ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            description = excluded.description,
+            image = excluded.image,
+            source_url = excluded.source_url,
+            tags = excluded.tags,
+            servings = excluded.servings,
+            prep_time = excluded.prep_time,
+            cook_time = excluded.cook_time,
+            ingredients = excluded.ingredients,
+            markdown = excluded.markdown,
+            combustion_csv = excluded.combustion_csv,
+            video_url = excluded.video_url,
+            favorite = excluded.favorite,
+            owner_id = excluded.owner_id,
+            is_public = excluded.is_public,
+            nutrition_json = excluded.nutrition_json",
+        rusqlite::params![
             &recipe.id,
             &recipe.title,
             &recipe.description,
@@ -1235,7 +1372,8 @@ fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), st
             favorite_int,
             &recipe.owner_id,
             is_public_int,
-        ),
+            &nutrition_json,
+        ],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
@@ -1952,6 +2090,9 @@ pub fn resolve_session_user_id(session_token: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
+    if trimmed.starts_with("sess_") {
+        return resolve_user_session(trimmed);
+    }
     if trimmed.starts_with("oidc_sess_") {
         let conn = open_db().ok()?;
         let mut stmt = conn
@@ -1962,13 +2103,26 @@ pub fn resolve_session_user_id(session_token: &str) -> Option<String> {
         let (user_id, revoked): (String, i32) = stmt
             .query_row([trimmed], |row| Ok((row.get(0)?, row.get(1)?)))
             .ok()?;
-        if revoked == 0 { Some(user_id) } else { None }
+        if revoked == 0 {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64;
+            let _ = conn.execute(
+                "UPDATE user_sessions SET last_seen_at = ?1 WHERE token = ?2 AND last_seen_at < ?3",
+                rusqlite::params![now, trimmed, now - 60],
+            );
+            Some(user_id)
+        } else {
+            None
+        }
     } else {
         Some(trimmed.to_string())
     }
 }
 
 pub fn revoke_oidc_session_by_token(session_token: &str) {
+    delete_user_session_by_token(session_token);
     if !session_token.starts_with("oidc_sess_") {
         return;
     }
@@ -4746,6 +4900,424 @@ pub fn toggle_recipe_favorite(user_id: &str, recipe_id: &str) -> Result<bool, st
     }
 }
 
+// ---------------------------------------------------------------------------
+// #12 Recipe version history
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RecipeVersionSummary {
+    pub id: i64,
+    pub recipe_id: String,
+    pub title: String,
+    pub saved_by: Option<String>,
+    pub created_at: i64,
+    pub snapshot: serde_json::Value,
+}
+
+pub fn list_recipe_versions(recipe_id: &str) -> Vec<RecipeVersionSummary> {
+    let Ok(conn) = open_db() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, recipe_id, snapshot_json, saved_by, created_at FROM recipe_versions WHERE recipe_id = ?1 ORDER BY id DESC LIMIT 25",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([recipe_id], |row| {
+        let snap_str: String = row.get(2)?;
+        let snapshot: serde_json::Value = serde_json::from_str(&snap_str).unwrap_or_default();
+        let title = snapshot["title"].as_str().unwrap_or("").to_string();
+        Ok(RecipeVersionSummary {
+            id: row.get(0)?,
+            recipe_id: row.get(1)?,
+            title,
+            saved_by: row.get(3).ok().flatten(),
+            created_at: row.get(4)?,
+            snapshot,
+        })
+    })
+    .map(|rows| rows.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn restore_recipe_version(recipe_id: &str, version_id: i64) -> Result<Recipe, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let snap_str: String = conn
+        .query_row(
+            "SELECT snapshot_json FROM recipe_versions WHERE id = ?1 AND recipe_id = ?2",
+            rusqlite::params![version_id, recipe_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "Recipe version not found")
+        })?;
+    let existing = read_recipe(recipe_id)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Recipe not found"))?;
+    let snap: serde_json::Value = serde_json::from_str(&snap_str)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let restored = Recipe {
+        id: existing.id.clone(),
+        title: snap["title"]
+            .as_str()
+            .unwrap_or(&existing.title)
+            .to_string(),
+        description: snap["description"].as_str().map(|s| s.to_string()),
+        image: snap["image"].as_str().map(|s| s.to_string()),
+        source_url: snap["source_url"].as_str().map(|s| s.to_string()),
+        tags: snap["tags"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        servings: snap["servings"].as_u64().map(|v| v as u32),
+        prep_time: snap["prep_time"].as_str().map(|s| s.to_string()),
+        cook_time: snap["cook_time"].as_str().map(|s| s.to_string()),
+        ingredients: snap["ingredients"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        markdown: snap["markdown"].as_str().unwrap_or("").to_string(),
+        html: None,
+        combustion_csv: snap["combustion_csv"].as_str().map(|s| s.to_string()),
+        video_url: snap["video_url"].as_str().map(|s| s.to_string()),
+        favorite: existing.favorite,
+        owner_id: existing.owner_id.clone(),
+        is_public: snap["is_public"].as_bool().unwrap_or(existing.is_public),
+        owner_email: existing.owner_email.clone(),
+        nutrition: serde_json::from_value(snap["nutrition"].clone()).ok(),
+        structured_ingredients: Vec::new(),
+        steps: Vec::new(),
+    };
+    save_recipe_db(&conn, &restored)?;
+    bump_recipes_version();
+    Ok(restored)
+}
+
+// ---------------------------------------------------------------------------
+// #6 Smart recipe collections / cookbooks
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RecipeCollection {
+    pub id: String,
+    pub owner_id: String,
+    pub name: String,
+    pub description: String,
+    pub share_with_household: bool,
+    pub created_at: i64,
+    pub recipe_ids: Vec<String>,
+}
+
+pub fn list_collections_for_user(user_id: &str) -> Vec<RecipeCollection> {
+    let Ok(conn) = open_db() else {
+        return Vec::new();
+    };
+    let hh_id = get_user_household(user_id).map(|h| h.id);
+    let mut member_ids = vec![user_id.to_string()];
+    if let Some(ref hid) = hh_id {
+        if let Ok(mut mstmt) =
+            conn.prepare("SELECT user_id FROM household_members WHERE household_id = ?1")
+            && let Ok(rows) = mstmt.query_map([hid], |r| r.get::<_, String>(0))
+        {
+            for uid in rows.flatten() {
+                if !member_ids.contains(&uid) {
+                    member_ids.push(uid);
+                }
+            }
+        }
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, owner_id, name, description, share_with_household, created_at FROM collections ORDER BY name COLLATE NOCASE ASC",
+    ) else {
+        return Vec::new();
+    };
+    let cols: Vec<RecipeCollection> = stmt
+        .query_map([], |row| {
+            Ok(RecipeCollection {
+                id: row.get(0)?,
+                owner_id: row.get(1)?,
+                name: row.get(2)?,
+                description: row.get(3)?,
+                share_with_household: row.get::<_, i32>(4).unwrap_or(0) != 0,
+                created_at: row.get(5)?,
+                recipe_ids: Vec::new(),
+            })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
+
+    cols.into_iter()
+        .filter(|c| {
+            c.owner_id == user_id || (c.share_with_household && member_ids.contains(&c.owner_id))
+        })
+        .map(|mut c| {
+            if let Ok(mut rstmt) = conn.prepare(
+                "SELECT recipe_id FROM collection_recipes WHERE collection_id = ?1 ORDER BY added_at ASC",
+            ) && let Ok(rrows) = rstmt.query_map([&c.id], |r| r.get::<_, String>(0))
+            {
+                c.recipe_ids = rrows.flatten().collect();
+            }
+            c
+        })
+        .collect()
+}
+
+pub fn create_collection(
+    owner_id: &str,
+    name: &str,
+    description: &str,
+    share_with_household: bool,
+) -> Result<RecipeCollection, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    conn.execute(
+        "INSERT INTO collections (id, owner_id, name, description, share_with_household, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![id, owner_id, name.trim(), description.trim(), if share_with_household { 1 } else { 0 }, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(RecipeCollection {
+        id,
+        owner_id: owner_id.to_string(),
+        name: name.trim().to_string(),
+        description: description.trim().to_string(),
+        share_with_household,
+        created_at: now,
+        recipe_ids: Vec::new(),
+    })
+}
+
+pub fn delete_collection(user_id: &str, collection_id: &str) -> Result<bool, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let n = conn
+        .execute(
+            "DELETE FROM collections WHERE id = ?1 AND owner_id = ?2",
+            rusqlite::params![collection_id, user_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(n > 0)
+}
+
+pub fn add_recipe_to_collection(
+    user_id: &str,
+    collection_id: &str,
+    recipe_id: &str,
+) -> Result<bool, std::io::Error> {
+    let cols = list_collections_for_user(user_id);
+    if !cols.iter().any(|c| c.id == collection_id) {
+        return Ok(false);
+    }
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    conn.execute(
+        "INSERT OR IGNORE INTO collection_recipes (collection_id, recipe_id, added_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params![collection_id, recipe_id, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(true)
+}
+
+pub fn remove_recipe_from_collection(
+    user_id: &str,
+    collection_id: &str,
+    recipe_id: &str,
+) -> Result<bool, std::io::Error> {
+    let cols = list_collections_for_user(user_id);
+    if !cols.iter().any(|c| c.id == collection_id) {
+        return Ok(false);
+    }
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute(
+        "DELETE FROM collection_recipes WHERE collection_id = ?1 AND recipe_id = ?2",
+        rusqlite::params![collection_id, recipe_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// #7 Custom supermarket aisle ordering & ingredient->aisle overrides
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct UserAislePrefs {
+    pub aisle_order: Vec<String>,
+    pub ingredient_overrides: HashMap<String, String>,
+}
+
+pub fn get_user_aisle_prefs(user_id: &str) -> UserAislePrefs {
+    let Ok(conn) = open_db() else {
+        return UserAislePrefs::default();
+    };
+    conn.query_row(
+        "SELECT aisle_order_json, ingredient_overrides_json FROM user_aisle_prefs WHERE user_id = ?1",
+        [user_id],
+        |row| {
+            let order_s: String = row.get(0)?;
+            let ov_s: String = row.get(1)?;
+            Ok(UserAislePrefs {
+                aisle_order: serde_json::from_str(&order_s).unwrap_or_default(),
+                ingredient_overrides: serde_json::from_str(&ov_s).unwrap_or_default(),
+            })
+        },
+    )
+    .unwrap_or_default()
+}
+
+pub fn save_user_aisle_prefs(user_id: &str, prefs: &UserAislePrefs) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let order_json = serde_json::to_string(&prefs.aisle_order).unwrap_or_else(|_| "[]".to_string());
+    let ov_json =
+        serde_json::to_string(&prefs.ingredient_overrides).unwrap_or_else(|_| "{}".to_string());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    conn.execute(
+        "INSERT INTO user_aisle_prefs (user_id, aisle_order_json, ingredient_overrides_json, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(user_id) DO UPDATE SET aisle_order_json = excluded.aisle_order_json, ingredient_overrides_json = excluded.ingredient_overrides_json, updated_at = excluded.updated_at",
+        rusqlite::params![user_id, order_json, ov_json, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// #8 Active user session tracking
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UserSessionInfo {
+    pub session_id: String,
+    pub provider: String,
+    pub user_agent: String,
+    pub ip_address: String,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    pub is_current: bool,
+}
+
+pub fn create_user_session(
+    token: &str,
+    user_id: &str,
+    provider: &str,
+    user_agent: &str,
+    ip_address: &str,
+) -> String {
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO user_sessions (session_id, token, user_id, provider, user_agent, ip_address, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![session_id, token, user_id, provider, user_agent.chars().take(240).collect::<String>(), ip_address.chars().take(64).collect::<String>(), now, now],
+        );
+    }
+    session_id
+}
+
+pub fn resolve_user_session(token: &str) -> Option<String> {
+    let conn = open_db().ok()?;
+    let user_id: String = conn
+        .query_row(
+            "SELECT user_id FROM user_sessions WHERE token = ?1",
+            [token],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let _ = conn.execute(
+        "UPDATE user_sessions SET last_seen_at = ?1 WHERE token = ?2 AND last_seen_at < ?3",
+        rusqlite::params![now, token, now - 60],
+    );
+    Some(user_id)
+}
+
+pub fn list_user_sessions(user_id: &str, current_token: Option<&str>) -> Vec<UserSessionInfo> {
+    let Ok(conn) = open_db() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT session_id, token, provider, user_agent, ip_address, created_at, last_seen_at FROM user_sessions WHERE user_id = ?1 ORDER BY last_seen_at DESC",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([user_id], |row| {
+        let tok: String = row.get(1)?;
+        Ok(UserSessionInfo {
+            session_id: row.get(0)?,
+            provider: row.get(2)?,
+            user_agent: row.get(3)?,
+            ip_address: row.get(4)?,
+            created_at: row.get(5)?,
+            last_seen_at: row.get(6)?,
+            is_current: current_token.is_some_and(|ct| ct == tok),
+        })
+    })
+    .map(|rows| rows.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn delete_user_session_by_id(user_id: &str, session_id: &str) -> Result<bool, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let tok: Option<String> = conn
+        .query_row(
+            "SELECT token FROM user_sessions WHERE user_id = ?1 AND session_id = ?2",
+            rusqlite::params![user_id, session_id],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(ref t) = tok {
+        let _ = conn.execute(
+            "UPDATE oidc_sessions SET revoked = 1 WHERE session_id = ?1",
+            [t],
+        );
+    }
+    let n = conn
+        .execute(
+            "DELETE FROM user_sessions WHERE user_id = ?1 AND session_id = ?2",
+            rusqlite::params![user_id, session_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(n > 0)
+}
+
+pub fn delete_user_session_by_token(token: &str) {
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute("DELETE FROM user_sessions WHERE token = ?1", [token]);
+    }
+}
+
+pub fn delete_other_user_sessions(
+    user_id: &str,
+    keep_token: Option<&str>,
+) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let n = match keep_token {
+        Some(kt) => conn.execute(
+            "DELETE FROM user_sessions WHERE user_id = ?1 AND token != ?2",
+            rusqlite::params![user_id, kt],
+        ),
+        None => conn.execute("DELETE FROM user_sessions WHERE user_id = ?1", [user_id]),
+    }
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5058,5 +5630,86 @@ mod tests {
         assert!(generate_or_get_thumbnail("../secret.png").is_err());
         assert!(generate_or_get_thumbnail("").is_err());
         assert!(generate_or_get_thumbnail("does-not-exist-12345.webp").is_err());
+    }
+
+    #[test]
+    fn test_nutrition_versions_collections_aisles_and_sessions() {
+        db_init("", "admin@example.com").unwrap();
+        let uid = list_users().into_iter().next().unwrap().id;
+
+        // #4 Nutrition + #12 Versioning
+        let mut r = Recipe {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: "Version Test v1".to_string(),
+            ingredients: vec!["100g flour".to_string()],
+            markdown: "Mix.".to_string(),
+            owner_id: uid.clone(),
+            is_public: true,
+            nutrition: Some(crate::models::NutritionInfo {
+                calories: Some(364.0),
+                protein_g: Some(10.0),
+                carbs_g: Some(76.0),
+                fat_g: Some(1.0),
+                fiber_g: Some(3.0),
+                sugar_g: Some(0.5),
+                sodium_mg: Some(2.0),
+            }),
+            ..Default::default()
+        };
+        save_recipe(&r).unwrap();
+        let loaded = read_recipe(&r.id).unwrap();
+        assert_eq!(loaded.nutrition.as_ref().unwrap().calories, Some(364.0));
+
+        r.title = "Version Test v2".to_string();
+        save_recipe(&r).unwrap();
+        let versions = list_recipe_versions(&r.id);
+        assert!(!versions.is_empty());
+        assert_eq!(versions[0].title, "Version Test v1");
+
+        let restored = restore_recipe_version(&r.id, versions[0].id).unwrap();
+        assert_eq!(restored.title, "Version Test v1");
+
+        // #6 Collections
+        let col = create_collection(&uid, "Weeknight Dinners", "Fast meals", false).unwrap();
+        assert!(add_recipe_to_collection(&uid, &col.id, &r.id).unwrap());
+        let cols = list_collections_for_user(&uid);
+        assert!(
+            cols.iter()
+                .any(|c| c.id == col.id && c.recipe_ids.contains(&r.id))
+        );
+        assert!(remove_recipe_from_collection(&uid, &col.id, &r.id).unwrap());
+        assert!(delete_collection(&uid, &col.id).unwrap());
+        let _ = delete_recipe(&r.id);
+
+        // #7 Aisle prefs
+        let prefs = UserAislePrefs {
+            aisle_order: vec!["Produce".to_string(), "Bakery".to_string()],
+            ingredient_overrides: [("oat milk".to_string(), "Dairy & Eggs".to_string())]
+                .into_iter()
+                .collect(),
+        };
+        save_user_aisle_prefs(&uid, &prefs).unwrap();
+        let loaded_prefs = get_user_aisle_prefs(&uid);
+        assert_eq!(loaded_prefs.aisle_order, prefs.aisle_order);
+        assert_eq!(
+            loaded_prefs
+                .ingredient_overrides
+                .get("oat milk")
+                .map(String::as_str),
+            Some("Dairy & Eggs")
+        );
+
+        // #8 Sessions
+        let t1 = format!("sess_{}", uuid::Uuid::new_v4());
+        let t2 = format!("sess_{}", uuid::Uuid::new_v4());
+        let sid1 = create_user_session(&t1, &uid, "local", "Browser A", "1.2.3.4");
+        let _sid2 = create_user_session(&t2, &uid, "local", "Browser B", "5.6.7.8");
+        assert_eq!(resolve_session_user_id(&t1).as_deref(), Some(uid.as_str()));
+        let list = list_user_sessions(&uid, Some(&t1));
+        assert!(list.iter().any(|s| s.session_id == sid1 && s.is_current));
+        let removed = delete_other_user_sessions(&uid, Some(&t1)).unwrap();
+        assert!(removed >= 1);
+        assert!(delete_user_session_by_id(&uid, &sid1).unwrap());
+        assert!(resolve_session_user_id(&t1).is_none());
     }
 }

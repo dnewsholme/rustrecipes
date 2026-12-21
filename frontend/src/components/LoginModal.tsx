@@ -22,7 +22,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
   );
   const [totpCode, setTotpCode] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => {
+    const err = new URLSearchParams(window.location.search).get('error');
+    return err ? err : null;
+  });
   const [config, setConfig] = useState(auth.config);
 
   useEffect(() => {

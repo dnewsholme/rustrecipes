@@ -9,6 +9,50 @@ export interface RecipeIngredient {
   sort_order: number;
 }
 
+export interface NutritionInfo {
+  calories?: number | null;
+  protein_g?: number | null;
+  carbs_g?: number | null;
+  fat_g?: number | null;
+  fiber_g?: number | null;
+  sugar_g?: number | null;
+  sodium_mg?: number | null;
+}
+
+export interface RecipeCollection {
+  id: string;
+  owner_id: string;
+  name: string;
+  description: string;
+  share_with_household: boolean;
+  created_at: number;
+  recipe_ids: string[];
+}
+
+export interface RecipeVersionSummary {
+  id: number;
+  recipe_id: string;
+  title: string;
+  saved_by?: string | null;
+  created_at: number;
+  snapshot: Record<string, any>;
+}
+
+export interface UserAislePrefs {
+  aisle_order: string[];
+  ingredient_overrides: Record<string, string>;
+}
+
+export interface UserSessionInfo {
+  session_id: string;
+  provider: string;
+  user_agent: string;
+  ip_address: string;
+  created_at: number;
+  last_seen_at: number;
+  is_current: boolean;
+}
+
 export interface RecipeStep {
   id?: number | null;
   recipe_id?: string | null;
@@ -51,6 +95,7 @@ export interface Recipe {
   cook_count?: number;
   last_made_at?: number | null;
   avg_rating?: number | null;
+  nutrition?: NutritionInfo | null;
 }
 
 export interface RecipeInput {
@@ -67,6 +112,7 @@ export interface RecipeInput {
   combustion_csv?: string | null;
   video_url?: string | null;
   is_public?: boolean;
+  nutrition?: NutritionInfo | null;
 }
 
 export interface User {

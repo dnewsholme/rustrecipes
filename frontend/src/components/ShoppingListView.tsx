@@ -175,6 +175,18 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
   );
+  const [aisleOrder, setAisleOrder] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('shopping_aisle_order') || '[]');
+      if (Array.isArray(saved) && saved.length > 0) {
+        return [...saved, ...AISLE_ORDER.filter((a) => !saved.includes(a))];
+      }
+    } catch {
+      // ignore
+    }
+    return [...AISLE_ORDER];
+  });
+  const [showAisleEditor, setShowAisleEditor] = useState(false);
   const [aisleOverrides, setAisleOverrides] = useState<Record<string, string>>(() => {
     try {
       return JSON.parse(localStorage.getItem('shopping_aisle_overrides') || '{}');
@@ -182,6 +194,30 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
       return {};
     }
   });
+  React.useEffect(() => {
+    api.getAislePrefs().then((prefs) => {
+      if (Array.isArray(prefs.aisle_order) && prefs.aisle_order.length > 0) {
+        const merged = [...prefs.aisle_order, ...AISLE_ORDER.filter((a) => !prefs.aisle_order.includes(a))];
+        setAisleOrder(merged);
+        localStorage.setItem('shopping_aisle_order', JSON.stringify(merged));
+      }
+      if (prefs.ingredient_overrides && Object.keys(prefs.ingredient_overrides).length > 0) {
+        setAisleOverrides(prefs.ingredient_overrides);
+        localStorage.setItem('shopping_aisle_overrides', JSON.stringify(prefs.ingredient_overrides));
+      }
+    }).catch(() => {});
+  }, []);
+  const moveAisle = (idx: number, dir: -1 | 1) => {
+    setAisleOrder((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      localStorage.setItem('shopping_aisle_order', JSON.stringify(next));
+      api.saveAislePrefs({ aisle_order: next, ingredient_overrides: aisleOverrides }).catch(() => {});
+      return next;
+    });
+  };
   const getItemAisle = (name: string): string => {
     const key = name.trim().toLowerCase();
     return aisleOverrides[key] || categorizeIngredient(name);
@@ -191,6 +227,7 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
     setAisleOverrides((prev) => {
       const next = { ...prev, [key]: aisle };
       localStorage.setItem('shopping_aisle_overrides', JSON.stringify(next));
+      api.saveAislePrefs({ aisle_order: aisleOrder, ingredient_overrides: next }).catch(() => {});
       return next;
     });
   };
@@ -424,6 +461,14 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
           </button>
           <button
             type="button"
+            id="reorder-aisles-btn"
+            onClick={() => setShowAisleEditor((v) => !v)}
+            className="btn btn-secondary btn-sm"
+          >
+            Aisle Order
+          </button>
+          <button
+            type="button"
             onClick={() => setShowHousehold((v) => !v)}
             className="btn btn-secondary btn-sm"
           >
@@ -443,6 +488,26 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
       </div>
 
       {/* Shared Household Panel (#6) */}
+      {showAisleEditor && (
+        <div
+          id="aisle-order-panel"
+          className="card"
+          style={{ marginBottom: '1rem', padding: '0.85rem 1rem', display: 'grid', gap: '0.4rem' }}
+        >
+          <div style={{ fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.2rem' }}>
+            Customize Supermarket Aisle Order
+          </div>
+          {aisleOrder.map((a, idx) => (
+            <div key={a} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.25rem 0.5rem', borderRadius: '6px', background: 'var(--bg-secondary)', fontSize: '0.85rem' }}>
+              <span>{a}</span>
+              <div style={{ display: 'flex', gap: '0.25rem' }}>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={idx === 0} onClick={() => moveAisle(idx, -1)}>↑</button>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={idx === aisleOrder.length - 1} onClick={() => moveAisle(idx, 1)}>↓</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {showHousehold && (
         <div className="card" style={{ padding: '1rem 1.25rem', marginBottom: '1rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
@@ -562,7 +627,7 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
                 if (!groups.has(cat)) groups.set(cat, []);
                 groups.get(cat)!.push({ item, idx });
               });
-              const orderedKeys = [...AISLE_ORDER.filter((k) => groups.has(k)), ...(groups.has('Completed') ? ['Completed'] : [])];
+              const orderedKeys = [...aisleOrder.filter((k) => groups.has(k)), ...Array.from(groups.keys()).filter((k) => k !== 'Completed' && !aisleOrder.includes(k)), ...(groups.has('Completed') ? ['Completed'] : [])];
               return orderedKeys.map((cat) => (
                 <li key={cat} style={{ marginBottom: '0.75rem' }}>
                   <div
