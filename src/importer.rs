@@ -231,21 +231,100 @@ pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct GeminiModelInfo {
+    pub id: String,
+    pub display_name: String,
+}
+
+pub async fn list_gemini_models() -> Result<Vec<GeminiModelInfo>, String> {
+    let api_key = get_gemini_api_key()
+        .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key={}",
+        api_key
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch Gemini models: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let preview: String = text.chars().take(160).collect();
+        return Err(format!("Gemini returned HTTP {status}: {preview}"));
+    }
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON from Gemini models endpoint: {e}"))?;
+    let mut models: Vec<GeminiModelInfo> = json["models"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| {
+                    m["supportedGenerationMethods"]
+                        .as_array()
+                        .is_some_and(|methods| {
+                            methods
+                                .iter()
+                                .any(|v| v.as_str() == Some("generateContent"))
+                        })
+                })
+                .filter_map(|m| {
+                    let raw_name = m["name"].as_str()?;
+                    let id = raw_name
+                        .strip_prefix("models/")
+                        .unwrap_or(raw_name)
+                        .to_string();
+                    if !id.starts_with("gemini") {
+                        return None;
+                    }
+                    let display_name = m["displayName"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&id)
+                        .to_string();
+                    Some(GeminiModelInfo { id, display_name })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(models)
+}
+
 pub async fn test_gemini_api_key() -> Result<String, String> {
     let api_key = get_gemini_api_key()
         .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
-    let model = crate::storage::get_setting("gemini_model")
+    let custom_model = crate::storage::get_setting("gemini_model")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             std::env::var("GEMINI_MODEL")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or_else(|| "gemini-3.5-flash".to_string());
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, api_key
-    );
+        });
+    let mut candidate_models: Vec<String> = Vec::new();
+    if let Some(m) = custom_model {
+        candidate_models.push(m);
+    }
+    for m in [
+        "gemini-flash-latest",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-helium",
+        "gemini-flash-lite-latest",
+    ] {
+        if !candidate_models.iter().any(|c| c == m) {
+            candidate_models.push(m.to_string());
+        }
+    }
+
     let body = serde_json::json!({
         "contents": [{ "parts": [{ "text": "Reply with OK" }] }]
     });
@@ -253,19 +332,44 @@ pub async fn test_gemini_api_key() -> Result<String, String> {
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Gemini request failed: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        let preview: String = text.chars().take(200).collect();
-        return Err(format!("Gemini returned HTTP {status}: {preview}"));
+
+    let mut errors = Vec::new();
+    for (idx, model) in candidate_models.iter().enumerate() {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+            model, api_key
+        );
+        match client.post(&url).json(&body).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if idx == 0 {
+                    return Ok(format!("Gemini API key valid (model: {model})"));
+                }
+                return Ok(format!(
+                    "Gemini API key valid! Note: primary model '{}' was temporarily unavailable, fell back to '{}'.",
+                    candidate_models[0], model
+                ));
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                let preview: String = text.chars().take(160).collect();
+                if status == reqwest::StatusCode::UNAUTHORIZED
+                    || status == reqwest::StatusCode::FORBIDDEN
+                {
+                    return Err(format!("Invalid Gemini API key (HTTP {status}): {preview}"));
+                }
+                errors.push(format!("{model}: HTTP {status}"));
+            }
+            Err(e) => {
+                errors.push(format!("{model}: {e}"));
+            }
+        }
     }
-    Ok(format!("Gemini API key valid (model: {model})"))
+
+    Err(format!(
+        "All Gemini models temporarily failed — {}",
+        errors.join("; ")
+    ))
 }
 
 fn get_gemini_api_key() -> Option<String> {
@@ -693,12 +797,13 @@ async fn call_gemini_api(
     if let Some(ref m) = custom_model {
         candidate_models.push(m.as_str());
     }
-    // gemini-3.5-flash and gemini-3.5-flash-lite are primary; gemini-flash-lite-latest and gemini-flash-latest as fallbacks
+    // Current Gemini defaults with automatic fallback
     for m in &[
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-flash-lite-latest",
         "gemini-flash-latest",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-helium",
+        "gemini-flash-lite-latest",
     ] {
         if !candidate_models.contains(m) {
             candidate_models.push(m);

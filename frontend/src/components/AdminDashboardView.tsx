@@ -90,6 +90,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [smtpPasswordInput, setSmtpPasswordInput] = useState('');
   const [testingGemini, setTestingGemini] = useState(false);
+  const [geminiModels, setGeminiModels] = useState<Array<{ id: string; display_name: string }>>([]);
+  const [loadingGeminiModels, setLoadingGeminiModels] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [testEmailTo, setTestEmailTo] = useState('');
   const [savingOidc, setSavingOidc] = useState(false);
@@ -263,12 +265,34 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   }, []);
 
+  const loadGeminiModels = useCallback(async (showFeedback = false) => {
+    setLoadingGeminiModels(true);
+    try {
+      const res = await api.listAdminGeminiModels();
+      if (res.ok && Array.isArray(res.models)) {
+        setGeminiModels(res.models);
+        if (showFeedback) {
+          showNotice('ok', `Loaded ${res.models.length} Gemini models.`);
+        }
+      } else if (showFeedback) {
+        showNotice('err', res.error || 'Could not load Gemini models.');
+      }
+    } catch (e: any) {
+      if (showFeedback) showNotice('err', e.message || 'Could not load Gemini models.');
+    } finally {
+      setLoadingGeminiModels(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'overview' || activeTab === 'mcp') loadSystemInfo();
     if (activeTab === 'overview') loadTagsList();
     if (activeTab === 'mcp') loadMcpExtras();
     if (activeTab === 'users') loadUsers();
-    if (activeTab === 'oidc') loadSettings();
+    if (activeTab === 'oidc') {
+      loadSettings();
+      loadGeminiModels(false);
+    }
     if (activeTab === 'logs') {
       if (logsSubTab === 'audit') loadAuditLogs();
       else loadLogs();
@@ -1167,17 +1191,57 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Gemini Model</label>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.15rem' }}>
+                      <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        Gemini Model {geminiModels.length > 0 ? `(${geminiModels.length} live)` : ''}
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '0.1rem 0.4rem', fontSize: '0.72rem' }}
+                        disabled={loadingGeminiModels}
+                        onClick={() => loadGeminiModels(true)}
+                      >
+                        <RefreshCw size={11} /> {loadingGeminiModels ? 'Loading...' : 'Refresh'}
+                      </button>
+                    </div>
                     <select
                       id="admin-gemini-model-select"
-                      value={settings.gemini_model || 'gemini-3.5-flash'}
+                      value={settings.gemini_model || 'gemini-flash-latest'}
                       onChange={(e) => setSettings({ ...settings, gemini_model: e.target.value })}
                       style={inputStyle}
                     >
-                      <option value="gemini-3.5-flash">gemini-3.5-flash</option>
-                      <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                      <option value="gemini-flash-latest">gemini-flash-latest</option>
-                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
+                      {geminiModels.length > 0 ? (
+                        <>
+                          {settings.gemini_model &&
+                            !geminiModels.some((m) => m.id === settings.gemini_model) && (
+                              <option value={settings.gemini_model}>{settings.gemini_model} (saved)</option>
+                            )}
+                          {geminiModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.id}
+                            </option>
+                          ))}
+                        </>
+                      ) : (
+                        <>
+                          <option value="gemini-flash-latest">gemini-flash-latest</option>
+                          <option value="gemini-3.6-flash">gemini-3.6-flash</option>
+                          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                          <option value="gemini-helium">gemini-helium</option>
+                          <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
+                          {settings.gemini_model &&
+                            ![
+                              'gemini-flash-latest',
+                              'gemini-3.6-flash',
+                              'gemini-3.8-flash',
+                              'gemini-helium',
+                              'gemini-flash-lite-latest',
+                            ].includes(settings.gemini_model) && (
+                              <option value={settings.gemini_model}>{settings.gemini_model} (saved)</option>
+                            )}
+                        </>
+                      )}
                     </select>
                   </div>
                   <button

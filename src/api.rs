@@ -126,6 +126,10 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/admin/settings/oidc/test", post(admin_test_oidc_discovery))
         .route("/admin/settings/smtp/test", post(admin_test_smtp))
         .route("/admin/settings/gemini/test", post(admin_test_gemini))
+        .route(
+            "/admin/settings/gemini/models",
+            get(admin_list_gemini_models),
+        )
         .route("/admin/system-info", get(admin_system_info))
         .route("/about", get(get_about_info))
         .route(
@@ -2558,7 +2562,7 @@ pub async fn admin_get_settings(
         "smtp_from_name": get_val("smtp_from_name", smtp_env_from_name.as_deref().or(Some("RustRecipes"))),
         "smtp_tls": get_val("smtp_tls", Some("starttls")),
         "smtp_env_configured": smtp_env_host.is_some(),
-        "gemini_model": get_val("gemini_model", Some("gemini-3.5-flash")),
+        "gemini_model": get_val("gemini_model", Some("gemini-flash-latest")),
         "allow_registration": storage::get_setting("allow_registration").as_deref() != Some("false"),
         "allowed_signup_domains": get_val("allowed_signup_domains", None),
         "require_login": storage::get_setting("require_login").as_deref() == Some("true"),
@@ -2797,6 +2801,23 @@ pub async fn admin_test_smtp(
         Err(msg) => Ok(Json(serde_json::json!({
             "ok": false,
             "error": msg,
+        }))),
+    }
+}
+
+pub async fn admin_list_gemini_models(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    match crate::importer::list_gemini_models().await {
+        Ok(models) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "models": models,
+        }))),
+        Err(err) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "error": err,
+            "models": [],
         }))),
     }
 }

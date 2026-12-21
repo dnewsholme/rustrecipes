@@ -547,6 +547,14 @@ export const api = {
     });
   },
 
+  async listAdminGeminiModels(): Promise<{
+    ok: boolean;
+    models: Array<{ id: string; display_name: string }>;
+    error?: string;
+  }> {
+    return request('/admin/settings/gemini/models');
+  },
+
   async listAdminBackups(): Promise<BackupFileInfo[]> {
     const res = await request<{ backups: BackupFileInfo[] }>('/admin/backups');
     return res.backups || [];
