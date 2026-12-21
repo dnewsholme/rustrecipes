@@ -298,43 +298,64 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
 pub fn spawn_scheduler() {
     tokio::spawn(async move {
         // Seed initial last_run for sqlite_backup so we don't duplicate immediately at startup
-        if storage::get_setting("job_sqlite_backup_last_run").is_none() {
-            let _ = storage::set_setting("job_sqlite_backup_last_run", &now_epoch().to_string());
-        }
+        let _ = tokio::task::spawn_blocking(|| {
+            if storage::get_setting("job_sqlite_backup_last_run").is_none() {
+                let _ =
+                    storage::set_setting("job_sqlite_backup_last_run", &now_epoch().to_string());
+            }
+        })
+        .await;
+
+        // Defer initial maintenance checks so HTTP startup & k8s readiness probes stay instant.
+        tokio::time::sleep(Duration::from_secs(30)).await;
 
         // Run thumbnail backfill once on first startup so existing images get resized right away
-        if storage::get_setting("job_thumbnail_backfill_last_run").is_none()
-            && let Some(job) = get_job_view(JOB_THUMBNAIL_BACKFILL)
-            && job.enabled
-        {
-            let _ = run_job_now(JOB_THUMBNAIL_BACKFILL, "scheduler");
-        }
+        let _ = tokio::task::spawn_blocking(|| {
+            if storage::get_setting("job_thumbnail_backfill_last_run").is_none()
+                && let Some(job) = get_job_view(JOB_THUMBNAIL_BACKFILL)
+                && job.enabled
+            {
+                let _ = run_job_now(JOB_THUMBNAIL_BACKFILL, "scheduler");
+            }
+        })
+        .await;
 
         // Run recipe entity cleanup once on first startup for existing unprocessed recipes
-        if storage::get_setting("job_recipe_entity_cleanup_last_run").is_none()
-            && let Some(job) = get_job_view(JOB_RECIPE_ENTITY_CLEANUP)
-            && job.enabled
-        {
-            let _ = run_job_now(JOB_RECIPE_ENTITY_CLEANUP, "scheduler");
-        }
+        let _ = tokio::task::spawn_blocking(|| {
+            if storage::get_setting("job_recipe_entity_cleanup_last_run").is_none()
+                && let Some(job) = get_job_view(JOB_RECIPE_ENTITY_CLEANUP)
+                && job.enabled
+            {
+                let _ = run_job_now(JOB_RECIPE_ENTITY_CLEANUP, "scheduler");
+            }
+        })
+        .await;
 
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate first tick so jobs only run on the 60s cadence after startup.
+        ticker.tick().await;
 
         loop {
             ticker.tick().await;
             for job_id in ALL_JOBS {
-                if let Some(job) = get_job_view(job_id)
-                    && job.enabled
-                {
-                    let due = match job.last_run_epoch {
-                        Some(last) => now_epoch().saturating_sub(last) >= job.interval_hours * 3600,
-                        None => true,
-                    };
-                    if due {
-                        let _ = run_job_now(job_id, "scheduler");
+                let id = job_id;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(job) = get_job_view(id)
+                        && job.enabled
+                    {
+                        let due = match job.last_run_epoch {
+                            Some(last) => {
+                                now_epoch().saturating_sub(last) >= job.interval_hours * 3600
+                            }
+                            None => true,
+                        };
+                        if due {
+                            let _ = run_job_now(id, "scheduler");
+                        }
                     }
-                }
+                })
+                .await;
             }
         }
     });

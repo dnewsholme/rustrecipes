@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChefHat,
   Plus,
@@ -579,8 +580,8 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </div>
 
-              {/* Timer Panel (shared between desktop sidebar & mobile settings menu) */}
-              {timerOpen && (
+              {/* Timer Panel (portaled to body so backdrop-filter on sidebar never clips or offsets fixed positioning) */}
+              {timerOpen && createPortal(
                 <div
                   ref={timerPanelRef}
                   id="timer-panel"
@@ -588,7 +589,7 @@ export const Header: React.FC<HeaderProps> = ({
                   style={{
                     position: 'fixed',
                     ...(window.innerWidth > 900
-                      ? { bottom: '5rem', left: '1rem' }
+                      ? { bottom: '1.25rem', left: '264px' }
                       : { top: '4.25rem', right: '1rem' }),
                     minWidth: '260px',
                     padding: '1.25rem',
@@ -663,7 +664,8 @@ export const Header: React.FC<HeaderProps> = ({
                       </button>
                     </div>
                   </div>
-                </div>
+                </div>,
+                document.body
               )}
 
             {!auth.user && (
