@@ -228,6 +228,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [tagsList, setTagsList] = useState<Array<{ name: string; count: number }>>([]);
   const [renameFrom, setRenameFrom] = useState('');
   const [renameTo, setRenameTo] = useState('');
+  const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
 
   const loadTagsList = useCallback(async () => {
     try {
@@ -708,6 +709,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <span style={{ color: 'var(--text-muted)' }}>→</span>
                   <input className="input" placeholder="New or existing tag name" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} style={{ width: '210px' }} />
                   <button type="submit" className="btn btn-primary btn-sm" disabled={!renameFrom || !renameTo.trim()}>Rename / Merge</button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={!renameFrom}
+                    onClick={async () => {
+                      if (!renameFrom) return;
+                      if (!window.confirm(`Remove tag "${renameFrom}" from all recipes you can modify?`)) return;
+                      try {
+                        const res = await api.deleteTag(renameFrom);
+                        showNotice('ok', `Removed tag "${res.tag}" from ${res.updated_recipes} recipe(s).`);
+                        setRenameFrom('');
+                        setRenameTo('');
+                        loadTagsList();
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Failed to remove tag');
+                      }
+                    }}
+                  >
+                    Remove Tag
+                  </button>
                 </form>
               </div>
             </>
@@ -776,15 +797,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <th style={{ padding: '0.6rem' }}>Email</th>
                     <th style={{ padding: '0.6rem' }}>Role</th>
                     <th style={{ padding: '0.6rem' }}>Auth</th>
-                    <th style={{ padding: '0.6rem' }}>Passkeys</th>
+                    <th style={{ padding: '0.6rem' }}>Owned Data</th>
+                    <th style={{ padding: '0.6rem' }}>Household</th>
+                    <th style={{ padding: '0.6rem' }}>Joined</th>
                     <th style={{ padding: '0.6rem', textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {users.map((u) => {
                     const isSelf = currentUser?.id === u.id;
+                    const isExpanded = expandedUserId === u.id;
                     return (
-                      <tr key={u.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                      <React.Fragment key={u.id}>
+                      <tr style={{ borderBottom: '1px solid var(--border-color)' }}>
                         <td style={{ padding: '0.65rem', fontWeight: 600 }}>
                           {u.email} {isSelf && <span style={{ fontSize: '0.75rem', color: 'var(--accent)' }}>(you)</span>}
                         </td>
@@ -804,10 +829,35 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         </td>
                         <td style={{ padding: '0.65rem', color: 'var(--text-secondary)' }}>
                           {u.has_password ? 'Password' : 'SSO / OIDC'}
+                          {u.passkey_count > 0 && (
+                            <span style={{ fontSize: '0.75rem', marginLeft: '0.35rem', color: 'var(--accent)' }}>
+                              +{u.passkey_count} passkey{u.passkey_count === 1 ? '' : 's'}
+                            </span>
+                          )}
                         </td>
-                        <td style={{ padding: '0.65rem' }}>{u.passkey_count}</td>
+                        <td style={{ padding: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          <strong style={{ color: 'var(--text-primary)' }}>{u.recipe_count ?? 0}</strong> recipes
+                          {(u.private_recipe_count ?? 0) > 0 && ` (${u.private_recipe_count} priv)`}
+                          {' · '}
+                          {u.favorite_count ?? 0} favs
+                          {' · '}
+                          {u.cook_log_count ?? 0} cooked
+                        </td>
+                        <td style={{ padding: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          {u.household_name || '—'}
+                        </td>
+                        <td style={{ padding: '0.65rem', fontSize: '0.8rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                          {u.created_at ? u.created_at.slice(0, 10) : '—'}
+                        </td>
                         <td style={{ padding: '0.65rem', textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
+                            >
+                              {isExpanded ? 'Hide' : 'Details'}
+                            </button>
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
@@ -842,6 +892,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </div>
                         </td>
                       </tr>
+                      {isExpanded && (
+                        <tr style={{ background: 'var(--bg-primary)', borderBottom: '1px solid var(--border-color)' }}>
+                          <td colSpan={7} style={{ padding: '0.85rem 1rem' }}>
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                                gap: '0.6rem',
+                                fontSize: '0.82rem',
+                              }}
+                            >
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Public Recipes:</span> <strong>{u.public_recipe_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Private Recipes:</span> <strong>{u.private_recipe_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Favorites:</span> <strong>{u.favorite_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Cook Logs:</span> <strong>{u.cook_log_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Recipe Notes:</span> <strong>{u.notes_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Meal Plan Items:</span> <strong>{u.meal_plan_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Shopping Lists:</span> <strong>{u.shopping_list_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Passkeys:</span> <strong>{u.passkey_count}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>API Tokens:</span> <strong>{u.api_token_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>OAuth Grants:</span> <strong>{u.oauth_grant_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Active Shares:</span> <strong>{u.share_link_count ?? 0}</strong></div>
+                              <div><span style={{ color: 'var(--text-secondary)' }}>Household:</span> <strong>{u.household_name || 'None'}</strong></div>
+                            </div>
+                            <div style={{ marginTop: '0.55rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                              User ID: <code>{u.id}</code> &middot; Joined: {u.created_at || 'Unknown'}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>

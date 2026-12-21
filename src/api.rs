@@ -179,6 +179,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/household/leave", post(leave_household_api))
         .route("/tags", get(list_tags_api))
         .route("/tags/rename", post(rename_tag_api))
+        .route("/tags/delete", post(delete_tag_api))
         .route(
             "/mcp",
             post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
@@ -2020,6 +2021,8 @@ pub struct AdminUserDto {
     pub is_admin: bool,
     pub has_password: bool,
     pub passkey_count: usize,
+    #[serde(flatten)]
+    pub data_summary: storage::UserDataSummary,
 }
 
 #[derive(Deserialize)]
@@ -2036,7 +2039,9 @@ pub async fn admin_list_users(user: CurrentUser) -> ApiResult<Json<Vec<AdminUser
     let mut dtos = Vec::with_capacity(users.len());
     for u in users {
         let uid = u.id.clone();
+        let uid2 = u.id.clone();
         let passkey_count = blocking(move || storage::find_passkeys_by_user_id(&uid).len()).await?;
+        let data_summary = blocking(move || storage::get_user_data_summary(&uid2)).await?;
         let is_admin = u.is_admin || admin_id.as_deref() == Some(&u.id);
         dtos.push(AdminUserDto {
             id: u.id,
@@ -2045,6 +2050,7 @@ pub async fn admin_list_users(user: CurrentUser) -> ApiResult<Json<Vec<AdminUser
             is_admin,
             has_password: !u.password_hash.is_empty(),
             passkey_count,
+            data_summary,
         });
     }
     Ok(Json(dtos))
@@ -3141,6 +3147,48 @@ async fn list_tags_api(MaybeUser(user): MaybeUser) -> ApiResult<Json<serde_json:
 struct RenameTagRequest {
     from_tag: String,
     to_tag: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteTagRequest {
+    tag: String,
+}
+
+async fn delete_tag_api(
+    user: CurrentUser,
+    Json(payload): Json<DeleteTagRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let target_tag = payload.tag.trim().to_string();
+    if target_tag.is_empty() {
+        return Err(bad_request("tag is required"));
+    }
+    let uid = user.id.clone();
+    let is_admin = user.is_admin;
+    let tag_c = target_tag.clone();
+    let updated = blocking(move || {
+        let mut count = 0usize;
+        for r in storage::list_recipes_for_user(Some(&uid)) {
+            if r.owner_id != uid && !is_admin {
+                continue;
+            }
+            if !r.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag_c)) {
+                continue;
+            }
+            if let Some(mut full) = storage::read_recipe(&r.id) {
+                let before = full.tags.len();
+                full.tags.retain(|t| !t.eq_ignore_ascii_case(&tag_c));
+                if full.tags.len() != before && storage::save_recipe(&full).is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        count
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "tag": target_tag,
+        "updated_recipes": updated
+    })))
 }
 
 async fn rename_tag_api(
@@ -4817,6 +4865,31 @@ mod tests {
             logs_after_toggle
                 .iter()
                 .any(|e| e.note == "Marked as made from meal plan")
+        );
+
+        // Tag delete removes tag case-insensitively from modifiable recipes
+        let del_tag_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/tags/delete")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"tag":"vegetarian"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_tag_res.status(), StatusCode::OK);
+        let del_tag_json = json_body(del_tag_res).await;
+        assert_eq!(del_tag_json["updated_recipes"], 1);
+        assert!(
+            !storage::read_recipe("feat-r1")
+                .unwrap()
+                .tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("vegetarian"))
         );
     }
 

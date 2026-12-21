@@ -81,6 +81,18 @@ export interface AdminUser {
   is_admin: boolean;
   has_password: boolean;
   passkey_count: number;
+  recipe_count?: number;
+  public_recipe_count?: number;
+  private_recipe_count?: number;
+  favorite_count?: number;
+  cook_log_count?: number;
+  notes_count?: number;
+  meal_plan_count?: number;
+  shopping_list_count?: number;
+  api_token_count?: number;
+  oauth_grant_count?: number;
+  share_link_count?: number;
+  household_name?: string | null;
 }
 
 export interface LogEntry {

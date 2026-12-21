@@ -1982,6 +1982,102 @@ pub fn list_users() -> Vec<crate::models::User> {
     }
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct UserDataSummary {
+    pub recipe_count: usize,
+    pub public_recipe_count: usize,
+    pub private_recipe_count: usize,
+    pub favorite_count: usize,
+    pub cook_log_count: usize,
+    pub notes_count: usize,
+    pub meal_plan_count: usize,
+    pub shopping_list_count: usize,
+    pub api_token_count: usize,
+    pub oauth_grant_count: usize,
+    pub share_link_count: usize,
+    pub household_name: Option<String>,
+}
+
+pub fn get_user_data_summary(user_id: &str) -> UserDataSummary {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => return UserDataSummary::default(),
+    };
+    let count_one = |sql: &str, param: &str| -> usize {
+        conn.query_row(sql, [param], |row| row.get::<_, i64>(0))
+            .unwrap_or(0) as usize
+    };
+    let now = unix_now_secs();
+    let scope_id = resolve_household_scope(user_id);
+
+    let recipe_count = count_one("SELECT COUNT(*) FROM recipes WHERE owner_id = ?1", user_id);
+    let public_recipe_count = count_one(
+        "SELECT COUNT(*) FROM recipes WHERE owner_id = ?1 AND COALESCE(is_public, 1) != 0",
+        user_id,
+    );
+    let private_recipe_count = recipe_count.saturating_sub(public_recipe_count);
+    let favorite_count = count_one(
+        "SELECT COUNT(*) FROM user_favorites WHERE user_id = ?1",
+        user_id,
+    );
+    let cook_log_count = count_one(
+        "SELECT COUNT(*) FROM recipe_cook_log WHERE user_id = ?1",
+        user_id,
+    );
+    let notes_count = count_one(
+        "SELECT COUNT(*) FROM user_recipe_notes WHERE user_id = ?1 AND TRIM(notes) != ''",
+        user_id,
+    );
+    let meal_plan_count = count_one(
+        "SELECT COUNT(*) FROM meal_plans WHERE user_id = ?1",
+        &scope_id,
+    );
+    let shopping_list_count = count_one(
+        "SELECT COUNT(*) FROM saved_shopping_lists WHERE user_id = ?1",
+        &scope_id,
+    );
+    let api_token_count = count_one(
+        "SELECT COUNT(*) FROM user_api_tokens WHERE user_id = ?1",
+        user_id,
+    );
+    let oauth_grant_count = conn
+        .query_row(
+            "SELECT COUNT(*) FROM oauth_tokens WHERE user_id = ?1 AND refresh_expires_at >= ?2",
+            rusqlite::params![user_id, now],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as usize;
+    let share_link_count = conn
+        .query_row(
+            "SELECT COUNT(*) FROM recipe_shares WHERE created_by = ?1 AND (expires_at IS NULL OR expires_at >= ?2)",
+            rusqlite::params![user_id, now],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as usize;
+    let household_name: Option<String> = conn
+        .query_row(
+            "SELECT h.name FROM households h JOIN household_members m ON m.household_id = h.id WHERE m.user_id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .ok();
+
+    UserDataSummary {
+        recipe_count,
+        public_recipe_count,
+        private_recipe_count,
+        favorite_count,
+        cook_log_count,
+        notes_count,
+        meal_plan_count,
+        shopping_list_count,
+        api_token_count,
+        oauth_grant_count,
+        share_link_count,
+        household_name,
+    }
+}
+
 pub fn delete_user(id: &str) -> Result<(), std::io::Error> {
     let mut conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let tx = conn

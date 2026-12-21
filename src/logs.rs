@@ -124,7 +124,8 @@ impl LogBuffer {
             _ => 0,
         };
 
-        lock.iter()
+        let mut entries: Vec<LogEntry> = lock
+            .iter()
             .rev()
             .filter(|e| level_rank(&e.level) >= min_rank)
             .filter(|e| {
@@ -145,7 +146,9 @@ impl LogBuffer {
             })
             .take(limit)
             .cloned()
-            .collect()
+            .collect();
+        entries.reverse();
+        entries
     }
 
     pub fn clear(&self) {
@@ -246,10 +249,10 @@ mod tests {
 
         let all = buf.get_entries(10, None, None, None);
         assert_eq!(all.len(), 3);
-        // Reverse chronological order
-        assert_eq!(all[0].level, "ERROR");
-        assert_eq!(all[0].message, "boom happened");
-        assert_eq!(all[2].level, "INFO");
+        // Chronological order (oldest at top, newest at bottom)
+        assert_eq!(all[0].level, "INFO");
+        assert_eq!(all[2].level, "ERROR");
+        assert_eq!(all[2].message, "boom happened");
 
         // Level filter
         let warns = buf.get_entries(10, Some("WARN"), None, None);

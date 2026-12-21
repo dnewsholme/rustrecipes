@@ -705,4 +705,11 @@ export const api = {
       body: JSON.stringify({ from_tag, to_tag }),
     });
   },
+
+  async deleteTag(tag: string): Promise<{ tag: string; updated_recipes: number }> {
+    return request<{ tag: string; updated_recipes: number }>('/tags/delete', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    });
+  },
 };
