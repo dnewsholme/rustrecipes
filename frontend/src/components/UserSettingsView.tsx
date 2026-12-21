@@ -185,7 +185,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             <ArrowLeft size={16} /> Back
           </button>
           <div>
-            <h1 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800 }}>User Settings</h1>
+            <h1 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800 }}>Settings</h1>
             {auth.user && (
               <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
                 Signed in as <strong>{auth.user.email}</strong>

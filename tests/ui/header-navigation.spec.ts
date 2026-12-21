@@ -45,8 +45,9 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
   });
 
   test('Account management dropdown opens User Settings and Admin Panel (when logged in)', async ({ page }) => {
-    // Desktop: API Guide lives directly in the left sidebar
+    // Desktop: API Guide and Settings live directly in the left sidebar
     await expect(page.locator('#api-guide-link')).toBeVisible();
+    await expect(page.locator('#sidebar-settings-btn')).toBeVisible();
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
     await expect(page.locator('#profile-dropdown')).not.toContainText('Cooking Temperatures');

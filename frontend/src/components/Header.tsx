@@ -410,6 +410,16 @@ export const Header: React.FC<HeaderProps> = ({
               <span>API Guide</span>
             </a>
 
+            <button
+              id="sidebar-settings-btn"
+              type="button"
+              onClick={() => navigate('settings')}
+              className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop ${activeView === 'settings' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Settings size={17} />
+              <span>Settings</span>
+            </button>
+
             {auth.user?.is_admin && (
               <button
                 type="button"
@@ -525,7 +535,7 @@ export const Header: React.FC<HeaderProps> = ({
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
                       <Settings size={16} />
-                      <span>User Settings</span>
+                      <span>Settings</span>
                     </span>
                   </button>
                 </div>
@@ -718,7 +728,7 @@ export const Header: React.FC<HeaderProps> = ({
                         style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
                       >
                         <Settings size={16} />
-                        <span>User Settings</span>
+                        <span>Settings</span>
                       </button>
 
                       <a
