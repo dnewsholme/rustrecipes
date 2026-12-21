@@ -91,6 +91,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/openapi.json", get(crate::openapi::openapi_json))
         .route("/auth/me", get(get_current_user_api))
         .route("/auth/login", post(api_login))
+        .route("/auth/mfa/verify", post(api_mfa_verify))
         .route("/auth/logout", post(api_logout))
         .route(
             "/auth/oidc/backchannel-logout",
@@ -1995,6 +1996,96 @@ pub async fn api_login(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct MfaVerifyPayload {
+    pub totp_code: String,
+}
+
+pub async fn api_mfa_verify(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Json(payload): Json<MfaVerifyPayload>,
+) -> ApiResult<(PrivateCookieJar, Json<serde_json::Value>)> {
+    let raw = jar
+        .get(crate::MFA_PENDING_COOKIE)
+        .map(|c| c.value().to_string())
+        .ok_or(ApiError::Unauthorized)?;
+    let pending: crate::PendingMfaPayload =
+        serde_json::from_str(&raw).map_err(|_| ApiError::Unauthorized)?;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    if pending.exp < now {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let user = storage::find_user_by_id(&pending.user_id).ok_or(ApiError::Unauthorized)?;
+    let mfa_rec = storage::get_user_mfa(&user.id)
+        .filter(|r| r.enabled)
+        .ok_or(ApiError::Unauthorized)?;
+
+    let code = payload.totp_code.trim();
+    if code.is_empty() {
+        return Err(bad_request(
+            "Please enter your authenticator or recovery code.",
+        ));
+    }
+    let valid_totp = crate::mfa::verify_totp_code(&mfa_rec.totp_secret, &user.email, code);
+    let valid_recovery = !valid_totp && storage::consume_recovery_code(&user.id, code);
+    if !valid_totp && !valid_recovery {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let cookie_path = if state.app_base.is_empty() {
+        "/"
+    } else {
+        state.app_base
+    };
+
+    let session_value = if pending.provider == "oidc" {
+        storage::create_oidc_session(
+            &user.id,
+            pending.oidc_sub.as_deref().or(Some(user.email.as_str())),
+            pending.oidc_sid.as_deref(),
+        )
+    } else {
+        user.id.clone()
+    };
+
+    let jar = jar.remove(
+        Cookie::build(crate::MFA_PENDING_COOKIE)
+            .path(cookie_path)
+            .build(),
+    );
+    let session_cookie = Cookie::build(("admin_session", session_value))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(crate::is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::days(30))
+        .build();
+    let updated_jar = jar.add(session_cookie);
+    let (updated_jar, oauth_next) = crate::mcp_oauth::take_oauth_next(updated_jar, state.app_base);
+
+    let is_admin = user.is_admin || admin_user_id().as_deref() == Some(&user.id);
+    info!("SSO MFA verification successful for user: {}", user.email);
+
+    Ok((
+        updated_jar,
+        Json(serde_json::json!({
+            "success": true,
+            "redirect_to": oauth_next,
+            "user": {
+                "id": user.id,
+                "email": user.email,
+                "is_admin": is_admin
+            }
+        })),
+    ))
+}
+
 pub async fn api_logout(
     State(state): State<AppState>,
     jar: PrivateCookieJar,
@@ -2008,7 +2099,13 @@ pub async fn api_logout(
     } else {
         state.app_base
     };
-    let updated_jar = jar.remove(Cookie::build("admin_session").path(cookie_path).build());
+    let updated_jar = jar
+        .remove(Cookie::build("admin_session").path(cookie_path).build())
+        .remove(
+            Cookie::build(crate::MFA_PENDING_COOKIE)
+                .path(cookie_path)
+                .build(),
+        );
     (updated_jar, Json(serde_json::json!({ "success": true })))
 }
 

@@ -185,6 +185,15 @@ export const api = {
     });
   },
 
+  async verifyMfa(
+    totp_code: string
+  ): Promise<{ success: boolean; redirect_to?: string | null; user?: { id: string; email: string; is_admin: boolean } }> {
+    return request('/auth/mfa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ totp_code }),
+    });
+  },
+
   async logout(): Promise<{ success: boolean }> {
     return request('/auth/logout', { method: 'POST' });
   },

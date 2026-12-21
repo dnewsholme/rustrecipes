@@ -1161,7 +1161,64 @@ async fn login_google_callback(
     };
 
     info!("OAuth login successful for user: {}", user.email);
-    let cookie = Cookie::build(("admin_session", user.id))
+    finish_sso_login_or_mfa(&state, jar, cookie_path, &user, "google", None, None)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub(crate) struct PendingMfaPayload {
+    pub user_id: String,
+    pub provider: String,
+    pub oidc_sub: Option<String>,
+    pub oidc_sid: Option<String>,
+    pub exp: i64,
+}
+
+pub(crate) const MFA_PENDING_COOKIE: &str = "mfa_pending";
+
+fn finish_sso_login_or_mfa(
+    state: &AppState,
+    jar: PrivateCookieJar,
+    cookie_path: &'static str,
+    user: &models::User,
+    provider: &str,
+    oidc_sub: Option<&str>,
+    oidc_sid: Option<&str>,
+) -> Response {
+    if storage::get_user_mfa(&user.id).is_some_and(|r| r.enabled) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let payload = PendingMfaPayload {
+            user_id: user.id.clone(),
+            provider: provider.to_string(),
+            oidc_sub: oidc_sub.map(|s| s.to_string()),
+            oidc_sid: oidc_sid.map(|s| s.to_string()),
+            exp: now + 300,
+        };
+        if let Ok(json) = serde_json::to_string(&payload) {
+            let pending_cookie = Cookie::build((MFA_PENDING_COOKIE, json))
+                .path(cookie_path)
+                .http_only(true)
+                .secure(is_cookie_secure())
+                .same_site(SameSite::Lax)
+                .max_age(time::Duration::minutes(5))
+                .build();
+            let updated_jar = jar.add(pending_cookie);
+            return (
+                updated_jar,
+                Redirect::to(&format!("{}/login?mfa=1", state.app_base)),
+            )
+                .into_response();
+        }
+    }
+
+    let session_value = if provider == "oidc" {
+        storage::create_oidc_session(&user.id, oidc_sub.or(Some(user.email.as_str())), oidc_sid)
+    } else {
+        user.id.clone()
+    };
+    let cookie = Cookie::build(("admin_session", session_value))
         .path(cookie_path)
         .http_only(true)
         .secure(is_cookie_secure())
@@ -1760,22 +1817,15 @@ async fn login_oidc_callback(
         "OIDC login successful for user: {} (is_admin: {}, groups: {:?})",
         user.email, user.is_admin, all_groups
     );
-    let session_token = storage::create_oidc_session(
-        &user.id,
-        user_info.sub.as_deref().or(Some(email.as_str())),
+    finish_sso_login_or_mfa(
+        &state,
+        jar,
+        cookie_path,
+        &user,
+        "oidc",
+        user_info.sub.as_deref(),
         user_info.sid.as_deref(),
-    );
-    let cookie = Cookie::build(("admin_session", session_token))
-        .path(cookie_path)
-        .http_only(true)
-        .secure(is_cookie_secure())
-        .same_site(SameSite::Lax)
-        .max_age(time::Duration::days(30))
-        .build();
-    let updated_jar = jar.add(cookie);
-    let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
-    let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
-    (updated_jar, Redirect::to(&target)).into_response()
+    )
 }
 
 #[derive(Deserialize, Debug)]
@@ -3055,6 +3105,184 @@ mod oauth_tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["user"]["email"], "chef-admin@example.com");
         assert_eq!(json["user"]["is_admin"], true);
+    }
+
+    #[tokio::test]
+    async fn test_oidc_callback_requires_mfa_when_enabled() {
+        let mock_oidc = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "access_token": "mock-access-token",
+                        "token_type": "Bearer"
+                    }))
+                }),
+            )
+            .route(
+                "/userinfo",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "sub": "oidc-mfa-user",
+                        "email": "mfa-sso@example.com",
+                        "email_verified": true
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, mock_oidc).await.unwrap();
+        });
+
+        let oidc_config = OidcConfig {
+            provider_name: "Pocket ID".to_string(),
+            client_id: "oidc-client".to_string(),
+            client_secret: "oidc-secret".to_string(),
+            redirect_uri: "http://localhost:3000/login/oidc/callback".to_string(),
+            scopes: "openid email profile".to_string(),
+            admin_group: "admins".to_string(),
+            issuer_url: None,
+            auth_url: Some(format!("http://{}/authorize", addr)),
+            token_url: Some(format!("http://{}/token", addr)),
+            userinfo_url: Some(format!("http://{}/userinfo", addr)),
+        };
+
+        let app = build_test_app(None, Some(oidc_config)).await;
+
+        // Seed user with MFA enabled
+        let user = models::User {
+            id: uuid::Uuid::new_v4().to_string(),
+            email: "mfa-sso@example.com".to_string(),
+            password_hash: "".to_string(),
+            created_at: "".to_string(),
+            is_admin: false,
+        };
+        storage::save_user(&user).unwrap();
+        let secret = mfa::generate_secret_base32();
+        storage::save_user_mfa_pending(&user.id, &secret).unwrap();
+        let (_plain, hashed) = mfa::generate_recovery_codes();
+        storage::enable_user_mfa(&user.id, &hashed).unwrap();
+
+        // 1. Initiate OIDC login
+        let req_init = Request::builder()
+            .method("GET")
+            .uri("/login/oidc")
+            .body(Body::empty())
+            .unwrap();
+        let res_init = app.clone().oneshot(req_init).await.unwrap();
+        assert_eq!(res_init.status(), StatusCode::SEE_OTHER);
+
+        let location = res_init
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let state_param = reqwest::Url::parse(&location)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.to_string())
+            .unwrap();
+        let init_cookies = res_init
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+
+        // 2. Callback must redirect to /login?mfa=1 with mfa_pending cookie and NO admin_session
+        let req_cb = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/login/oidc/callback?code=valid-code&state={}",
+                state_param
+            ))
+            .header("cookie", &init_cookies)
+            .body(Body::empty())
+            .unwrap();
+        let res_cb = app.clone().oneshot(req_cb).await.unwrap();
+        assert_eq!(res_cb.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res_cb.headers().get("location").unwrap().to_str().unwrap(),
+            "/login?mfa=1"
+        );
+        let set_cookies: Vec<String> = res_cb
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .collect();
+        assert!(
+            !set_cookies
+                .iter()
+                .any(|s| s.starts_with("admin_session=") && !s.starts_with("admin_session=;")),
+            "admin_session must not be set before MFA verification"
+        );
+        let pending_cookie = set_cookies
+            .iter()
+            .find(|s| s.starts_with("mfa_pending="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 3. Invalid code returns 401
+        let req_bad = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/mfa/verify")
+            .header("content-type", "application/json")
+            .header("cookie", &pending_cookie)
+            .body(Body::from(r#"{"totp_code":"000000"}"#))
+            .unwrap();
+        let res_bad = app.clone().oneshot(req_bad).await.unwrap();
+        assert_eq!(res_bad.status(), StatusCode::UNAUTHORIZED);
+
+        // 4. Valid TOTP code completes sign-in and sets admin_session
+        let valid_code = mfa::build_totp(&secret, &user.email, "RustRecipes")
+            .unwrap()
+            .generate_current()
+            .unwrap();
+        let req_ok = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/mfa/verify")
+            .header("content-type", "application/json")
+            .header("cookie", &pending_cookie)
+            .body(Body::from(
+                serde_json::json!({ "totp_code": valid_code }).to_string(),
+            ))
+            .unwrap();
+        let res_ok = app.clone().oneshot(req_ok).await.unwrap();
+        assert_eq!(res_ok.status(), StatusCode::OK);
+        let session_cookie = res_ok
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with("admin_session=") && !s.starts_with("admin_session=;"))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let req_me = Request::builder()
+            .method("GET")
+            .uri("/api/v1/auth/me")
+            .header("cookie", &session_cookie)
+            .body(Body::empty())
+            .unwrap();
+        let res_me = app.oneshot(req_me).await.unwrap();
+        assert_eq!(res_me.status(), StatusCode::OK);
+        let body = res_me.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["user"]["email"], "mfa-sso@example.com");
     }
 
     #[tokio::test]

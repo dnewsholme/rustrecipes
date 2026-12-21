@@ -17,6 +17,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [ssoMfaPending, setSsoMfaPending] = useState(
+    () => new URLSearchParams(window.location.search).get('mfa') === '1'
+  );
   const [totpCode, setTotpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +44,30 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
       setTab('login');
     }
   }, [allowRegistration, tab]);
+
+  const handleSsoMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    const base = getAppBase();
+    try {
+      const res = await api.verifyMfa(totpCode.trim());
+      if (res.redirect_to) {
+        window.location.assign(res.redirect_to);
+        return;
+      }
+      if (res.user) {
+        onLoginSuccess(res.user);
+      }
+      setSsoMfaPending(false);
+      onClose();
+      window.history.pushState(null, '', base ? `${base}/` : '/');
+    } catch (err: any) {
+      setError(err.message || 'Invalid verification code');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,7 +198,52 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
           </div>
         )}
 
-        {ssoOnly ? (
+        {ssoMfaPending ? (
+          <form onSubmit={handleSsoMfaSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', margin: 0 }}>
+              Two-factor authentication is enabled on your account. Enter your authenticator or recovery code to complete sign-in.
+            </p>
+            <div>
+              <label htmlFor="totp_code" style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.3rem' }}>
+                Authenticator or Recovery Code
+              </label>
+              <input
+                id="totp_code"
+                name="totp_code"
+                type="text"
+                autoFocus
+                required
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                placeholder="6-digit code or XXXX-XXXX"
+                className="input"
+                style={{ fontFamily: 'monospace', letterSpacing: '0.1em' }}
+              />
+            </div>
+            <button
+              id="mfa-verify-submit-btn"
+              type="submit"
+              disabled={loading}
+              className="btn btn-primary"
+              style={{ width: '100%', padding: '0.75rem' }}
+            >
+              {loading ? 'Verifying...' : 'Verify & Sign In'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setSsoMfaPending(false);
+                setTotpCode('');
+                setError(null);
+                const base = getAppBase();
+                window.history.replaceState(null, '', base ? `${base}/login` : '/login');
+              }}
+            >
+              Cancel
+            </button>
+          </form>
+        ) : ssoOnly ? (
           <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
             Local password login is disabled on this server. Please sign in using your SSO provider below.
           </p>
@@ -285,7 +357,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
         )}
 
         {/* OIDC / Google OAuth */}
-        {(config?.google_auth_enabled || config?.oidc_auth_enabled) && (
+        {!ssoMfaPending && (config?.google_auth_enabled || config?.oidc_auth_enabled) && (
           <div style={{ marginTop: '1.5rem', paddingTop: '1.25rem', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
             {config.oidc_auth_enabled && (
               <a

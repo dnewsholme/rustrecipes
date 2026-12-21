@@ -240,19 +240,23 @@ pub struct GeminiModelInfo {
 pub async fn list_gemini_models() -> Result<Vec<GeminiModelInfo>, String> {
     let api_key = get_gemini_api_key()
         .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key={}",
-        api_key
-    );
+    let url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200";
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
     let resp = client
-        .get(&url)
+        .get(url)
+        .header("x-goog-api-key", &api_key)
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch Gemini models: {e}"))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                "Timed out after 15s fetching Gemini models".to_string()
+            } else {
+                format!("Failed to fetch Gemini models: {e}")
+            }
+        })?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
@@ -314,23 +318,30 @@ pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String,
         .unwrap_or_else(|| "gemini-flash-latest".to_string());
 
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
     );
     let body = serde_json::json!({
         "contents": [{ "parts": [{ "text": "Reply with OK" }] }]
     });
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
     let resp = client
         .post(&url)
+        .header("x-goog-api-key", &api_key)
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Gemini request failed for '{model}': {e}"))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                format!("Gemini request timed out after 30s for '{model}'")
+            } else {
+                format!("Gemini request failed for '{model}': {e}")
+            }
+        })?;
     let status = resp.status();
     if status.is_success() {
         Ok(format!("Gemini API key valid (model: {model})"))
@@ -794,8 +805,8 @@ async fn call_gemini_api(
 
     for model in &candidate_models {
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            model, api_key
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+            model
         );
 
         for attempt in 0..2 {
@@ -803,10 +814,20 @@ async fn call_gemini_api(
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }
 
-            let res = match client.post(&url).json(&body).send().await {
+            let res = match client
+                .post(&url)
+                .header("x-goog-api-key", api_key)
+                .json(&body)
+                .send()
+                .await
+            {
                 Ok(r) => r,
                 Err(e) => {
-                    last_error_msg = format!("Network request failed: {e}");
+                    last_error_msg = if e.is_timeout() {
+                        format!("Request timed out for '{model}'")
+                    } else {
+                        format!("Network request failed: {e}")
+                    };
                     continue;
                 }
             };
