@@ -55,7 +55,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
     && if [ "$ARCH" = "x86_64" ]; then TRIPLE="x86_64-unknown-linux-gnu"; MUSL_TRIPLE="x86_64-unknown-linux-musl"; else TRIPLE="aarch64-unknown-linux-gnu"; MUSL_TRIPLE="aarch64-unknown-linux-musl"; fi \
     && curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${TRIPLE}.tar.gz" | tar -xz -C /usr/local/cargo/bin \
     && (curl -fsSL "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_VERSION}/cargo-audit-${MUSL_TRIPLE}-v${CARGO_AUDIT_VERSION}.tgz" | tar -xz --strip-components=1 -C /usr/local/cargo/bin --wildcards '*/cargo-audit' || cargo install cargo-audit --locked) \
-    && cargo-llvm-cov --version && cargo audit --version
+    && cargo llvm-cov --version && cargo audit --version
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY build.rs ./
