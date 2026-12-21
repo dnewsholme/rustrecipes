@@ -118,6 +118,9 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // #3 Share link & #4 Cook Log
   const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [creatingShare, setCreatingShare] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [shares, setShares] = useState<any[]>([]);
   const [cookLog, setCookLog] = useState<any[]>([]);
   const [cookRating, setCookRating] = useState<number>(5);
@@ -126,8 +129,8 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   useEffect(() => {
     if (auth.user && recipeId) {
-      api.getCookLog(recipeId).then((res) => setCookLog(res.entries || [])).catch(() => {});
-      api.listRecipeShares(recipeId).then((res) => setShares(res.shares || [])).catch(() => {});
+      api.getCookLog(recipeId).then((res) => setCookLog(res.entries || [])).catch(() => { });
+      api.listRecipeShares(recipeId).then((res) => setShares(res.shares || [])).catch(() => { });
     }
   }, [auth.user, recipeId]);
 
@@ -165,7 +168,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   useEffect(() => {
     if (auth.user) {
-      api.getRecipeNotes(recipeId).then(setNotes).catch(() => {});
+      api.getRecipeNotes(recipeId).then(setNotes).catch(() => { });
     }
   }, [recipeId, auth.user]);
 
@@ -174,7 +177,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
     if (recipe?.leaven_type) {
       api.calculateFerment(fermentType, fermentAmount, fermentTemp)
         .then(setFermentResult)
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [fermentType, fermentAmount, fermentTemp, recipe?.leaven_type]);
 
@@ -522,23 +525,32 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           {canModify && (
             <button
               type="button"
+              id="share-recipe-btn"
+              disabled={creatingShare}
               onClick={async () => {
+                setCreatingShare(true);
+                setShareError(null);
+                setShareCopied(false);
                 try {
                   const res = await api.createRecipeShare(recipe.id, 7);
                   const full = `${window.location.origin}${res.url}`;
                   setShareUrl(full);
                   setShares((prev) => [res.share, ...prev]);
-                  navigator.clipboard?.writeText(full).catch(() => {});
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(full).then(() => setShareCopied(true)).catch(() => { });
+                  }
                 } catch (err: any) {
-                  alert(err.message || 'Failed to create share link');
+                  setShareError(err.message || 'Failed to create share link');
+                } finally {
+                  setCreatingShare(false);
                 }
               }}
-              className="btn btn-secondary btn-sm no-print"
+              className={`btn btn-sm no-print ${shareCopied ? 'btn-primary' : 'btn-secondary'}`}
               title="Create 7-day private share link"
               style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
             >
               <Share2 size={16} />
-              <span>Share</span>
+              <span>{creatingShare ? 'Creating...' : shareCopied ? 'Link Copied!' : 'Share'}</span>
             </button>
           )}
 
@@ -567,6 +579,78 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           )}
         </div>
       </div>
+
+      {/* Share Link Feedback Banner (#3) - immediately visible below action bar */}
+      {shareError && (
+        <div
+          className="card no-print"
+          role="alert"
+          style={{
+            padding: '0.75rem 1.15rem',
+            borderColor: 'var(--danger)',
+            color: 'var(--danger)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+          }}
+        >
+          <span style={{ fontSize: '0.88rem' }}>{shareError}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShareError(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {shareUrl && (
+        <div
+          id="share-link-banner"
+          className="card no-print"
+          style={{
+            padding: '0.85rem 1.25rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+            borderColor: 'var(--success)',
+          }}
+        >
+          <div style={{ fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
+            <strong>{shareCopied ? '7-day share link copied:' : '7-day share link created:'}</strong>
+            <code
+              style={{
+                padding: '0.2rem 0.45rem',
+                background: 'var(--bg-input)',
+                borderRadius: '6px',
+                wordBreak: 'break-all',
+              }}
+            >
+              {shareUrl}
+            </code>
+          </div>
+          <div style={{ display: 'flex', gap: '0.4rem', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                navigator.clipboard?.writeText(shareUrl).then(() => setShareCopied(true)).catch(() => { });
+              }}
+            >
+              {shareCopied ? 'Copied' : 'Copy'}
+            </button>
+            <a
+              href={shareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-secondary btn-sm"
+            >
+              Open
+            </a>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setShareUrl(null); setShareCopied(false); }}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Hero Header */}
       <div className="card" style={{ padding: '2rem' }}>
@@ -1210,29 +1294,6 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
         </div>
       )}
 
-      {/* Share Link banner (#3) */}
-      {shareUrl && (
-        <div
-          className="card no-print"
-          style={{
-            padding: '0.85rem 1.25rem',
-            marginBottom: '1.25rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '0.75rem',
-            flexWrap: 'wrap',
-            borderColor: 'var(--success)',
-          }}
-        >
-          <span style={{ fontSize: '0.88rem' }}>
-            Private 7-day share link created &amp; copied:{' '}
-            <code style={{ padding: '0.15rem 0.4rem', background: 'var(--bg-input)', borderRadius: '6px' }}>{shareUrl}</code>
-          </span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShareUrl(null)}>Dismiss</button>
-        </div>
-      )}
-
       {/* Active Share Links Manager (#2) */}
       {canModify && shares.length > 0 && (
         <div className="card no-print" style={{ padding: '1rem 1.25rem', marginBottom: '1.25rem' }}>
@@ -1295,16 +1356,49 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             }}
             style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: cookLog.length > 0 ? '1rem' : 0 }}
           >
-            <select
-              className="input"
-              value={cookRating}
-              onChange={(e) => setCookRating(Number(e.target.value))}
-              style={{ width: '110px' }}
+            <div
+              role="radiogroup"
+              aria-label="Rating"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.2rem',
+                padding: '0.3rem 0.55rem',
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius-md)',
+                flexShrink: 0,
+              }}
             >
-              {[5, 4, 3, 2, 1].map((n) => (
-                <option key={n} value={n}>{'★'.repeat(n)} ({n})</option>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  role="radio"
+                  aria-checked={cookRating === n}
+                  aria-label={`${n} ${n === 1 ? 'star' : 'stars'}`}
+                  title={`${n}/5`}
+                  onClick={() => setCookRating(n)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    padding: '0.15rem',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    color: n <= cookRating ? '#f59e0b' : 'var(--text-muted)',
+                  }}
+                >
+                  <Star
+                    size={18}
+                    fill={n <= cookRating ? '#f59e0b' : 'none'}
+                  />
+                </button>
               ))}
-            </select>
+              <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginLeft: '0.25rem', minWidth: '1.8rem' }}>
+                {cookRating}/5
+              </span>
+            </div>
             <input
               className="input"
               placeholder="Quick note (e.g. needed more garlic)..."
