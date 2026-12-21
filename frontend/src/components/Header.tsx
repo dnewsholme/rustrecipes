@@ -433,7 +433,7 @@ export const Header: React.FC<HeaderProps> = ({
               }}
               className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop sidebar-nav-between ${timerAlarm ? 'alarm-pulsing' : timerOpen ? 'btn-primary' : 'btn-ghost'}`}
             >
-              <span className="sidebar-nav-label">
+              <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
                 <Clock size={17} />
                 <span>Cooking Timer</span>
               </span>
