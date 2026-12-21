@@ -1923,6 +1923,14 @@ pub async fn api_login(
     jar: PrivateCookieJar,
     Json(payload): Json<LoginPayload>,
 ) -> ApiResult<(PrivateCookieJar, Json<serde_json::Value>)> {
+    if storage::get_setting("sso_only_mode").as_deref() == Some("true")
+        && (state.effective_oidc().is_some() || state.effective_google_oauth().is_some())
+    {
+        return Err(bad_request(
+            "Password login is disabled. Please sign in with SSO.",
+        ));
+    }
+
     let admin_email = std::env::var("ADMIN_EMAIL").unwrap_or_default();
     let email_lookup = if payload.email.trim().to_lowercase() == "admin" && !admin_email.is_empty()
     {

@@ -27,12 +27,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
   }, [initialTab]);
 
   useEffect(() => {
-    if (!config?.oidc_auth_enabled && !config?.google_auth_enabled) {
-      api.getAuth().then((res) => {
-        if (res.config) setConfig(res.config);
-      }).catch(() => {});
+    api.getAuth().then((res) => {
+      if (res.config) setConfig(res.config);
+    }).catch(() => {});
+  }, []);
+
+  const hasSsoProvider = Boolean(config?.oidc_auth_enabled || config?.google_auth_enabled);
+  const ssoOnly = Boolean(config?.sso_only_mode && hasSsoProvider);
+  const allowRegistration = config?.allow_registration !== false && !ssoOnly;
+
+  useEffect(() => {
+    if (!allowRegistration && tab === 'register') {
+      setTab('login');
     }
-  }, [config]);
+  }, [allowRegistration, tab]);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +66,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ email, password, confirm_password: confirmPassword || password }).toString(),
         });
-        if (!res.ok) throw new Error('Registration failed');
+        if (!res.ok) {
+          const msg = await res.text().catch(() => '');
+          throw new Error(msg.trim() || 'Registration failed');
+        }
         // Now login
         const loginRes = await api.login(email, password);
         onLoginSuccess(loginRes.user);
@@ -127,13 +138,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
               <LogIn size={15} />
               <span>Login</span>
             </button>
-            <button
-              onClick={() => { setTab('register'); setError(null); }}
-              className={`btn btn-sm ${tab === 'register' ? 'btn-primary' : 'btn-ghost'}`}
-            >
-              <UserPlus size={15} />
-              <span>Register</span>
-            </button>
+            {allowRegistration && (
+              <button
+                id="register-tab-btn"
+                onClick={() => { setTab('register'); setError(null); }}
+                className={`btn btn-sm ${tab === 'register' ? 'btn-primary' : 'btn-ghost'}`}
+              >
+                <UserPlus size={15} />
+                <span>Register</span>
+              </button>
+            )}
           </div>
 
           <button onClick={onClose} className="btn btn-ghost btn-sm" style={{ padding: '0.35rem' }}>
@@ -157,6 +171,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
           </div>
         )}
 
+        {ssoOnly ? (
+          <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+            Local password login is disabled on this server. Please sign in using your SSO provider below.
+          </p>
+        ) : (
+        <>
         {/* Passkey Login Button (Only on login tab) */}
         {tab === 'login' && (
           <div style={{ marginBottom: '1.25rem' }}>
@@ -261,6 +281,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
             {loading ? 'Please wait...' : tab === 'login' ? 'Sign In' : 'Create Account'}
           </button>
         </form>
+        </>
+        )}
 
         {/* OIDC / Google OAuth */}
         {(config?.google_auth_enabled || config?.oidc_auth_enabled) && (
