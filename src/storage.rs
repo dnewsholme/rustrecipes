@@ -220,6 +220,17 @@ pub fn db_init(
         [],
     )?;
 
+    // Track recipes already processed by the HTML entity / encoding cleanup job
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_cleanup_processed (
+            recipe_id TEXT PRIMARY KEY,
+            processed_at INTEGER NOT NULL,
+            changed INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS oauth_auth_codes (
             code_hash TEXT PRIMARY KEY,
@@ -1365,6 +1376,571 @@ pub fn has_recent_auto_cook_log(recipe_id: &str, user_id: &str, within_secs: i64
         |_| Ok(true),
     )
     .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EntityCleanupSummary {
+    pub scanned: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub failed: usize,
+}
+
+/// Decodes HTML entities (including double-encoded entities, `&nbsp`, and common `&nsbp` typos)
+/// and replaces non-breaking spaces with regular ASCII spaces.
+pub fn clean_html_entities(input: &str) -> String {
+    if !input.contains('&') && !input.contains('\u{00a0}') {
+        return input.to_string();
+    }
+    let mut s = input.to_string();
+    for _ in 0..2 {
+        let prev = s.clone();
+        // Handle common malformed non-breaking space entities (&nsbp, &nsbp;, &nbsp without semicolon)
+        s = s
+            .replace("&nsbp;", " ")
+            .replace("&NSBP;", " ")
+            .replace("&nsbp", " ")
+            .replace("&NSBP", " ")
+            .replace("&nbsp;", " ")
+            .replace("&NBSP;", " ");
+        let decoded = html_escape::decode_html_entities(&s).into_owned();
+        // Catch bare &nbsp when not followed by semicolon/alnum
+        let mut out = String::with_capacity(decoded.len());
+        let bytes = decoded.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(b"&nbsp")
+                && (i + 5 >= bytes.len() || !bytes[i + 5].is_ascii_alphanumeric())
+            {
+                out.push(' ');
+                i += 5;
+            } else if let Some(ch) = decoded[i..].chars().next() {
+                out.push(if ch == '\u{00a0}' { ' ' } else { ch });
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        s = out;
+        if s == prev {
+            break;
+        }
+    }
+    s
+}
+
+/// Scans unprocessed recipes, decodes HTML entities / stray encodings in title, description,
+/// ingredients, and instructions/markdown, saves only modified recipes, and marks every scanned
+/// recipe in `recipe_cleanup_processed` so it is not re-processed on future runs.
+pub fn cleanup_unprocessed_recipe_entities() -> Result<EntityCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM recipes WHERE id NOT IN (SELECT recipe_id FROM recipe_cleanup_processed)",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let ids: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = EntityCleanupSummary {
+        scanned: ids.len(),
+        ..Default::default()
+    };
+
+    for id in ids {
+        let Some(mut recipe) = read_recipe(&id) else {
+            summary.failed += 1;
+            continue;
+        };
+
+        let mut changed = false;
+
+        let new_title = clean_html_entities(&recipe.title);
+        if new_title != recipe.title {
+            recipe.title = new_title;
+            changed = true;
+        }
+
+        if let Some(ref desc) = recipe.description {
+            let new_desc = clean_html_entities(desc);
+            if new_desc != *desc {
+                recipe.description = Some(new_desc);
+                changed = true;
+            }
+        }
+
+        let new_ingredients: Vec<String> = recipe
+            .ingredients
+            .iter()
+            .map(|i| clean_html_entities(i))
+            .collect();
+        if new_ingredients != recipe.ingredients {
+            recipe.ingredients = new_ingredients;
+            changed = true;
+        }
+
+        let new_markdown = clean_html_entities(&recipe.markdown);
+        if new_markdown != recipe.markdown {
+            recipe.markdown = new_markdown;
+            changed = true;
+        }
+
+        if changed {
+            // Clear cached normalized vectors so save_recipe re-parses from the cleaned fields.
+            recipe.structured_ingredients.clear();
+            recipe.steps.clear();
+            if save_recipe(&recipe).is_err() {
+                summary.failed += 1;
+                continue;
+            }
+            summary.updated += 1;
+        } else {
+            summary.unchanged += 1;
+        }
+
+        if let Ok(conn) = open_db() {
+            let now = unix_now_secs();
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO recipe_cleanup_processed (recipe_id, processed_at, changed) VALUES (?1, ?2, ?3)",
+                rusqlite::params![&id, now, if changed { 1 } else { 0 }],
+            );
+        }
+    }
+
+    Ok(summary)
+}
+
+// ===========================================================================
+// Scheduled Maintenance Job Helpers (#1, #2, #3, #4, #6)
+// ===========================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct ExpiredCleanupSummary {
+    pub oauth_tokens: usize,
+    pub oauth_codes: usize,
+    pub recipe_shares: usize,
+}
+
+pub fn cleanup_expired_tokens_and_shares() -> Result<ExpiredCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let now = unix_now_secs();
+    let oauth_tokens = conn
+        .execute(
+            "DELETE FROM oauth_tokens WHERE refresh_expires_at < ?1",
+            [now],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let oauth_codes = conn
+        .execute("DELETE FROM oauth_auth_codes WHERE expires_at < ?1", [now])
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let recipe_shares = conn
+        .execute(
+            "DELETE FROM recipe_shares WHERE expires_at IS NOT NULL AND expires_at < ?1",
+            [now],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(ExpiredCleanupSummary {
+        oauth_tokens,
+        oauth_codes,
+        recipe_shares,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OrphanCleanupSummary {
+    pub scanned: usize,
+    pub removed_uploads: usize,
+    pub removed_thumbs: usize,
+}
+
+pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut referenced = std::collections::HashSet::new();
+    let mut stmt = conn
+        .prepare("SELECT image, combustion_csv FROM recipes")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    for (img, csv) in rows.flatten() {
+        for raw in [img, csv].into_iter().flatten() {
+            if let Some(name) = std::path::Path::new(&raw)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                let stem = std::path::Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(name);
+                referenced.insert(name.to_lowercase());
+                referenced.insert(format!("{stem}.webp").to_lowercase());
+            }
+        }
+    }
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = OrphanCleanupSummary::default();
+    let uploads_dir = std::path::Path::new("data/uploads");
+    if let Ok(entries) = std::fs::read_dir(uploads_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            summary.scanned += 1;
+            if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
+                summary.removed_uploads += 1;
+            }
+        }
+    }
+
+    let thumbs_dir = uploads_dir.join("thumbs");
+    if let Ok(entries) = std::fs::read_dir(thumbs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            summary.scanned += 1;
+            if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
+                summary.removed_thumbs += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub fn optimize_sqlite_db() -> Result<String, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut detail = String::new();
+    if let Ok((busy, log, checkpointed)) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+    {
+        detail = format!("WAL checkpoint busy={busy}, log={log}, checkpointed={checkpointed}");
+    }
+    conn.execute_batch("PRAGMA optimize;")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if detail.is_empty() {
+        detail = "PRAGMA optimize completed".to_string();
+    } else {
+        detail.push_str("; PRAGMA optimize completed");
+    }
+    Ok(detail)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImageCacheBackfillSummary {
+    pub scanned: usize,
+    pub cached: usize,
+    pub failed: usize,
+}
+
+pub fn backfill_external_recipe_images() -> Result<ImageCacheBackfillSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, image FROM recipes WHERE image LIKE 'http://%' OR image LIKE 'https://%'",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let targets: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = ImageCacheBackfillSummary {
+        scanned: targets.len(),
+        ..Default::default()
+    };
+    if targets.is_empty() {
+        return Ok(summary);
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    for (id, url) in targets {
+        match rt.block_on(crate::importer::cache_external_image(&url)) {
+            Some(local_path) => {
+                if let Ok(conn) = open_db()
+                    && conn
+                        .execute(
+                            "UPDATE recipes SET image = ?1 WHERE id = ?2",
+                            rusqlite::params![&local_path, &id],
+                        )
+                        .is_ok()
+                {
+                    bump_recipes_version();
+                    summary.cached += 1;
+                } else {
+                    summary.failed += 1;
+                }
+            }
+            None => {
+                summary.failed += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub fn prune_audit_logs(keep_max: usize) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let keep = keep_max.clamp(100, 100_000) as i64;
+    conn.execute(
+        "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?1)",
+        [keep],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+// ===========================================================================
+// Scheduled Maintenance Job Helpers (#1, #2, #3, #4, #6)
+// ===========================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct ExpiredCleanupSummary {
+    pub oauth_tokens: usize,
+    pub oauth_codes: usize,
+    pub recipe_shares: usize,
+}
+
+pub fn cleanup_expired_tokens_and_shares() -> Result<ExpiredCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let now = unix_now_secs();
+    let oauth_tokens = conn
+        .execute(
+            "DELETE FROM oauth_tokens WHERE refresh_expires_at < ?1",
+            [now],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let oauth_codes = conn
+        .execute("DELETE FROM oauth_auth_codes WHERE expires_at < ?1", [now])
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let recipe_shares = conn
+        .execute(
+            "DELETE FROM recipe_shares WHERE expires_at IS NOT NULL AND expires_at < ?1",
+            [now],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(ExpiredCleanupSummary {
+        oauth_tokens,
+        oauth_codes,
+        recipe_shares,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OrphanCleanupSummary {
+    pub scanned: usize,
+    pub removed_uploads: usize,
+    pub removed_thumbs: usize,
+}
+
+pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut referenced = std::collections::HashSet::new();
+    let mut stmt = conn
+        .prepare("SELECT image, combustion_csv FROM recipes")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    for (img, csv) in rows.flatten() {
+        for raw in [img, csv].into_iter().flatten() {
+            if let Some(name) = std::path::Path::new(&raw)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                let stem = std::path::Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(name);
+                referenced.insert(name.to_lowercase());
+                referenced.insert(format!("{stem}.webp").to_lowercase());
+            }
+        }
+    }
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = OrphanCleanupSummary::default();
+    let uploads_dir = std::path::Path::new("data/uploads");
+    if let Ok(entries) = std::fs::read_dir(uploads_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            summary.scanned += 1;
+            if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
+                summary.removed_uploads += 1;
+            }
+        }
+    }
+
+    let thumbs_dir = uploads_dir.join("thumbs");
+    if let Ok(entries) = std::fs::read_dir(thumbs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            summary.scanned += 1;
+            if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
+                summary.removed_thumbs += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub fn optimize_sqlite_db() -> Result<String, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut detail = String::new();
+    if let Ok((busy, log, checkpointed)) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+    {
+        detail = format!("WAL checkpoint busy={busy}, log={log}, checkpointed={checkpointed}");
+    }
+    conn.execute_batch("PRAGMA optimize;")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if detail.is_empty() {
+        detail = "PRAGMA optimize completed".to_string();
+    } else {
+        detail.push_str("; PRAGMA optimize completed");
+    }
+    Ok(detail)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImageCacheBackfillSummary {
+    pub scanned: usize,
+    pub cached: usize,
+    pub failed: usize,
+}
+
+pub fn backfill_external_recipe_images() -> Result<ImageCacheBackfillSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, image FROM recipes WHERE image LIKE 'http://%' OR image LIKE 'https://%'",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let targets: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = ImageCacheBackfillSummary {
+        scanned: targets.len(),
+        ..Default::default()
+    };
+    if targets.is_empty() {
+        return Ok(summary);
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    for (id, url) in targets {
+        match rt.block_on(crate::importer::cache_external_image(&url)) {
+            Some(local_path) => {
+                if let Ok(conn) = open_db()
+                    && conn
+                        .execute(
+                            "UPDATE recipes SET image = ?1 WHERE id = ?2",
+                            rusqlite::params![&local_path, &id],
+                        )
+                        .is_ok()
+                {
+                    bump_recipes_version();
+                    summary.cached += 1;
+                } else {
+                    summary.failed += 1;
+                }
+            }
+            None => {
+                summary.failed += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub fn prune_audit_logs(keep_max: usize) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let keep = keep_max.clamp(100, 100_000) as i64;
+    conn.execute(
+        "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?1)",
+        [keep],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
 pub fn delete_meal_plan_item(user_id: &str, recipe_id: &str) -> Result<usize, std::io::Error> {
@@ -3543,6 +4119,220 @@ pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error>
     }
 
     Ok(summary)
+}
+
+// ===========================================================================
+// Scheduled Maintenance Job Helpers (#1, #2, #3, #4, #6)
+// ===========================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct ExpiredCleanupSummary {
+    pub oauth_tokens: usize,
+    pub oauth_codes: usize,
+    pub recipe_shares: usize,
+}
+
+pub fn cleanup_expired_tokens_and_shares() -> Result<ExpiredCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let now = unix_now_secs();
+    let oauth_tokens = conn
+        .execute(
+            "DELETE FROM oauth_tokens WHERE refresh_expires_at < ?1",
+            [now],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let oauth_codes = conn
+        .execute("DELETE FROM oauth_auth_codes WHERE expires_at < ?1", [now])
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let recipe_shares = conn
+        .execute(
+            "DELETE FROM recipe_shares WHERE expires_at IS NOT NULL AND expires_at < ?1",
+            [now],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(ExpiredCleanupSummary {
+        oauth_tokens,
+        oauth_codes,
+        recipe_shares,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OrphanCleanupSummary {
+    pub scanned: usize,
+    pub removed_uploads: usize,
+    pub removed_thumbs: usize,
+}
+
+pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut referenced = std::collections::HashSet::new();
+    let mut stmt = conn
+        .prepare("SELECT image, combustion_csv FROM recipes")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    for (img, csv) in rows.flatten() {
+        for raw in [img, csv].into_iter().flatten() {
+            if let Some(name) = std::path::Path::new(&raw)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                let stem = std::path::Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(name);
+                referenced.insert(name.to_lowercase());
+                referenced.insert(format!("{stem}.webp").to_lowercase());
+            }
+        }
+    }
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = OrphanCleanupSummary::default();
+    let uploads_dir = std::path::Path::new("data/uploads");
+    if let Ok(entries) = std::fs::read_dir(uploads_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            summary.scanned += 1;
+            if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
+                summary.removed_uploads += 1;
+            }
+        }
+    }
+
+    let thumbs_dir = uploads_dir.join("thumbs");
+    if let Ok(entries) = std::fs::read_dir(thumbs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            summary.scanned += 1;
+            if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
+                summary.removed_thumbs += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub fn optimize_sqlite_db() -> Result<String, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut detail = String::new();
+    if let Ok((busy, log, checkpointed)) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+    {
+        detail = format!("WAL checkpoint busy={busy}, log={log}, checkpointed={checkpointed}");
+    }
+    conn.execute_batch("PRAGMA optimize;")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if detail.is_empty() {
+        detail = "PRAGMA optimize completed".to_string();
+    } else {
+        detail.push_str("; PRAGMA optimize completed");
+    }
+    Ok(detail)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImageCacheBackfillSummary {
+    pub scanned: usize,
+    pub cached: usize,
+    pub failed: usize,
+}
+
+pub fn backfill_external_recipe_images() -> Result<ImageCacheBackfillSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, image FROM recipes WHERE image LIKE 'http://%' OR image LIKE 'https://%'",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let targets: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = ImageCacheBackfillSummary {
+        scanned: targets.len(),
+        ..Default::default()
+    };
+    if targets.is_empty() {
+        return Ok(summary);
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    for (id, url) in targets {
+        match rt.block_on(crate::importer::cache_external_image(&url)) {
+            Some(local_path) => {
+                if let Ok(conn) = open_db()
+                    && conn
+                        .execute(
+                            "UPDATE recipes SET image = ?1 WHERE id = ?2",
+                            rusqlite::params![&local_path, &id],
+                        )
+                        .is_ok()
+                {
+                    bump_recipes_version();
+                    summary.cached += 1;
+                } else {
+                    summary.failed += 1;
+                }
+            }
+            None => {
+                summary.failed += 1;
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+pub fn prune_audit_logs(keep_max: usize) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let keep = keep_max.clamp(100, 100_000) as i64;
+    conn.execute(
+        "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?1)",
+        [keep],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
 pub fn is_recipe_favorite(user_id: &str, recipe_id: &str) -> bool {

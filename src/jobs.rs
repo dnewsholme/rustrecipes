@@ -5,9 +5,33 @@ use tracing::{error, info};
 
 pub const JOB_SQLITE_BACKUP: &str = "sqlite_backup";
 pub const JOB_THUMBNAIL_BACKFILL: &str = "thumbnail_backfill";
+pub const JOB_RECIPE_ENTITY_CLEANUP: &str = "recipe_entity_cleanup";
+pub const JOB_EXPIRED_TOKEN_CLEANUP: &str = "expired_token_cleanup";
+pub const JOB_ORPHANED_UPLOAD_CLEANUP: &str = "orphaned_upload_cleanup";
+pub const JOB_SQLITE_OPTIMIZE: &str = "sqlite_optimize";
+pub const JOB_EXTERNAL_IMAGE_CACHE: &str = "external_image_cache";
+pub const JOB_AUDIT_LOG_PRUNE: &str = "audit_log_prune";
 
 const DEFAULT_BACKUP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_THUMBNAIL_INTERVAL_HOURS: u64 = 3;
+const DEFAULT_ENTITY_CLEANUP_INTERVAL_HOURS: u64 = 6;
+const DEFAULT_EXPIRED_CLEANUP_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_ORPHAN_CLEANUP_INTERVAL_HOURS: u64 = 168;
+const DEFAULT_SQLITE_OPTIMIZE_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_EXTERNAL_IMAGE_INTERVAL_HOURS: u64 = 12;
+const DEFAULT_AUDIT_PRUNE_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_AUDIT_LOG_KEEP_MAX: usize = 5000;
+
+const ALL_JOBS: [&str; 8] = [
+    JOB_SQLITE_BACKUP,
+    JOB_THUMBNAIL_BACKFILL,
+    JOB_RECIPE_ENTITY_CLEANUP,
+    JOB_EXPIRED_TOKEN_CLEANUP,
+    JOB_ORPHANED_UPLOAD_CLEANUP,
+    JOB_SQLITE_OPTIMIZE,
+    JOB_EXTERNAL_IMAGE_CACHE,
+    JOB_AUDIT_LOG_PRUNE,
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduledJobView {
@@ -42,6 +66,42 @@ fn job_meta(id: &str) -> Option<JobMeta> {
             name: "Card Thumbnail Generation",
             description: "Creates 480px WebP thumbnails in data/uploads/thumbs for existing images (skips already-resized files and keeps originals full-res for detail & featured hero views).",
             default_interval_hours: DEFAULT_THUMBNAIL_INTERVAL_HOURS,
+        }),
+        JOB_RECIPE_ENTITY_CLEANUP => Some(JobMeta {
+            id: JOB_RECIPE_ENTITY_CLEANUP,
+            name: "Recipe Encoding Cleanup",
+            description: "Decodes stray HTML entities (e.g. &nbsp;, &nsbp, &#39;) in recipe titles, descriptions, ingredients, and instructions. Marks each processed recipe so it is not re-scanned.",
+            default_interval_hours: DEFAULT_ENTITY_CLEANUP_INTERVAL_HOURS,
+        }),
+        JOB_EXPIRED_TOKEN_CLEANUP => Some(JobMeta {
+            id: JOB_EXPIRED_TOKEN_CLEANUP,
+            name: "Expired Token & Share Cleanup",
+            description: "Purges expired OAuth tokens, authorization codes, and private recipe share links from SQLite.",
+            default_interval_hours: DEFAULT_EXPIRED_CLEANUP_INTERVAL_HOURS,
+        }),
+        JOB_ORPHANED_UPLOAD_CLEANUP => Some(JobMeta {
+            id: JOB_ORPHANED_UPLOAD_CLEANUP,
+            name: "Orphaned Upload Cleanup",
+            description: "Removes unreferenced files in data/uploads and data/uploads/thumbs that are no longer linked to any recipe.",
+            default_interval_hours: DEFAULT_ORPHAN_CLEANUP_INTERVAL_HOURS,
+        }),
+        JOB_SQLITE_OPTIMIZE => Some(JobMeta {
+            id: JOB_SQLITE_OPTIMIZE,
+            name: "SQLite WAL Checkpoint & Optimize",
+            description: "Runs PRAGMA wal_checkpoint(TRUNCATE) and PRAGMA optimize to keep query planner stats fresh and limit WAL growth.",
+            default_interval_hours: DEFAULT_SQLITE_OPTIMIZE_INTERVAL_HOURS,
+        }),
+        JOB_EXTERNAL_IMAGE_CACHE => Some(JobMeta {
+            id: JOB_EXTERNAL_IMAGE_CACHE,
+            name: "External Image Cache Backfill",
+            description: "Downloads external http/https recipe cover images into local data/uploads storage so cards can serve fast cached WebP thumbnails.",
+            default_interval_hours: DEFAULT_EXTERNAL_IMAGE_INTERVAL_HOURS,
+        }),
+        JOB_AUDIT_LOG_PRUNE => Some(JobMeta {
+            id: JOB_AUDIT_LOG_PRUNE,
+            name: "Audit Log Retention Prune",
+            description: "Prunes old rows from audit_log, keeping the most recent 5,000 entries.",
+            default_interval_hours: DEFAULT_AUDIT_PRUNE_INTERVAL_HOURS,
         }),
         _ => None,
     }
@@ -95,10 +155,7 @@ pub fn get_job_view(id: &str) -> Option<ScheduledJobView> {
 }
 
 pub fn list_jobs() -> Vec<ScheduledJobView> {
-    [JOB_SQLITE_BACKUP, JOB_THUMBNAIL_BACKFILL]
-        .into_iter()
-        .filter_map(get_job_view)
-        .collect()
+    ALL_JOBS.into_iter().filter_map(get_job_view).collect()
 }
 
 pub fn update_job(
@@ -164,6 +221,48 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                 )
             })
             .map_err(|e| format!("Thumbnail backfill failed: {e}")),
+        JOB_RECIPE_ENTITY_CLEANUP => storage::cleanup_unprocessed_recipe_entities()
+            .map(|s| {
+                format!(
+                    "Scanned {} unprocessed recipe(s): updated {}, unchanged {}, failed {}",
+                    s.scanned, s.updated, s.unchanged, s.failed
+                )
+            })
+            .map_err(|e| format!("Recipe entity cleanup failed: {e}")),
+        JOB_EXPIRED_TOKEN_CLEANUP => storage::cleanup_expired_tokens_and_shares()
+            .map(|s| {
+                format!(
+                    "Removed {} expired oauth token(s), {} auth code(s), {} share link(s)",
+                    s.oauth_tokens, s.oauth_codes, s.recipe_shares
+                )
+            })
+            .map_err(|e| format!("Expired token cleanup failed: {e}")),
+        JOB_ORPHANED_UPLOAD_CLEANUP => storage::cleanup_orphaned_uploads()
+            .map(|s| {
+                format!(
+                    "Scanned {} file(s): removed {} orphaned upload(s) and {} thumbnail(s)",
+                    s.scanned, s.removed_uploads, s.removed_thumbs
+                )
+            })
+            .map_err(|e| format!("Orphaned upload cleanup failed: {e}")),
+        JOB_SQLITE_OPTIMIZE => {
+            storage::optimize_sqlite_db().map_err(|e| format!("SQLite optimize failed: {e}"))
+        }
+        JOB_EXTERNAL_IMAGE_CACHE => storage::backfill_external_recipe_images()
+            .map(|s| {
+                format!(
+                    "Scanned {} external image(s): cached {}, failed {}",
+                    s.scanned, s.cached, s.failed
+                )
+            })
+            .map_err(|e| format!("External image cache backfill failed: {e}")),
+        JOB_AUDIT_LOG_PRUNE => storage::prune_audit_logs(DEFAULT_AUDIT_LOG_KEEP_MAX)
+            .map(|removed| {
+                format!(
+                    "Pruned {removed} old audit log row(s) (keep max={DEFAULT_AUDIT_LOG_KEEP_MAX})"
+                )
+            })
+            .map_err(|e| format!("Audit log prune failed: {e}")),
         _ => Err(format!("Unknown job: {id}")),
     };
 
@@ -211,12 +310,20 @@ pub fn spawn_scheduler() {
             let _ = run_job_now(JOB_THUMBNAIL_BACKFILL, "scheduler");
         }
 
+        // Run recipe entity cleanup once on first startup for existing unprocessed recipes
+        if storage::get_setting("job_recipe_entity_cleanup_last_run").is_none()
+            && let Some(job) = get_job_view(JOB_RECIPE_ENTITY_CLEANUP)
+            && job.enabled
+        {
+            let _ = run_job_now(JOB_RECIPE_ENTITY_CLEANUP, "scheduler");
+        }
+
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             ticker.tick().await;
-            for job_id in [JOB_SQLITE_BACKUP, JOB_THUMBNAIL_BACKFILL] {
+            for job_id in ALL_JOBS {
                 if let Some(job) = get_job_view(job_id)
                     && job.enabled
                 {
@@ -232,7 +339,8 @@ pub fn spawn_scheduler() {
         }
     });
     info!(
-        "Background job scheduler started (SQLite backup every 24h, thumbnail backfill every 3h)"
+        "Background job scheduler started ({} jobs registered)",
+        ALL_JOBS.len()
     );
 }
 
@@ -249,7 +357,7 @@ mod tests {
         assert!(run_job_now("nonexistent", "tester").is_err());
 
         let jobs = list_jobs();
-        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs.len(), ALL_JOBS.len());
         assert!(
             jobs.iter()
                 .any(|j| j.id == JOB_SQLITE_BACKUP && j.interval_hours == 24)
@@ -257,6 +365,10 @@ mod tests {
         assert!(
             jobs.iter()
                 .any(|j| j.id == JOB_THUMBNAIL_BACKFILL && j.interval_hours == 3)
+        );
+        assert!(
+            jobs.iter()
+                .any(|j| j.id == JOB_RECIPE_ENTITY_CLEANUP && j.interval_hours == 6)
         );
 
         // Disable and clamp interval high/low
@@ -270,7 +382,7 @@ mod tests {
         assert_eq!(clamped_low.interval_hours, 1);
         assert!(clamped_low.next_run_epoch.is_some());
 
-        // Run both jobs now and verify status ok
+        // Run all jobs now and verify status ok
         let ran = run_job_now(JOB_SQLITE_BACKUP, "tester").unwrap();
         assert_eq!(ran.last_status.as_deref(), Some("ok"));
         assert!(ran.last_run_epoch.is_some());
@@ -279,8 +391,63 @@ mod tests {
         assert_eq!(thumb_ran.last_status.as_deref(), Some("ok"));
         assert!(thumb_ran.last_run_epoch.is_some());
 
+        let cleanup_ran = run_job_now(JOB_RECIPE_ENTITY_CLEANUP, "tester").unwrap();
+        assert_eq!(cleanup_ran.last_status.as_deref(), Some("ok"));
+        assert!(cleanup_ran.last_run_epoch.is_some());
+
+        for job_id in [
+            JOB_EXPIRED_TOKEN_CLEANUP,
+            JOB_ORPHANED_UPLOAD_CLEANUP,
+            JOB_SQLITE_OPTIMIZE,
+            JOB_EXTERNAL_IMAGE_CACHE,
+            JOB_AUDIT_LOG_PRUNE,
+        ] {
+            let res = run_job_now(job_id, "tester").unwrap();
+            assert_eq!(res.last_status.as_deref(), Some("ok"));
+            assert!(res.last_run_epoch.is_some());
+        }
+
         // Restore defaults
         let _ = update_job(JOB_SQLITE_BACKUP, Some(true), Some(24));
         let _ = update_job(JOB_THUMBNAIL_BACKFILL, Some(true), Some(3));
+        let _ = update_job(JOB_RECIPE_ENTITY_CLEANUP, Some(true), Some(6));
+    }
+
+    #[test]
+    fn test_recipe_entity_cleanup_marks_processed_and_skips_repeat_runs() {
+        storage::db_init("", "admin@example.com").unwrap();
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let dirty = crate::models::Recipe {
+            id: "dirty-entity-recipe".to_string(),
+            title: "Mom&#39;s &amp; Dad&rsquo;s Chili".to_string(),
+            description: Some("Rich&nbsp;and&nsbphearty\u{00a0}chili".to_string()),
+            ingredients: vec!["2&nbsp;tbsp olive oil".to_string()],
+            markdown: "Simmer&nbsp;with&amp;#39;s care&nsbp;and serve &quot;hot&quot;.".to_string(),
+            owner_id: admin.id,
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&dirty).unwrap();
+
+        // First run cleans and updates the recipe (plus any seeded sample recipes)
+        let s1 = storage::cleanup_unprocessed_recipe_entities().unwrap();
+        assert!(s1.scanned >= 1);
+        assert!(s1.updated >= 1);
+        assert_eq!(s1.failed, 0);
+
+        let cleaned = storage::read_recipe("dirty-entity-recipe").unwrap();
+        assert_eq!(cleaned.title, "Mom's & Dad’s Chili");
+        assert_eq!(
+            cleaned.description.as_deref(),
+            Some("Rich and hearty chili")
+        );
+        assert_eq!(cleaned.ingredients, vec!["2 tbsp olive oil"]);
+        assert_eq!(cleaned.markdown, "Simmer with's care and serve \"hot\".");
+
+        // Second run skips the already-processed recipe
+        let s2 = storage::cleanup_unprocessed_recipe_entities().unwrap();
+        assert_eq!(s2.scanned, 0);
+        assert_eq!(s2.updated, 0);
     }
 }
