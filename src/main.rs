@@ -8,6 +8,7 @@ mod jobs;
 mod logs;
 mod mcp;
 mod mcp_oauth;
+mod mfa;
 mod models;
 pub mod openapi;
 mod passkeys;

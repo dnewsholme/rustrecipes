@@ -16,6 +16,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [config, setConfig] = useState(auth.config);
@@ -39,7 +41,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
     const base = getAppBase();
     try {
       if (tab === 'login') {
-        const res = await api.login(email, password);
+        const res = await api.login(email, password, mfaRequired ? totpCode.trim() : undefined);
+        if (res.mfa_required) {
+          setMfaRequired(true);
+          setLoading(false);
+          return;
+        }
         onLoginSuccess(res.user);
         onClose();
         window.history.pushState(null, '', base ? `${base}/` : '/');
@@ -205,6 +212,26 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
               className="input"
             />
           </div>
+
+          {tab === 'login' && mfaRequired && (
+            <div>
+              <label htmlFor="totp_code" style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.3rem' }}>
+                Authenticator or Recovery Code
+              </label>
+              <input
+                id="totp_code"
+                name="totp_code"
+                type="text"
+                autoFocus
+                required
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                placeholder="6-digit code or XXXX-XXXX"
+                className="input"
+                style={{ fontFamily: 'monospace', letterSpacing: '0.1em' }}
+              />
+            </div>
+          )}
 
           {tab === 'register' && (
             <div>

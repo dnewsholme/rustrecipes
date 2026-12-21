@@ -174,10 +174,14 @@ export const api = {
     return request<AuthState>('/auth/me');
   },
 
-  async login(email: string, password: string):Promise<{ success: boolean; user: { id: string; email: string; is_admin: boolean } }> {
+  async login(
+    email: string,
+    password: string,
+    totp_code?: string
+  ): Promise<{ success: boolean; mfa_required?: boolean; user?: { id: string; email: string; is_admin: boolean } }> {
     return request('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, totp_code: totp_code || undefined }),
     });
   },
 
@@ -786,6 +790,28 @@ export const api = {
   async unlinkAccount(id: string): Promise<void> {
     await request<void>(`/user/linked-accounts/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  async getMfaStatus(): Promise<{ enabled: boolean; recovery_codes_remaining: number }> {
+    return request('/user/mfa/status');
+  },
+
+  async setupMfa(): Promise<{ secret: string; otpauth_url: string; qr_data_url: string }> {
+    return request('/user/mfa/setup', { method: 'POST' });
+  },
+
+  async enableMfa(code: string): Promise<{ enabled: boolean; recovery_codes: string[] }> {
+    return request('/user/mfa/enable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+
+  async disableMfa(code: string): Promise<{ enabled: boolean }> {
+    return request('/user/mfa/disable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
     });
   },
 

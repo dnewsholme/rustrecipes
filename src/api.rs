@@ -204,6 +204,10 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/user/linked-accounts", get(list_linked_accounts_api))
         .route("/user/linked-accounts/{id}", delete(unlink_account_api))
+        .route("/user/mfa/status", get(mfa_status_api))
+        .route("/user/mfa/setup", post(mfa_setup_api))
+        .route("/user/mfa/enable", post(mfa_enable_api))
+        .route("/user/mfa/disable", post(mfa_disable_api))
         .route("/tags", get(list_tags_api))
         .route("/tags/rename", post(rename_tag_api))
         .route("/tags/delete", post(delete_tag_api))
@@ -1910,6 +1914,7 @@ async fn delete_meal_plan_item(
 pub struct LoginPayload {
     pub email: String,
     pub password: String,
+    pub totp_code: Option<String>,
 }
 
 pub async fn api_login(
@@ -1929,6 +1934,26 @@ pub async fn api_login(
     info!("API login attempt for email: {}", email_lookup);
     if !bcrypt::verify(&payload.password, &user.password_hash).unwrap_or(false) {
         return Err(ApiError::Unauthorized);
+    }
+
+    if let Some(mfa_rec) = storage::get_user_mfa(&user.id)
+        && mfa_rec.enabled
+    {
+        let code = payload.totp_code.as_deref().unwrap_or("").trim();
+        if code.is_empty() {
+            return Ok((
+                jar,
+                Json(serde_json::json!({
+                    "success": false,
+                    "mfa_required": true,
+                })),
+            ));
+        }
+        let valid_totp = crate::mfa::verify_totp_code(&mfa_rec.totp_secret, &user.email, code);
+        let valid_recovery = !valid_totp && storage::consume_recovery_code(&user.id, code);
+        if !valid_totp && !valid_recovery {
+            return Err(ApiError::Unauthorized);
+        }
     }
 
     let cookie_path = if state.app_base.is_empty() {
@@ -3703,6 +3728,123 @@ async fn list_linked_accounts_api(
         "oidc_provider_name": eff_oidc.map(|o| o.provider_name).unwrap_or_else(|| "OIDC".to_string()),
         "google_enabled": state.google_oauth.is_some(),
     })))
+}
+
+#[derive(Deserialize)]
+struct MfaCodePayload {
+    code: String,
+}
+
+async fn mfa_status_api(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let (enabled, remaining) = blocking(move || match storage::get_user_mfa(&uid) {
+        Some(rec) => (rec.enabled, rec.recovery_codes.len()),
+        None => (false, 0),
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "enabled": enabled,
+        "recovery_codes_remaining": remaining,
+    })))
+}
+
+async fn mfa_setup_api(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let email = blocking({
+        let uid = uid.clone();
+        move || {
+            storage::find_user_by_id(&uid)
+                .map(|u| u.email)
+                .unwrap_or(uid)
+        }
+    })
+    .await?;
+    let issuer = storage::get_setting("site_title")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "RustRecipes".to_string());
+    let secret = crate::mfa::generate_secret_base32();
+    let totp = crate::mfa::build_totp(&secret, &email, &issuer).map_err(ApiError::Internal)?;
+    let otpauth_url = totp.get_url();
+    let qr_data_url = crate::mfa::qr_data_url(&totp).map_err(ApiError::Internal)?;
+    let secret_save = secret.clone();
+    blocking(move || storage::save_user_mfa_pending(&uid, &secret_save))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to save pending MFA secret: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "secret": secret,
+        "otpauth_url": otpauth_url,
+        "qr_data_url": qr_data_url,
+    })))
+}
+
+async fn mfa_enable_api(
+    user: CurrentUser,
+    Json(payload): Json<MfaCodePayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let (rec, email) = blocking({
+        let uid = uid.clone();
+        move || {
+            let rec = storage::get_user_mfa(&uid);
+            let email = storage::find_user_by_id(&uid)
+                .map(|u| u.email)
+                .unwrap_or(uid);
+            (rec, email)
+        }
+    })
+    .await?;
+    let Some(rec) = rec else {
+        return Err(bad_request("Start MFA setup first."));
+    };
+    if !crate::mfa::verify_totp_code(&rec.totp_secret, &email, &payload.code) {
+        return Err(bad_request("Invalid 6-digit authenticator code."));
+    }
+    let (plain, hashed) = crate::mfa::generate_recovery_codes();
+    blocking(move || storage::enable_user_mfa(&uid, &hashed))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to enable MFA: {e}")))?;
+    info!("User {} enabled TOTP MFA", email);
+    Ok(Json(serde_json::json!({
+        "enabled": true,
+        "recovery_codes": plain,
+    })))
+}
+
+async fn mfa_disable_api(
+    user: CurrentUser,
+    Json(payload): Json<MfaCodePayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let (rec, email) = blocking({
+        let uid = uid.clone();
+        move || {
+            let rec = storage::get_user_mfa(&uid);
+            let email = storage::find_user_by_id(&uid)
+                .map(|u| u.email)
+                .unwrap_or(uid);
+            (rec, email)
+        }
+    })
+    .await?;
+    let Some(rec) = rec else {
+        return Ok(Json(serde_json::json!({ "enabled": false })));
+    };
+    let code = payload.code.trim().to_string();
+    let valid_totp = crate::mfa::verify_totp_code(&rec.totp_secret, &email, &code);
+    let uid_consume = uid.clone();
+    let valid_recovery = if valid_totp {
+        false
+    } else {
+        blocking(move || storage::consume_recovery_code(&uid_consume, &code)).await?
+    };
+    if !valid_totp && !valid_recovery {
+        return Err(bad_request("Invalid authenticator or recovery code."));
+    }
+    blocking(move || storage::disable_user_mfa(&uid))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to disable MFA: {e}")))?;
+    info!("User {} disabled TOTP MFA", email);
+    Ok(Json(serde_json::json!({ "enabled": false })))
 }
 
 async fn unlink_account_api(

@@ -60,8 +60,15 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [userDirectory, setUserDirectory] = useState<Array<{ id: string; email: string }>>([]);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // OAuth Grants & Linked Accounts
+  // OAuth Grants & Linked Accounts & MFA
   const [oauthGrants, setOauthGrants] = useState<any[]>([]);
+  const [mfaEnabled, setMfaEnabled] = useState(false);
+  const [mfaRecoveryRemaining, setMfaRecoveryRemaining] = useState(0);
+  const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauth_url: string; qr_data_url: string } | null>(null);
+  const [mfaCodeInput, setMfaCodeInput] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
+  const [mfaNewRecoveryCodes, setMfaNewRecoveryCodes] = useState<string[] | null>(null);
+  const [mfaBusy, setMfaBusy] = useState(false);
   const [linkedAccounts, setLinkedAccounts] = useState<
     Array<{ id: string; provider: string; provider_email: string; linked_at: number }>
   >([]);
@@ -125,6 +132,12 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     if (auth.user) {
       loadHousehold();
       loadLinkedAccounts();
+      api.getMfaStatus()
+        .then((res) => {
+          setMfaEnabled(res.enabled);
+          setMfaRecoveryRemaining(res.recovery_codes_remaining || 0);
+        })
+        .catch(() => {});
       api.listUserDirectory().then((res) => setUserDirectory(res.users || [])).catch(() => {});
       fetch(`${getAppBase()}/auth/oauth/grants`)
         .then((r) => (r.ok ? r.json() : { grants: [] }))
@@ -884,6 +897,181 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             <button type="button" id="manage-passkeys-btn" onClick={onOpenPasskeys} className="btn btn-secondary btn-sm">
               <KeyRound size={14} /> Manage Passkeys
             </button>
+          </div>
+
+          {/* Two-Factor Authentication (TOTP MFA) */}
+          <div id="mfa-settings-section" style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'grid', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <span>Two-Factor Authentication (MFA)</span>
+                  <span className={`badge ${mfaEnabled ? 'badge-success' : ''}`} style={{ fontSize: '0.7rem' }}>
+                    {mfaEnabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                  {mfaEnabled
+                    ? `Protected with an authenticator app (${mfaRecoveryRemaining} recovery codes remaining).`
+                    : 'Add an authenticator app (Bitwarden, 1Password, Authy, Google Authenticator) for extra sign-in security.'}
+                </div>
+              </div>
+              {!mfaEnabled && !mfaSetup && (
+                <button
+                  type="button"
+                  id="setup-mfa-btn"
+                  disabled={mfaBusy}
+                  className="btn btn-secondary btn-sm"
+                  onClick={async () => {
+                    setMfaBusy(true);
+                    setMfaNewRecoveryCodes(null);
+                    try {
+                      const data = await api.setupMfa();
+                      setMfaSetup(data);
+                    } catch (err: any) {
+                      showNotice('err', err.message || 'Failed to start MFA setup.');
+                    } finally {
+                      setMfaBusy(false);
+                    }
+                  }}
+                >
+                  Set Up Authenticator
+                </button>
+              )}
+            </div>
+
+            {mfaSetup && !mfaEnabled && (
+              <div style={{ padding: '1rem', borderRadius: '10px', background: 'var(--bg-primary)', border: '1px solid var(--border)', display: 'grid', gap: '0.75rem' }}>
+                <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                  1. Scan this QR code with your authenticator app (or copy the secret key below):
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+                  <img
+                    src={mfaSetup.qr_data_url}
+                    alt="MFA QR Code"
+                    style={{ width: 160, height: 160, borderRadius: '8px', background: '#fff', padding: '6px' }}
+                  />
+                  <div style={{ display: 'grid', gap: '0.4rem', minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Manual Secret Key:</div>
+                    <code style={{ padding: '0.4rem 0.6rem', borderRadius: '6px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', wordBreak: 'break-all', fontSize: '0.82rem' }}>
+                      {mfaSetup.secret}
+                    </code>
+                  </div>
+                </div>
+                <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                  2. Enter the 6-digit code from your app to activate MFA:
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <input
+                    id="mfa-verify-code-input"
+                    type="text"
+                    className="input"
+                    value={mfaCodeInput}
+                    onChange={(e) => setMfaCodeInput(e.target.value)}
+                    placeholder="123456"
+                    style={{ width: 140, fontFamily: 'monospace', letterSpacing: '0.12em' }}
+                  />
+                  <button
+                    type="button"
+                    id="mfa-enable-btn"
+                    className="btn btn-primary btn-sm"
+                    disabled={mfaBusy}
+                    onClick={async () => {
+                      setMfaBusy(true);
+                      try {
+                        const res = await api.enableMfa(mfaCodeInput.trim());
+                        setMfaEnabled(true);
+                        setMfaSetup(null);
+                        setMfaCodeInput('');
+                        setMfaNewRecoveryCodes(res.recovery_codes);
+                        setMfaRecoveryRemaining(res.recovery_codes.length);
+                        showNotice('ok', 'Two-factor authentication enabled! Save your recovery codes.');
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Invalid verification code.');
+                      } finally {
+                        setMfaBusy(false);
+                      }
+                    }}
+                  >
+                    Verify &amp; Enable
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setMfaSetup(null);
+                      setMfaCodeInput('');
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mfaNewRecoveryCodes && (
+              <div style={{ padding: '1rem', borderRadius: '10px', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.35)', display: 'grid', gap: '0.55rem' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Save your one-time recovery codes!</div>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                  Each code can be used once if you lose access to your authenticator app. They will not be shown again.
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.4rem' }}>
+                  {mfaNewRecoveryCodes.map((c) => (
+                    <code key={c} style={{ padding: '0.35rem 0.5rem', borderRadius: '6px', background: 'var(--bg-primary)', border: '1px solid var(--border)', textAlign: 'center', fontWeight: 600 }}>
+                      {c}
+                    </code>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: 'fit-content' }}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(mfaNewRecoveryCodes.join('\n')).catch(() => {});
+                    showNotice('ok', 'Recovery codes copied to clipboard.');
+                  }}
+                >
+                  <Copy size={14} /> Copy Codes
+                </button>
+              </div>
+            )}
+
+            {mfaEnabled && (
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  id="mfa-disable-code-input"
+                  type="text"
+                  className="input"
+                  value={mfaDisableCode}
+                  onChange={(e) => setMfaDisableCode(e.target.value)}
+                  placeholder="Enter 6-digit or recovery code"
+                  style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 260 }}
+                />
+                <button
+                  type="button"
+                  id="disable-mfa-btn"
+                  className="btn btn-ghost btn-sm"
+                  style={{ color: 'var(--danger)' }}
+                  disabled={mfaBusy}
+                  onClick={async () => {
+                    setMfaBusy(true);
+                    try {
+                      await api.disableMfa(mfaDisableCode.trim());
+                      setMfaEnabled(false);
+                      setMfaDisableCode('');
+                      setMfaNewRecoveryCodes(null);
+                      setMfaRecoveryRemaining(0);
+                      showNotice('ok', 'Two-factor authentication disabled.');
+                    } catch (err: any) {
+                      showNotice('err', err.message || 'Invalid code.');
+                    } finally {
+                      setMfaBusy(false);
+                    }
+                  }}
+                >
+                  Disable MFA
+                </button>
+              </div>
+            )}
           </div>
 
           <div style={rowStyle}>

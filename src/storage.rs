@@ -363,6 +363,18 @@ pub fn db_init(
         [],
     )?;
 
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_mfa (
+            user_id TEXT PRIMARY KEY,
+            totp_secret TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            recovery_codes_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     // #6 Shared households for meal plan & shopping list
     conn.execute(
         "CREATE TABLE IF NOT EXISTS households (
@@ -4264,6 +4276,88 @@ pub fn unlink_account(user_id: &str, account_id: &str) -> Result<usize, std::io:
         rusqlite::params![account_id, user_id],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+#[derive(Clone, Debug)]
+pub struct UserMfaRecord {
+    #[allow(dead_code)]
+    pub user_id: String,
+    pub totp_secret: String,
+    pub enabled: bool,
+    pub recovery_codes: Vec<String>,
+}
+
+pub fn get_user_mfa(user_id: &str) -> Option<UserMfaRecord> {
+    let conn = open_db().ok()?;
+    conn.query_row(
+        "SELECT user_id, totp_secret, enabled, recovery_codes_json FROM user_mfa WHERE user_id = ?1",
+        [user_id],
+        |row| {
+            let raw_codes: String = row.get(3)?;
+            let recovery_codes: Vec<String> = serde_json::from_str(&raw_codes).unwrap_or_default();
+            Ok(UserMfaRecord {
+                user_id: row.get(0)?,
+                totp_secret: row.get(1)?,
+                enabled: row.get::<_, i64>(2)? != 0,
+                recovery_codes,
+            })
+        },
+    )
+    .ok()
+}
+
+pub fn save_user_mfa_pending(user_id: &str, totp_secret: &str) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT INTO user_mfa (user_id, totp_secret, enabled, recovery_codes_json, created_at) \
+         VALUES (?1, ?2, 0, '[]', ?3) \
+         ON CONFLICT(user_id) DO UPDATE SET totp_secret = excluded.totp_secret, enabled = 0, recovery_codes_json = '[]', created_at = excluded.created_at",
+        rusqlite::params![user_id, totp_secret, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(())
+}
+
+pub fn enable_user_mfa(
+    user_id: &str,
+    recovery_codes_hashed: &[String],
+) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let json = serde_json::to_string(recovery_codes_hashed).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "UPDATE user_mfa SET enabled = 1, recovery_codes_json = ?1 WHERE user_id = ?2",
+        rusqlite::params![&json, user_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(())
+}
+
+pub fn disable_user_mfa(user_id: &str) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute("DELETE FROM user_mfa WHERE user_id = ?1", [user_id])
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(())
+}
+
+pub fn consume_recovery_code(user_id: &str, code: &str) -> bool {
+    let Some(mut rec) = get_user_mfa(user_id) else {
+        return false;
+    };
+    let target_hash = crate::mfa::hash_recovery_code(code);
+    if let Some(pos) = rec.recovery_codes.iter().position(|h| h == &target_hash) {
+        rec.recovery_codes.remove(pos);
+        if let Ok(conn) = open_db() {
+            let json =
+                serde_json::to_string(&rec.recovery_codes).unwrap_or_else(|_| "[]".to_string());
+            let _ = conn.execute(
+                "UPDATE user_mfa SET recovery_codes_json = ?1 WHERE user_id = ?2",
+                rusqlite::params![&json, user_id],
+            );
+        }
+        return true;
+    }
+    false
 }
 
 // ===========================================================================

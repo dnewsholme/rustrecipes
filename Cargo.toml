@@ -38,6 +38,7 @@ webauthn-rs = "0.5.5"
 url = "2.5.8"
 sha2 = "0.10.9"
 lettre = { version = "0.11", default-features = false, features = ["builder", "tokio1-rustls-tls", "smtp-transport", "hostname"] }
+totp-rs = { version = "5", features = ["gen_secret", "otpauth", "qr"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
