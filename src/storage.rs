@@ -1342,6 +1342,31 @@ pub fn toggle_meal_plan_item(user_id: &str, recipe_id: &str) -> Result<usize, st
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
+pub fn is_meal_plan_item_checked(user_id: &str, recipe_id: &str) -> Option<bool> {
+    let conn = open_db().ok()?;
+    let checked: i64 = conn
+        .query_row(
+            "SELECT checked FROM meal_plans WHERE user_id = ?1 AND recipe_id = ?2",
+            rusqlite::params![user_id, recipe_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    Some(checked != 0)
+}
+
+pub fn has_recent_auto_cook_log(recipe_id: &str, user_id: &str, within_secs: i64) -> bool {
+    let Ok(conn) = open_db() else {
+        return false;
+    };
+    let cutoff = unix_now_secs() - within_secs;
+    conn.query_row(
+        "SELECT 1 FROM recipe_cook_log WHERE recipe_id = ?1 AND user_id = ?2 AND note = 'Marked as made from meal plan' AND made_at >= ?3 LIMIT 1",
+        rusqlite::params![recipe_id, user_id, cutoff],
+        |_| Ok(true),
+    )
+    .unwrap_or(false)
+}
+
 pub fn delete_meal_plan_item(user_id: &str, recipe_id: &str) -> Result<usize, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
@@ -2944,6 +2969,7 @@ pub fn add_cook_log(
         rusqlite::params![&id, recipe_id, user_id, clamped_rating, &clean_note, now],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    bump_recipes_version();
     Ok(CookLogEntry {
         id,
         recipe_id: recipe_id.to_string(),

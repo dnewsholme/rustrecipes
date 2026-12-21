@@ -1784,9 +1784,21 @@ async fn toggle_meal_plan(
     );
     let scope_id = storage::resolve_household_scope(&user.id);
     let rid = payload.recipe_id;
-    let updated = blocking(move || storage::toggle_meal_plan_item(&scope_id, &rid))
-        .await?
-        .map_err(|e| ApiError::Internal(format!("failed to toggle meal plan: {e:?}")))?;
+    let uid = user.id.clone();
+    let updated = blocking(move || {
+        let count = storage::toggle_meal_plan_item(&scope_id, &rid)?;
+        if count > 0
+            && !rid.starts_with("manual:")
+            && storage::is_meal_plan_item_checked(&scope_id, &rid) == Some(true)
+            && storage::read_recipe(&rid).is_some()
+            && !storage::has_recent_auto_cook_log(&rid, &uid, 12 * 3600)
+        {
+            let _ = storage::add_cook_log(&rid, &uid, None, "Marked as made from meal plan");
+        }
+        Ok::<usize, std::io::Error>(count)
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(format!("failed to toggle meal plan: {e:?}")))?;
     if updated == 0 {
         return Err(ApiError::NotFound);
     }
@@ -4750,6 +4762,7 @@ mod tests {
         assert_eq!(clients_res.status(), StatusCode::OK);
 
         let act_res = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/admin/mcp/activity")
@@ -4766,6 +4779,44 @@ mod tests {
             act_json["entries"][0]["user_email"]
                 .as_str()
                 .is_some_and(|s| s.contains('@'))
+        );
+
+        // Checking off a meal plan item automatically creates a cook log entry
+        let add_mp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/meal-plan")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"recipe_ids":["feat-r1"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add_mp.status(), StatusCode::NO_CONTENT);
+
+        let toggle_mp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/meal-plan/toggle")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"recipe_id":"feat-r1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(toggle_mp.status(), StatusCode::NO_CONTENT);
+
+        let logs_after_toggle = storage::list_cook_logs("feat-r1", &admin.id);
+        assert!(
+            logs_after_toggle
+                .iter()
+                .any(|e| e.note == "Marked as made from meal plan")
         );
     }
 
