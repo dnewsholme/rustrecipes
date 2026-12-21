@@ -2,6 +2,7 @@
 #![allow(clippy::collapsible_if)]
 mod api;
 mod conversions;
+mod email;
 mod importer;
 mod jobs;
 mod logs;
@@ -744,6 +745,7 @@ async fn register_submit(
         )
             .into_response();
     }
+    email::send_welcome_email_bg(&new_user.email, state.app_base);
 
     let cookie_path = if state.app_base.is_empty() {
         "/"
@@ -1014,6 +1016,7 @@ async fn login_google_callback(
                 is_admin: false,
             };
             let _ = storage::save_user(&new_user);
+            email::send_welcome_email_bg(&new_user.email, state.app_base);
             new_user
         }
     };
@@ -1560,6 +1563,7 @@ async fn login_oidc_callback(
                 is_admin: should_be_admin,
             };
             let _ = storage::save_user(&new_user);
+            email::send_welcome_email_bg(&new_user.email, state.app_base);
             new_user
         }
     };

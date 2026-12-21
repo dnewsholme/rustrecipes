@@ -2265,6 +2265,7 @@ pub struct AdminCreateUserPayload {
 }
 
 pub async fn admin_create_user(
+    State(state): State<AppState>,
     user: CurrentUser,
     Json(payload): Json<AdminCreateUserPayload>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
@@ -2304,6 +2305,7 @@ pub async fn admin_create_user(
     blocking(move || storage::save_user(&created))
         .await?
         .map_err(|e| ApiError::Internal(format!("Failed to create user: {e}")))?;
+    crate::email::send_welcome_email_bg(&new_user.email, state.app_base);
     info!(
         "Admin {} created user {} (is_admin={})",
         user.id, new_user.email, new_user.is_admin
