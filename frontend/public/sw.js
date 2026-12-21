@@ -1,5 +1,6 @@
 // RustRecipes Service Worker for Mobile PWA
-const CACHE_NAME = 'rustrecipes-pwa-v3';
+const CACHE_NAME = 'rustrecipes-pwa-v4';
+const DATA_CACHE_NAME = 'rustrecipes-data-v1';
 const PRECACHE_URLS = [
   './',
   './favicon.svg',
@@ -19,27 +20,63 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys
+          .filter((key) => key !== CACHE_NAME && key !== DATA_CACHE_NAME)
+          .map((key) => caches.delete(key))
       );
     }).then(() => self.clients.claim())
   );
 });
 
+function isCacheableDataRequest(pathname) {
+  return (
+    pathname.includes('/api/v1/recipes') ||
+    pathname.includes('/api/v1/shopping-list') ||
+    pathname.includes('/api/v1/meal-plan') ||
+    pathname.includes('/api/v1/images/thumb/') ||
+    pathname.includes('/uploads/')
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Bypass cross-origin requests (external recipe images), API calls, uploads, and non-GET mutations
+  // Only handle same-origin GET requests
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin) {
+    return;
+  }
+
+  // Never cache auth, admin, or mutation endpoints
   if (
-    event.request.method !== 'GET' ||
-    url.origin !== self.location.origin ||
-    url.pathname.includes('/api/') ||
-    url.pathname.includes('/uploads/')
+    url.pathname.includes('/api/v1/auth') ||
+    url.pathname.includes('/api/v1/admin') ||
+    url.pathname.includes('/api/v1/user/')
   ) {
     return;
   }
 
-  // Network-first strategy: always prefer fresh assets and HTML when online,
-  // falling back to cached responses only when offline.
+  // Network-first with offline cache fallback for recipes, shopping list, meal plan, and thumbnails
+  if (isCacheableDataRequest(url.pathname)) {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const copy = networkResponse.clone();
+            caches.open(DATA_CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Skip other uncached API endpoints
+  if (url.pathname.includes('/api/')) {
+    return;
+  }
+
+  // Network-first for app shell & static assets
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {

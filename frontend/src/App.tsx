@@ -149,6 +149,33 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('theme') as 'dark' | 'light') || 'dark';
   });
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
+  const [sharedImportUrl, setSharedImportUrl] = useState('');
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e);
+    };
+    const onInstalled = () => setDeferredInstallPrompt(null);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('share_url') || params.get('share_text') || params.get('url') || '';
+    const match = raw.match(/https?:\/\/[^\s]+/);
+    if (match) {
+      setSharedImportUrl(match[0]);
+      setImportModalOpen(true);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
   const [prefs, setPrefs] = useState<UserPreferences>(() => {
     try {
       const cached = JSON.parse(localStorage.getItem('user_prefs_v1') || 'null');
@@ -1169,6 +1196,13 @@ export const App: React.FC = () => {
             setTheme={setTheme}
             prefs={prefs}
             setPrefs={setPrefs}
+            canInstallPwa={Boolean(deferredInstallPrompt)}
+            onInstallPwa={async () => {
+              if (!deferredInstallPrompt) return;
+              deferredInstallPrompt.prompt();
+              await deferredInstallPrompt.userChoice.catch(() => {});
+              setDeferredInstallPrompt(null);
+            }}
             onBack={() => navigateTo('recipes')}
             onOpenPasskeys={() => setPasskeysModalOpen(true)}
             onOpenApiTokens={() => setApiTokensModalOpen(true)}
@@ -1341,7 +1375,11 @@ export const App: React.FC = () => {
 
       {importModalOpen && (
         <ImportModal
-          onClose={() => setImportModalOpen(false)}
+          initialUrl={sharedImportUrl}
+          onClose={() => {
+            setImportModalOpen(false);
+            setSharedImportUrl('');
+          }}
           onImportSuccess={(recipe) => {
             setEditingRecipe(recipe);
             setSearchQuery('');

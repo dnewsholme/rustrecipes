@@ -4,13 +4,14 @@ import type { Recipe } from '../types';
 import { api } from '../api';
 
 interface ImportModalProps {
+  initialUrl?: string;
   onClose: () => void;
   onImportSuccess: (recipe: Recipe) => void;
 }
 
-export const ImportModal: React.FC<ImportModalProps> = ({ onClose, onImportSuccess }) => {
+export const ImportModal: React.FC<ImportModalProps> = ({ initialUrl = '', onClose, onImportSuccess }) => {
   const [tab, setTab] = useState<'url' | 'photo' | 'paprika'>('url');
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(initialUrl);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

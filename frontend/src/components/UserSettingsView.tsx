@@ -29,6 +29,8 @@ interface UserSettingsViewProps {
   setTheme: (t: 'dark' | 'light') => void;
   prefs: UserPreferences;
   setPrefs: (p: UserPreferences) => void;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   onBack: () => void;
   onOpenPasskeys: () => void;
   onOpenApiTokens: () => void;
@@ -40,6 +42,8 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   setTheme,
   prefs,
   setPrefs,
+  canInstallPwa = false,
+  onInstallPwa,
   onBack,
   onOpenPasskeys,
   onOpenApiTokens,
@@ -334,6 +338,25 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </button>
         </div>
+
+        {canInstallPwa && onInstallPwa && (
+          <div style={rowStyle}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Install App</div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Install this app to your home screen for offline access and launcher search.
+              </div>
+            </div>
+            <button
+              type="button"
+              id="install-pwa-btn"
+              onClick={onInstallPwa}
+              className="btn btn-primary btn-sm"
+            >
+              <Download size={15} /> Install App
+            </button>
+          </div>
+        )}
 
         <div style={rowStyle}>
           <div>
