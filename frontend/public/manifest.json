@@ -1,4 +1,5 @@
 {
+  "id": "./",
   "name": "RustRecipes",
   "short_name": "RustRecipes",
   "description": "Fast, modern recipe manager with unit conversions, scaling, and timers.",
