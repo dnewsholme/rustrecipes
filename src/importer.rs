@@ -303,12 +303,22 @@ pub async fn list_gemini_models() -> Result<Vec<GeminiModelInfo>, String> {
     Ok(models)
 }
 
+fn supports_thinking_level(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    m.starts_with("gemini-4")
+        || m.starts_with("gemini-3")
+        || m.contains("helium")
+        || m.contains("hydrogen")
+        || m.contains("carbon")
+        || m.contains("neon")
+}
+
 pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String, String> {
     let api_key = get_gemini_api_key()
         .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
     let model = model_override
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| crate::storage::get_setting("gemini_model").filter(|s| !s.trim().is_empty()))
         .or_else(|| {
             std::env::var("GEMINI_MODEL")
@@ -321,15 +331,22 @@ pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String,
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
         model
     );
-    let body = serde_json::json!({
+    let base_body = serde_json::json!({
         "contents": [{ "parts": [{ "text": "Reply with OK" }] }]
     });
+    let mut body = base_body.clone();
+    let used_thinking = supports_thinking_level(&model);
+    if used_thinking {
+        body["generationConfig"] = serde_json::json!({
+            "thinkingConfig": { "thinkingLevel": "LOW" }
+        });
+    }
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
-    let resp = client
+    let mut resp = client
         .post(&url)
         .header("x-goog-api-key", &api_key)
         .json(&body)
@@ -337,16 +354,44 @@ pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String,
         .await
         .map_err(|e| {
             if e.is_timeout() {
-                format!("Gemini request timed out after 30s for '{model}'")
+                format!("Gemini request timed out after 60s for '{model}'")
             } else {
                 format!("Gemini request failed for '{model}': {e}")
             }
         })?;
-    let status = resp.status();
+    let mut status = resp.status();
+    let mut text = if status.is_success() {
+        String::new()
+    } else {
+        resp.text().await.unwrap_or_default()
+    };
+    if used_thinking
+        && status == reqwest::StatusCode::BAD_REQUEST
+        && text.to_ascii_lowercase().contains("thinking")
+    {
+        resp = client
+            .post(&url)
+            .header("x-goog-api-key", &api_key)
+            .json(&base_body)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    format!("Gemini request timed out after 60s for '{model}'")
+                } else {
+                    format!("Gemini request failed for '{model}': {e}")
+                }
+            })?;
+        status = resp.status();
+        text = if status.is_success() {
+            String::new()
+        } else {
+            resp.text().await.unwrap_or_default()
+        };
+    }
     if status.is_success() {
         Ok(format!("Gemini API key valid (model: {model})"))
     } else {
-        let text = resp.text().await.unwrap_or_default();
         let preview: String = text.chars().take(200).collect();
         Err(format!(
             "Gemini '{model}' returned HTTP {status}: {preview}"
@@ -767,7 +812,10 @@ async fn call_gemini_api(
     api_key: &str,
     parts: Vec<serde_json::Value>,
 ) -> Result<GeminiRecipe, ImportError> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| ImportError::AiFailed(format!("Failed to build HTTP client: {e}")))?;
     let custom_model = crate::storage::get_setting("gemini_model")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
@@ -792,7 +840,7 @@ async fn call_gemini_api(
         }
     }
 
-    let body = serde_json::json!({
+    let base_body = serde_json::json!({
         "contents": [{
             "parts": parts
         }],
@@ -808,6 +856,12 @@ async fn call_gemini_api(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
             model
         );
+        let mut body = base_body.clone();
+        let mut use_thinking_level = supports_thinking_level(model);
+        if use_thinking_level {
+            body["generationConfig"]["thinkingConfig"] =
+                serde_json::json!({ "thinkingLevel": "LOW" });
+        }
 
         for attempt in 0..2 {
             if attempt > 0 {
@@ -844,6 +898,14 @@ async fn call_gemini_api(
             if !status.is_success() {
                 let error_status = res_json["error"]["status"].as_str().unwrap_or("");
                 let error_message = res_json["error"]["message"].as_str().unwrap_or("");
+                if use_thinking_level
+                    && status == reqwest::StatusCode::BAD_REQUEST
+                    && error_message.to_ascii_lowercase().contains("thinking")
+                {
+                    body = base_body.clone();
+                    use_thinking_level = false;
+                    continue;
+                }
 
                 if error_status == "RESOURCE_EXHAUSTED" || status == StatusCode::TOO_MANY_REQUESTS {
                     last_error_msg = format!("Rate limit reached: {error_message}");
@@ -1405,5 +1467,15 @@ mod tests {
         assert_eq!(imported.len(), 1);
         assert_eq!(imported[0].title, "Paprika Test Soup");
         assert_eq!(imported[0].ingredients.len(), 2);
+    }
+
+    #[test]
+    fn test_supports_thinking_level() {
+        assert!(supports_thinking_level("gemini-4-helium"));
+        assert!(supports_thinking_level("gemini-4-hydrogen"));
+        assert!(supports_thinking_level("gemini-3.8-flash"));
+        assert!(supports_thinking_level("gemini-helium"));
+        assert!(!supports_thinking_level("gemini-2.5-flash"));
+        assert!(!supports_thinking_level("gemini-flash-latest"));
     }
 }
