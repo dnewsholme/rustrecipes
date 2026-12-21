@@ -316,10 +316,38 @@ pub fn db_init(
         "CREATE TABLE IF NOT EXISTS user_preferences (
             user_id TEXT PRIMARY KEY,
             default_unit TEXT NOT NULL DEFAULT 'original',
+            default_temp TEXT NOT NULL DEFAULT 'original',
+            default_recipe_public INTEGER NOT NULL DEFAULT 1,
+            auto_wakelock_cook INTEGER NOT NULL DEFAULT 1,
+            auto_bakers_mode INTEGER NOT NULL DEFAULT 0,
+            timer_sound INTEGER NOT NULL DEFAULT 1,
+            shopping_group_by_aisle INTEGER NOT NULL DEFAULT 1,
+            excluded_pantry TEXT NOT NULL DEFAULT '',
+            week_starts_on TEXT NOT NULL DEFAULT 'monday',
+            default_sort TEXT NOT NULL DEFAULT 'default',
+            default_filter_tab TEXT NOT NULL DEFAULT 'all',
+            show_featured_hero INTEGER NOT NULL DEFAULT 1,
+            email_notifications INTEGER NOT NULL DEFAULT 1,
             updated_at INTEGER NOT NULL DEFAULT 0
         )",
         [],
     )?;
+    for col_sql in [
+        "ALTER TABLE user_preferences ADD COLUMN default_temp TEXT NOT NULL DEFAULT 'original'",
+        "ALTER TABLE user_preferences ADD COLUMN default_recipe_public INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE user_preferences ADD COLUMN auto_wakelock_cook INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE user_preferences ADD COLUMN auto_bakers_mode INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE user_preferences ADD COLUMN timer_sound INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE user_preferences ADD COLUMN shopping_group_by_aisle INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE user_preferences ADD COLUMN excluded_pantry TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_preferences ADD COLUMN week_starts_on TEXT NOT NULL DEFAULT 'monday'",
+        "ALTER TABLE user_preferences ADD COLUMN default_sort TEXT NOT NULL DEFAULT 'default'",
+        "ALTER TABLE user_preferences ADD COLUMN default_filter_tab TEXT NOT NULL DEFAULT 'all'",
+        "ALTER TABLE user_preferences ADD COLUMN show_featured_hero INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE user_preferences ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 1",
+    ] {
+        let _ = conn.execute(col_sql, []);
+    }
 
     // #6 Shared households for meal plan & shopping list
     conn.execute(
@@ -3910,52 +3938,194 @@ pub fn remove_household_member(
     Ok(get_user_household(actor_user_id))
 }
 
+fn pref_true() -> bool {
+    true
+}
+fn pref_unit_default() -> String {
+    "original".to_string()
+}
+fn pref_week_default() -> String {
+    "monday".to_string()
+}
+fn pref_sort_default() -> String {
+    "default".to_string()
+}
+fn pref_tab_default() -> String {
+    "all".to_string()
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct UserPreferences {
+    #[serde(default = "pref_unit_default")]
     pub default_unit: String,
+    #[serde(default = "pref_unit_default")]
+    pub default_temp: String,
+    #[serde(default = "pref_true")]
+    pub default_recipe_public: bool,
+    #[serde(default = "pref_true")]
+    pub auto_wakelock_cook: bool,
+    #[serde(default)]
+    pub auto_bakers_mode: bool,
+    #[serde(default = "pref_true")]
+    pub timer_sound: bool,
+    #[serde(default = "pref_true")]
+    pub shopping_group_by_aisle: bool,
+    #[serde(default)]
+    pub excluded_pantry: String,
+    #[serde(default = "pref_week_default")]
+    pub week_starts_on: String,
+    #[serde(default = "pref_sort_default")]
+    pub default_sort: String,
+    #[serde(default = "pref_tab_default")]
+    pub default_filter_tab: String,
+    #[serde(default = "pref_true")]
+    pub show_featured_hero: bool,
+    #[serde(default = "pref_true")]
+    pub email_notifications: bool,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            default_unit: "original".to_string(),
+            default_temp: "original".to_string(),
+            default_recipe_public: true,
+            auto_wakelock_cook: true,
+            auto_bakers_mode: false,
+            timer_sound: true,
+            shopping_group_by_aisle: true,
+            excluded_pantry: String::new(),
+            week_starts_on: "monday".to_string(),
+            default_sort: "default".to_string(),
+            default_filter_tab: "all".to_string(),
+            show_featured_hero: true,
+            email_notifications: true,
+        }
+    }
 }
 
 pub fn get_user_preferences(user_id: &str) -> UserPreferences {
     let conn = match open_db() {
         Ok(c) => c,
-        Err(_) => {
-            return UserPreferences {
-                default_unit: "original".to_string(),
-            };
-        }
+        Err(_) => return UserPreferences::default(),
     };
-    let default_unit = conn
-        .query_row(
-            "SELECT default_unit FROM user_preferences WHERE user_id = ?1",
-            [user_id],
-            |row| row.get::<_, String>(0),
-        )
-        .unwrap_or_else(|_| "original".to_string());
-    UserPreferences { default_unit }
+    conn.query_row(
+        "SELECT default_unit, default_temp, default_recipe_public, auto_wakelock_cook, \
+                auto_bakers_mode, timer_sound, shopping_group_by_aisle, excluded_pantry, \
+                week_starts_on, default_sort, default_filter_tab, show_featured_hero, \
+                email_notifications \
+         FROM user_preferences WHERE user_id = ?1",
+        [user_id],
+        |row| {
+            Ok(UserPreferences {
+                default_unit: row.get(0)?,
+                default_temp: row.get(1)?,
+                default_recipe_public: row.get::<_, i64>(2)? != 0,
+                auto_wakelock_cook: row.get::<_, i64>(3)? != 0,
+                auto_bakers_mode: row.get::<_, i64>(4)? != 0,
+                timer_sound: row.get::<_, i64>(5)? != 0,
+                shopping_group_by_aisle: row.get::<_, i64>(6)? != 0,
+                excluded_pantry: row.get(7)?,
+                week_starts_on: row.get(8)?,
+                default_sort: row.get(9)?,
+                default_filter_tab: row.get(10)?,
+                show_featured_hero: row.get::<_, i64>(11)? != 0,
+                email_notifications: row.get::<_, i64>(12)? != 0,
+            })
+        },
+    )
+    .unwrap_or_default()
 }
 
 pub fn save_user_preferences(
     user_id: &str,
-    default_unit: &str,
+    prefs: &UserPreferences,
 ) -> Result<UserPreferences, std::io::Error> {
-    let normalized = match default_unit.trim().to_lowercase().as_str() {
-        "metric" => "metric",
-        "imperial" => "imperial",
-        _ => "original",
+    let normalized = UserPreferences {
+        default_unit: match prefs.default_unit.trim().to_lowercase().as_str() {
+            "metric" => "metric",
+            "imperial" => "imperial",
+            _ => "original",
+        }
+        .to_string(),
+        default_temp: match prefs.default_temp.trim().to_lowercase().as_str() {
+            "c" => "c",
+            "f" => "f",
+            _ => "original",
+        }
+        .to_string(),
+        default_recipe_public: prefs.default_recipe_public,
+        auto_wakelock_cook: prefs.auto_wakelock_cook,
+        auto_bakers_mode: prefs.auto_bakers_mode,
+        timer_sound: prefs.timer_sound,
+        shopping_group_by_aisle: prefs.shopping_group_by_aisle,
+        excluded_pantry: prefs.excluded_pantry.trim().to_string(),
+        week_starts_on: match prefs.week_starts_on.trim().to_lowercase().as_str() {
+            "sunday" => "sunday",
+            _ => "monday",
+        }
+        .to_string(),
+        default_sort: match prefs.default_sort.trim().to_lowercase().as_str() {
+            "recent" => "recent",
+            "least-recent" => "least-recent",
+            "rating" => "rating",
+            _ => "default",
+        }
+        .to_string(),
+        default_filter_tab: match prefs.default_filter_tab.trim().to_lowercase().as_str() {
+            "favorites" => "favorites",
+            "shared" => "shared",
+            _ => "all",
+        }
+        .to_string(),
+        show_featured_hero: prefs.show_featured_hero,
+        email_notifications: prefs.email_notifications,
     };
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let now = unix_now_secs();
     conn.execute(
-        "INSERT INTO user_preferences (user_id, default_unit, updated_at) \
-         VALUES (?1, ?2, ?3) \
-         ON CONFLICT(user_id) DO UPDATE SET default_unit = excluded.default_unit, updated_at = excluded.updated_at",
-        rusqlite::params![user_id, normalized, now],
+        "INSERT INTO user_preferences ( \
+            user_id, default_unit, default_temp, default_recipe_public, auto_wakelock_cook, \
+            auto_bakers_mode, timer_sound, shopping_group_by_aisle, excluded_pantry, \
+            week_starts_on, default_sort, default_filter_tab, show_featured_hero, \
+            email_notifications, updated_at \
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+         ON CONFLICT(user_id) DO UPDATE SET \
+            default_unit = excluded.default_unit, \
+            default_temp = excluded.default_temp, \
+            default_recipe_public = excluded.default_recipe_public, \
+            auto_wakelock_cook = excluded.auto_wakelock_cook, \
+            auto_bakers_mode = excluded.auto_bakers_mode, \
+            timer_sound = excluded.timer_sound, \
+            shopping_group_by_aisle = excluded.shopping_group_by_aisle, \
+            excluded_pantry = excluded.excluded_pantry, \
+            week_starts_on = excluded.week_starts_on, \
+            default_sort = excluded.default_sort, \
+            default_filter_tab = excluded.default_filter_tab, \
+            show_featured_hero = excluded.show_featured_hero, \
+            email_notifications = excluded.email_notifications, \
+            updated_at = excluded.updated_at",
+        rusqlite::params![
+            user_id,
+            &normalized.default_unit,
+            &normalized.default_temp,
+            normalized.default_recipe_public as i64,
+            normalized.auto_wakelock_cook as i64,
+            normalized.auto_bakers_mode as i64,
+            normalized.timer_sound as i64,
+            normalized.shopping_group_by_aisle as i64,
+            &normalized.excluded_pantry,
+            &normalized.week_starts_on,
+            &normalized.default_sort,
+            &normalized.default_filter_tab,
+            normalized.show_featured_hero as i64,
+            normalized.email_notifications as i64,
+            now,
+        ],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    Ok(UserPreferences {
-        default_unit: normalized.to_string(),
-    })
+    Ok(normalized)
 }
 
 // ===========================================================================

@@ -265,10 +265,52 @@ body {
 @media (max-width: 899px) {
   .main-content {
     padding: 1rem 0.75rem 5rem;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
   }
   .featured-hero {
     min-height: 230px;
   }
+}
+
+.admin-log-row {
+  display: grid;
+  grid-template-columns: 175px 62px 170px 1fr;
+  gap: 0.6rem;
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--border-color);
+  align-items: start;
+}
+
+.admin-log-meta {
+  display: contents;
+}
+
+@media (max-width: 899px) {
+  .admin-log-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .admin-log-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+  }
+}
+
+.admin-tab-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+html,
+body {
+  overflow-x: clip;
 }
 
 @media (min-width: 900px) {

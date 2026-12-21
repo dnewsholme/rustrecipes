@@ -281,3 +281,35 @@ export interface RecentCookLogEntry {
   note: string;
   made_at: number;
 }
+
+export interface UserPreferences {
+  default_unit: 'original' | 'metric' | 'imperial';
+  default_temp: 'original' | 'c' | 'f';
+  default_recipe_public: boolean;
+  auto_wakelock_cook: boolean;
+  auto_bakers_mode: boolean;
+  timer_sound: boolean;
+  shopping_group_by_aisle: boolean;
+  excluded_pantry: string;
+  week_starts_on: 'monday' | 'sunday';
+  default_sort: 'default' | 'recent' | 'least-recent' | 'rating';
+  default_filter_tab: 'all' | 'favorites' | 'shared';
+  show_featured_hero: boolean;
+  email_notifications: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  default_unit: 'original',
+  default_temp: 'original',
+  default_recipe_public: true,
+  auto_wakelock_cook: true,
+  auto_bakers_mode: false,
+  timer_sound: true,
+  shopping_group_by_aisle: true,
+  excluded_pantry: '',
+  week_starts_on: 'monday',
+  default_sort: 'default',
+  default_filter_tab: 'all',
+  show_featured_hero: true,
+  email_notifications: true,
+};

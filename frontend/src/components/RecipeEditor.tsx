@@ -5,6 +5,7 @@ import { api } from '../api';
 
 interface RecipeEditorProps {
   initialRecipe?: Recipe | null;
+  defaultIsPublic?: boolean;
   onSave: (recipe: Recipe) => void;
   onCancel: () => void;
   onOpenImport: () => void;
@@ -12,6 +13,7 @@ interface RecipeEditorProps {
 
 export const RecipeEditor: React.FC<RecipeEditorProps> = ({
   initialRecipe,
+  defaultIsPublic = true,
   onSave,
   onCancel,
   onOpenImport,
@@ -27,7 +29,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
   const [videoUrl, setVideoUrl] = useState(initialRecipe?.video_url || '');
   const [imageUrl, setImageUrl] = useState(initialRecipe?.image || '');
   const [combustionUrl, setCombustionUrl] = useState(initialRecipe?.combustion_csv || '');
-  const [isPublic, setIsPublic] = useState(initialRecipe?.is_public ?? true);
+  const [isPublic, setIsPublic] = useState(initialRecipe?.is_public ?? defaultIsPublic);
   const [householdName, setHouseholdName] = useState<string | null>(null);
   const [shareWithHousehold, setShareWithHousehold] = useState(false);
 

@@ -733,16 +733,16 @@ export const api = {
     );
   },
 
-  async getUserPreferences(): Promise<{ default_unit: 'original' | 'metric' | 'imperial' }> {
-    return request<{ default_unit: 'original' | 'metric' | 'imperial' }>('/user/preferences');
+  async getUserPreferences(): Promise<import('./types').UserPreferences> {
+    return request<import('./types').UserPreferences>('/user/preferences');
   },
 
   async saveUserPreferences(
-    default_unit: 'original' | 'metric' | 'imperial'
-  ): Promise<{ default_unit: 'original' | 'metric' | 'imperial' }> {
-    return request<{ default_unit: 'original' | 'metric' | 'imperial' }>('/user/preferences', {
+    prefs: Partial<import('./types').UserPreferences>
+  ): Promise<import('./types').UserPreferences> {
+    return request<import('./types').UserPreferences>('/user/preferences', {
       method: 'PUT',
-      body: JSON.stringify({ default_unit }),
+      body: JSON.stringify(prefs),
     });
   },
 

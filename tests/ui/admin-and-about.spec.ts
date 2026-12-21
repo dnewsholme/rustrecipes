@@ -54,4 +54,26 @@ test.describe('Admin Panel Tabs & About', () => {
     await expect(page.getByText('Vite', { exact: true })).toBeVisible();
     await expect(page.getByText('TypeScript', { exact: true })).toBeVisible();
   });
+
+  test('Admin Panel tabs and Settings fit mobile viewport without horizontal overflow', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await login(page);
+
+    await page.goto('/settings');
+    await expect(page.locator('#user-settings-view')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+
+    await page.goto('/admin');
+    await expect(page.locator('h1', { hasText: 'Administration' })).toBeVisible();
+    const tabs = ['Overview', 'Users', 'OIDC & Auth', 'Logs', 'Exports & Backups', 'Scheduled Jobs', 'MCP Server', 'About'];
+    for (const tab of tabs) {
+      await page.getByRole('button', { name: tab, exact: true }).click();
+      await page.waitForTimeout(150);
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(scrollWidth, `Admin tab "${tab}" overflowed mobile viewport`).toBeLessThanOrEqual(innerWidth + 1);
+    }
+  });
 });

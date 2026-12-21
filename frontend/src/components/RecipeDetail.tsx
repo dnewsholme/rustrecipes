@@ -40,6 +40,8 @@ interface RecipeDetailProps {
   recipeId: string;
   auth: AuthState;
   defaultUnit?: 'original' | 'metric' | 'imperial';
+  defaultTemp?: 'original' | 'c' | 'f';
+  autoBakersMode?: boolean;
   onBack: () => void;
   onEdit: (recipe: Recipe) => void;
   onDelete: (id: string) => void;
@@ -54,6 +56,8 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   recipeId,
   auth,
   defaultUnit = 'original',
+  defaultTemp = 'original',
+  autoBakersMode = false,
   onBack,
   onEdit,
   onDelete,
@@ -71,9 +75,15 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [scale, setScale] = useState<number>(1.0);
   const [unit, setUnit] = useState<'original' | 'metric' | 'imperial'>(defaultUnit);
   const [temp, setTemp] = useState<'original' | 'c' | 'f'>(
-    defaultUnit === 'metric' ? 'c' : defaultUnit === 'imperial' ? 'f' : 'original'
+    defaultTemp !== 'original'
+      ? defaultTemp
+      : defaultUnit === 'metric'
+        ? 'c'
+        : defaultUnit === 'imperial'
+          ? 'f'
+          : 'original'
   );
-  const [bakers, setBakers] = useState<boolean>(false);
+  const [bakers, setBakers] = useState<boolean>(autoBakersMode);
 
   // Mobile image toggle
   const [showPhoto, setShowPhoto] = useState(false);

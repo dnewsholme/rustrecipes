@@ -13,16 +13,22 @@ import {
   Trash2,
   Scale,
   LogOut,
+  Thermometer,
+  ShoppingCart,
+  Home,
+  Download,
+  Mail,
+  Bell,
 } from 'lucide-react';
-import type { AuthState } from '../types';
-import { api } from '../api';
+import type { AuthState, UserPreferences } from '../types';
+import { api, getAppBase } from '../api';
 
 interface UserSettingsViewProps {
   auth: AuthState;
   theme: 'dark' | 'light';
   setTheme: (t: 'dark' | 'light') => void;
-  defaultUnit: 'original' | 'metric' | 'imperial';
-  setDefaultUnit: (u: 'original' | 'metric' | 'imperial') => void;
+  prefs: UserPreferences;
+  setPrefs: (p: UserPreferences) => void;
   onBack: () => void;
   onOpenPasskeys: () => void;
   onOpenApiTokens: () => void;
@@ -32,8 +38,8 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   auth,
   theme,
   setTheme,
-  defaultUnit,
-  setDefaultUnit,
+  prefs,
+  setPrefs,
   onBack,
   onOpenPasskeys,
   onOpenApiTokens,
@@ -41,7 +47,8 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(() => {
     return localStorage.getItem('manualWakeLock') === 'true';
   });
-  const [savingUnit, setSavingUnit] = useState(false);
+  const [savingPref, setSavingPref] = useState(false);
+  const [pantryInput, setPantryInput] = useState(prefs.excluded_pantry || '');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Household state
@@ -52,6 +59,13 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [memberEmail, setMemberEmail] = useState('');
   const [userDirectory, setUserDirectory] = useState<Array<{ id: string; email: string }>>([]);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  // OAuth Grants
+  const [oauthGrants, setOauthGrants] = useState<any[]>([]);
+
+  useEffect(() => {
+    setPantryInput(prefs.excluded_pantry || '');
+  }, [prefs.excluded_pantry]);
 
   const showNotice = (kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -75,6 +89,10 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     if (auth.user) {
       loadHousehold();
       api.listUserDirectory().then((res) => setUserDirectory(res.users || [])).catch(() => {});
+      fetch(`${getAppBase()}/auth/oauth/grants`)
+        .then((r) => (r.ok ? r.json() : { grants: [] }))
+        .then((d) => setOauthGrants(d.grants || []))
+        .catch(() => {});
     }
   }, [auth.user?.id]);
 
@@ -90,21 +108,29 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     showNotice('ok', next ? 'Screen wake lock enabled.' : 'Screen wake lock disabled.');
   };
 
-  const handleUnitChange = async (unit: 'original' | 'metric' | 'imperial') => {
-    setDefaultUnit(unit);
-    localStorage.setItem('defaultUnit', unit);
+  const updatePrefs = async (patch: Partial<UserPreferences>, successMsg?: string) => {
+    const next: UserPreferences = { ...prefs, ...patch };
+    setPrefs(next);
+    localStorage.setItem('user_prefs_v1', JSON.stringify(next));
+    localStorage.setItem('defaultUnit', next.default_unit);
+    localStorage.setItem('wakelock_auto', String(next.auto_wakelock_cook));
+    localStorage.setItem('shopping_group_by_aisle', String(next.shopping_group_by_aisle));
+    localStorage.setItem('timer_sound_enabled', String(next.timer_sound));
+
     if (!auth.user) {
-      showNotice('ok', `Default units set to ${unit}.`);
+      showNotice('ok', successMsg || 'Settings updated.');
       return;
     }
-    setSavingUnit(true);
+    setSavingPref(true);
     try {
-      await api.saveUserPreferences(unit);
-      showNotice('ok', `Default units saved (${unit}).`);
+      const saved = await api.saveUserPreferences(next);
+      setPrefs(saved);
+      localStorage.setItem('user_prefs_v1', JSON.stringify(saved));
+      showNotice('ok', successMsg || 'Settings saved.');
     } catch (e: any) {
-      showNotice('err', e.message || 'Failed to save default units.');
+      showNotice('err', e.message || 'Failed to save settings.');
     } finally {
-      setSavingUnit(false);
+      setSavingPref(false);
     }
   };
 
@@ -168,17 +194,42 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     }
   };
 
+  const handleRevokeGrant = async (clientId: string) => {
+    try {
+      const res = await fetch(`${getAppBase()}/auth/oauth/grants/${encodeURIComponent(clientId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error('Failed to revoke app access');
+      setOauthGrants((prev) => prev.filter((g) => g.client_id !== clientId));
+      showNotice('ok', 'Revoked connected app access.');
+    } catch (err: any) {
+      showNotice('err', err.message || 'Failed to revoke access.');
+    }
+  };
+
   const cardStyle: React.CSSProperties = {
-    padding: '1.35rem',
+    padding: '1.25rem',
     borderRadius: 'var(--radius-lg)',
     border: '1px solid var(--border)',
     background: 'var(--bg-secondary)',
     display: 'grid',
-    gap: '1rem',
+    gap: '0.95rem',
+    minWidth: 0,
+    maxWidth: '100%',
+  };
+
+  const rowStyle: React.CSSProperties = {
+    borderTop: '1px solid var(--border)',
+    paddingTop: '0.85rem',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '0.85rem',
+    flexWrap: 'wrap',
   };
 
   return (
-    <div id="user-settings-view" style={{ maxWidth: 820, margin: '0 auto', display: 'grid', gap: '1.25rem' }}>
+    <div id="user-settings-view" style={{ maxWidth: 820, margin: '0 auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1.25rem', minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <button type="button" onClick={onBack} className="btn btn-secondary btn-sm">
@@ -187,7 +238,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           <div>
             <h1 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800 }}>Settings</h1>
             {auth.user && (
-              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
                 Signed in as <strong>{auth.user.email}</strong>
               </div>
             )}
@@ -211,11 +262,11 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
         </div>
       )}
 
-      {/* Appearance & Cooking Preferences */}
+      {/* 1. Appearance & Cooking Defaults */}
       <section style={cardStyle}>
-        <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Preferences</h2>
+        <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Preferences &amp; Cooking Defaults</h2>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
           <div>
             <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Theme</div>
             <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
@@ -227,14 +278,14 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             id="theme-toggle-btn"
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             className="btn btn-secondary btn-sm"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 125, justifyContent: 'center' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 120, justifyContent: 'center' }}
           >
             {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </button>
         </div>
 
-        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+        <div style={rowStyle}>
           <div>
             <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Keep Screen Awake</div>
             <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
@@ -246,20 +297,39 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             id="wakelock-btn"
             onClick={toggleWakeLock}
             className={`btn btn-sm ${wakeLockActive ? 'btn-primary' : 'btn-secondary'}`}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 125, justifyContent: 'center' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 100, justifyContent: 'center' }}
           >
             <Lightbulb size={15} />
             <span>{wakeLockActive ? 'On' : 'Off'}</span>
           </button>
         </div>
 
-        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Auto Wake Lock in Cook Mode</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Automatically keep the screen awake while Cook Mode is open.
+            </div>
+          </div>
+          <button
+            type="button"
+            id="pref-auto-wakelock-btn"
+            disabled={savingPref}
+            onClick={() => updatePrefs({ auto_wakelock_cook: !prefs.auto_wakelock_cook })}
+            className={`btn btn-sm ${prefs.auto_wakelock_cook ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ minWidth: 72 }}
+          >
+            {prefs.auto_wakelock_cook ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div style={rowStyle}>
           <div>
             <div style={{ fontWeight: 600, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               <Scale size={15} /> Default Units
             </div>
             <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-              Choose the default measurement system for recipes and shopping lists.
+              Default measurement system for recipes and shopping lists.
             </div>
           </div>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
@@ -268,15 +338,253 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 key={u}
                 type="button"
                 id={`default-unit-${u}-btn`}
-                disabled={savingUnit}
-                onClick={() => handleUnitChange(u)}
-                className={`btn btn-sm ${defaultUnit === u ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={savingPref}
+                onClick={() => updatePrefs({ default_unit: u }, `Default units saved (${u}).`)}
+                className={`btn btn-sm ${prefs.default_unit === u ? 'btn-primary' : 'btn-secondary'}`}
                 style={{ textTransform: 'capitalize' }}
               >
                 {u}
               </button>
             ))}
           </div>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <Thermometer size={15} /> Default Temperature Unit
+            </div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Choose °C or °F independently of weight/volume units.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+            {([
+              { id: 'original', label: 'Original' },
+              { id: 'c', label: '°C' },
+              { id: 'f', label: '°F' },
+            ] as const).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                id={`default-temp-${t.id}-btn`}
+                disabled={savingPref}
+                onClick={() => updatePrefs({ default_temp: t.id })}
+                className={`btn btn-sm ${prefs.default_temp === t.id ? 'btn-primary' : 'btn-secondary'}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Default Recipe Visibility</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Whether newly created recipes start as Public or Private.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
+            <button
+              type="button"
+              disabled={savingPref}
+              onClick={() => updatePrefs({ default_recipe_public: false })}
+              className={`btn btn-sm ${!prefs.default_recipe_public ? 'btn-primary' : 'btn-secondary'}`}
+            >
+              Private
+            </button>
+            <button
+              type="button"
+              disabled={savingPref}
+              onClick={() => updatePrefs({ default_recipe_public: true })}
+              className={`btn btn-sm ${prefs.default_recipe_public ? 'btn-primary' : 'btn-secondary'}`}
+            >
+              Public
+            </button>
+          </div>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Auto Baker&apos;s % Mode</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Automatically enable hydration &amp; baker&apos;s percentages on bread/dough recipes.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={savingPref}
+            onClick={() => updatePrefs({ auto_bakers_mode: !prefs.auto_bakers_mode })}
+            className={`btn btn-sm ${prefs.auto_bakers_mode ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ minWidth: 72 }}
+          >
+            {prefs.auto_bakers_mode ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <Bell size={15} /> Timer Alert Sound
+            </div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Play an audio alert when a cooking timer completes.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={savingPref}
+            onClick={() => updatePrefs({ timer_sound: !prefs.timer_sound })}
+            className={`btn btn-sm ${prefs.timer_sound ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ minWidth: 72 }}
+          >
+            {prefs.timer_sound ? 'On' : 'Off'}
+          </button>
+        </div>
+      </section>
+
+      {/* 2. Shopping List & Meal Plan */}
+      <section style={cardStyle}>
+        <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+          <ShoppingCart size={17} /> Shopping List &amp; Meal Plan
+        </h2>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Group by Aisle</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Organize shopping list items by grocery aisle by default.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={savingPref}
+            onClick={() => updatePrefs({ shopping_group_by_aisle: !prefs.shopping_group_by_aisle })}
+            className={`btn btn-sm ${prefs.shopping_group_by_aisle ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ minWidth: 72 }}
+          >
+            {prefs.shopping_group_by_aisle ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Week Starts On</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              First day displayed in the Meal Plan calendar.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
+            {(['monday', 'sunday'] as const).map((day) => (
+              <button
+                key={day}
+                type="button"
+                disabled={savingPref}
+                onClick={() => updatePrefs({ week_starts_on: day })}
+                className={`btn btn-sm ${prefs.week_starts_on === day ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ textTransform: 'capitalize' }}
+              >
+                {day}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'grid', gap: '0.45rem' }}>
+          <label htmlFor="pref-excluded-pantry" style={{ fontWeight: 600, fontSize: '0.94rem' }}>
+            Excluded Pantry Staples
+          </label>
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            Comma-separated ingredients you always keep on hand (e.g. <code>salt, black pepper, water, olive oil</code>).
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <input
+              id="pref-excluded-pantry"
+              type="text"
+              className="input"
+              value={pantryInput}
+              onChange={(e) => setPantryInput(e.target.value)}
+              placeholder="salt, water, olive oil"
+              style={{ flex: '1 1 200px', minWidth: 0 }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={savingPref}
+              onClick={() => updatePrefs({ excluded_pantry: pantryInput }, 'Pantry staples saved.')}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Home Screen Preferences */}
+      <section style={cardStyle}>
+        <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+          <Home size={17} /> Home Screen
+        </h2>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Default Sort Order</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Initial sorting applied to your recipe catalog.
+            </div>
+          </div>
+          <select
+            id="pref-default-sort"
+            className="input"
+            value={prefs.default_sort}
+            disabled={savingPref}
+            onChange={(e) => updatePrefs({ default_sort: e.target.value as UserPreferences['default_sort'] })}
+            style={{ width: 'auto', minWidth: 160 }}
+          >
+            <option value="default">Default</option>
+            <option value="recent">Recently Made</option>
+            <option value="least-recent">Haven&apos;t Made in a While</option>
+            <option value="rating">Highest Rated</option>
+          </select>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Default Filter Tab</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Which tab opens first when you visit the home screen.
+            </div>
+          </div>
+          <select
+            id="pref-default-tab"
+            className="input"
+            value={prefs.default_filter_tab}
+            disabled={savingPref}
+            onChange={(e) => updatePrefs({ default_filter_tab: e.target.value as UserPreferences['default_filter_tab'] })}
+            style={{ width: 'auto', minWidth: 160 }}
+          >
+            <option value="all">All Recipes</option>
+            <option value="favorites">Favorites</option>
+            <option value="shared">Shared with me</option>
+          </select>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Show Featured Hero Banner</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Hide for a more compact recipe grid on the home screen.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={savingPref}
+            onClick={() => updatePrefs({ show_featured_hero: !prefs.show_featured_hero })}
+            className={`btn btn-sm ${prefs.show_featured_hero ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ minWidth: 72 }}
+          >
+            {prefs.show_featured_hero ? 'On' : 'Off'}
+          </button>
         </div>
       </section>
 
@@ -323,7 +631,6 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 </button>
               </div>
 
-              {/* Members list */}
               <div style={{ display: 'grid', gap: '0.45rem' }}>
                 <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
                   Members ({(household.members || []).length})
@@ -340,9 +647,11 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                       background: 'var(--bg-primary)',
                       border: '1px solid var(--border)',
                       fontSize: '0.88rem',
+                      gap: '0.5rem',
+                      flexWrap: 'wrap',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0, wordBreak: 'break-all' }}>
                       <span>{m.email}</span>
                       <span className="badge" style={{ fontSize: '0.7rem', textTransform: 'capitalize' }}>
                         {m.role}
@@ -363,7 +672,6 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 ))}
               </div>
 
-              {/* Add registered user by email */}
               <form onSubmit={handleAddMemberByEmail} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.85rem' }}>
                 <input
                   id="household-add-member-email"
@@ -374,7 +682,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                   value={memberEmail}
                   onChange={(e) => setMemberEmail(e.target.value)}
                   placeholder="Add registered user by email..."
-                  style={{ flex: '1 1 220px' }}
+                  style={{ flex: '1 1 200px', minWidth: 0 }}
                 />
                 <datalist id="household-user-directory">
                   {userDirectory
@@ -397,7 +705,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                   value={hhName}
                   onChange={(e) => setHhName(e.target.value)}
                   placeholder="Household name (e.g. Home Kitchen)"
-                  style={{ flex: '1 1 220px' }}
+                  style={{ flex: '1 1 200px', minWidth: 0 }}
                 />
                 <button type="submit" className="btn btn-primary btn-sm">
                   Create Household
@@ -410,7 +718,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                   value={hhCode}
                   onChange={(e) => setHhCode(e.target.value)}
                   placeholder="Or enter invite code to join..."
-                  style={{ flex: '1 1 220px' }}
+                  style={{ flex: '1 1 200px', minWidth: 0 }}
                 />
                 <button type="submit" className="btn btn-secondary btn-sm">
                   Join Household
@@ -421,11 +729,32 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
         </section>
       )}
 
-      {/* Security & Access */}
+      {/* 4. Security, Notifications, Integrations & Data */}
       {auth.user && (
         <section style={cardStyle}>
-          <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Security &amp; Integrations</h2>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+          <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Account, Security &amp; Data</h2>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Mail size={15} /> Email Notifications
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Receive optional emails (e.g. when recipes are shared with you).
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={savingPref}
+              onClick={() => updatePrefs({ email_notifications: !prefs.email_notifications })}
+              className={`btn btn-sm ${prefs.email_notifications ? 'btn-primary' : 'btn-secondary'}`}
+              style={{ minWidth: 72 }}
+            >
+              {prefs.email_notifications ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div style={rowStyle}>
             <div>
               <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Passkeys</div>
               <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
@@ -436,7 +765,8 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               <KeyRound size={14} /> Manage Passkeys
             </button>
           </div>
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+
+          <div style={rowStyle}>
             <div>
               <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>API Tokens</div>
               <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
@@ -447,6 +777,56 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               <Key size={14} /> Manage API Tokens
             </button>
           </div>
+
+          <div style={rowStyle}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Export My Data</div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Download all your recipes, notes, meal plans, and shopping lists as JSON.
+              </div>
+            </div>
+            <a
+              id="settings-export-data-btn"
+              href={`${getAppBase()}/api/v1/user/export`}
+              download
+              className="btn btn-secondary btn-sm"
+            >
+              <Download size={14} /> Export JSON
+            </a>
+          </div>
+
+          {oauthGrants.length > 0 && (
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'grid', gap: '0.5rem' }}>
+              <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Connected OAuth Apps ({oauthGrants.length})</div>
+              {oauthGrants.map((g: any) => (
+                <div
+                  key={g.client_id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.5rem',
+                    padding: '0.5rem 0.75rem',
+                    borderRadius: '8px',
+                    background: 'var(--bg-primary)',
+                    border: '1px solid var(--border)',
+                    fontSize: '0.86rem',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>{g.client_name || g.client_id}</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => handleRevokeGrant(g.client_id)}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
     </div>

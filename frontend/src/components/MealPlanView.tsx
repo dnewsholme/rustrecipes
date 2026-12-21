@@ -28,6 +28,7 @@ export const DAYS_OF_WEEK = [
 
 interface MealPlanViewProps {
   recipes?: Recipe[];
+  weekStartsOn?: 'monday' | 'sunday';
   onSelectRecipe: (id: string) => void;
   onCountChange?: (count: number) => void;
   onMealsChange?: () => void;
@@ -36,6 +37,7 @@ interface MealPlanViewProps {
 
 export const MealPlanView: React.FC<MealPlanViewProps> = ({
   recipes: propRecipes,
+  weekStartsOn = 'monday',
   onSelectRecipe,
   onCountChange,
   onMealsChange,
@@ -779,7 +781,10 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
             gap: '0.85rem',
           }}
         >
-          {DAYS_OF_WEEK.map((day) => {
+          {(weekStartsOn === 'sunday'
+            ? (['Sunday', ...DAYS_OF_WEEK.slice(0, 6)] as const)
+            : DAYS_OF_WEEK
+          ).map((day) => {
             const dayMeals = meals.filter(
               (m) => m.day_of_week?.toLowerCase() === day.toLowerCase()
             );

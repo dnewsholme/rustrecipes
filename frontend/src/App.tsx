@@ -28,7 +28,8 @@ const AdminDashboardView = lazy(() =>
 const UserSettingsView = lazy(() =>
   import('./components/UserSettingsView').then((m) => ({ default: m.UserSettingsView }))
 );
-import type { Recipe, AuthState, ActiveTimer } from './types';
+import type { Recipe, AuthState, ActiveTimer, UserPreferences } from './types';
+import { DEFAULT_USER_PREFERENCES } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
 import {
   Sparkles,
@@ -148,20 +149,29 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('theme') as 'dark' | 'light') || 'dark';
   });
-  const [defaultUnit, setDefaultUnit] = useState<'original' | 'metric' | 'imperial'>(() => {
-    const saved = localStorage.getItem('defaultUnit');
-    return saved === 'metric' || saved === 'imperial' ? saved : 'original';
+  const [prefs, setPrefs] = useState<UserPreferences>(() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem('user_prefs_v1') || 'null');
+      return cached ? { ...DEFAULT_USER_PREFERENCES, ...cached } : DEFAULT_USER_PREFERENCES;
+    } catch {
+      return DEFAULT_USER_PREFERENCES;
+    }
   });
+  const defaultUnit = prefs.default_unit;
 
   useEffect(() => {
     if (auth.user) {
       api.getUserPreferences()
-        .then((prefs) => {
-          const u = prefs.default_unit;
-          if (u === 'metric' || u === 'imperial' || u === 'original') {
-            setDefaultUnit(u);
-            localStorage.setItem('defaultUnit', u);
-          }
+        .then((loaded) => {
+          const merged = { ...DEFAULT_USER_PREFERENCES, ...loaded };
+          setPrefs(merged);
+          localStorage.setItem('user_prefs_v1', JSON.stringify(merged));
+          localStorage.setItem('defaultUnit', merged.default_unit);
+          localStorage.setItem('wakelock_auto', String(merged.auto_wakelock_cook));
+          localStorage.setItem('shopping_group_by_aisle', String(merged.shopping_group_by_aisle));
+          localStorage.setItem('timer_sound_enabled', String(merged.timer_sound));
+          if (merged.default_sort) setSortOrder(merged.default_sort);
+          if (merged.default_filter_tab) setFilterTab(merged.default_filter_tab);
         })
         .catch(() => {});
     }
@@ -600,7 +610,7 @@ export const App: React.FC = () => {
         {activeView === 'recipes' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
             {/* Featured Hero Recipe Banner (Modern Slate Kitchen #2) */}
-            {!searchQuery && selectedTags.size === 0 && filterTab === 'all' && (() => {
+            {prefs.show_featured_hero && !searchQuery && selectedTags.size === 0 && filterTab === 'all' && (() => {
               const starredWithImage = recipes.filter((r) => r.favorite && r.image);
               const starred = recipes.filter((r) => r.favorite);
               const hydrationWithImage = recipes.filter((r) => (r.overall_hydration || 0) > 0 && r.image);
@@ -1040,6 +1050,8 @@ export const App: React.FC = () => {
             recipeId={selectedRecipeId}
             auth={auth}
             defaultUnit={defaultUnit}
+            defaultTemp={prefs.default_temp}
+            autoBakersMode={prefs.auto_bakers_mode}
             onBack={() => {
               if (window.history.length > 1) {
                 window.history.back();
@@ -1063,6 +1075,7 @@ export const App: React.FC = () => {
         {/* RECIPE EDITOR VIEW */}
         {activeView === 'recipe-edit' && (
           <RecipeEditor
+            defaultIsPublic={prefs.default_recipe_public}
             initialRecipe={editingRecipe}
             onSave={(saved) => {
               setSearchQuery('');
@@ -1085,6 +1098,8 @@ export const App: React.FC = () => {
         {activeView === 'shopping-list' && (
           <ShoppingListView
             defaultUnit={defaultUnit}
+            defaultGroupByAisle={prefs.shopping_group_by_aisle}
+            excludedPantry={prefs.excluded_pantry}
             onItemCountChange={setShoppingListCount}
             onBack={() => {
               if (window.history.length > 1) {
@@ -1099,6 +1114,7 @@ export const App: React.FC = () => {
         {/* MEAL PLAN VIEW */}
         {activeView === 'meal-plan' && (
           <MealPlanView
+            weekStartsOn={prefs.week_starts_on}
             recipes={recipes}
             onSelectRecipe={(id) => navigateTo('recipe-detail', id)}
             onCountChange={setMealPlanCount}
@@ -1126,8 +1142,8 @@ export const App: React.FC = () => {
             auth={auth}
             theme={theme}
             setTheme={setTheme}
-            defaultUnit={defaultUnit}
-            setDefaultUnit={setDefaultUnit}
+            prefs={prefs}
+            setPrefs={setPrefs}
             onBack={() => navigateTo('recipes')}
             onOpenPasskeys={() => setPasskeysModalOpen(true)}
             onOpenApiTokens={() => setApiTokensModalOpen(true)}

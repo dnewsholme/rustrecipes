@@ -147,19 +147,34 @@ export function formatShoppingItemForDisplay(rawText: string, unitSystem: 'metri
 
 interface ShoppingListViewProps {
   defaultUnit?: 'original' | 'metric' | 'imperial';
+  defaultGroupByAisle?: boolean;
+  excludedPantry?: string;
   onItemCountChange?: (count: number) => void;
   onBack?: () => void;
 }
 
-export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ defaultUnit = 'original', onItemCountChange, onBack }) => {
+export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
+  defaultUnit = 'original',
+  defaultGroupByAisle,
+  excludedPantry = '',
+  onItemCountChange,
+  onBack,
+}) => {
   const [items, setItems] = useState<ShoppingListItem[]>([]);
   const [newItemName, setNewItemName] = useState('');
   const [spices, setSpices] = useState<Set<string>>(new Set());
   const [excludeSpices, setExcludeSpices] = useState(false);
   const [loading, setLoading] = useState(true);
   const [groupByAisle, setGroupByAisle] = useState<boolean>(() => {
+    if (defaultGroupByAisle !== undefined) return defaultGroupByAisle;
     return localStorage.getItem('shopping_group_by_aisle') !== 'false';
   });
+  const pantrySet = new Set(
+    (excludedPantry || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
   const [aisleOverrides, setAisleOverrides] = useState<Record<string, string>>(() => {
     try {
       return JSON.parse(localStorage.getItem('shopping_aisle_overrides') || '{}');
@@ -295,9 +310,21 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ defaultUnit 
     return false;
   };
 
+  const isExcludedPantry = (itemName: string): boolean => {
+    if (pantrySet.size === 0) return false;
+    const lower = itemName.toLowerCase();
+    for (const staple of pantrySet) {
+      if (lower.includes(staple)) return true;
+    }
+    return false;
+  };
+
   const getVisibleItems = () => {
-    if (!excludeSpices) return items;
-    return items.filter((item) => !isSpiceInPantry(item.name));
+    return items.filter((item) => {
+      if (excludeSpices && isSpiceInPantry(item.name)) return false;
+      if (isExcludedPantry(item.name)) return false;
+      return true;
+    });
   };
 
   if (loading) {

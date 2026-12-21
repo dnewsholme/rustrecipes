@@ -514,6 +514,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     border: '1px solid var(--border-color)',
     borderRadius: '14px',
     padding: '1.25rem',
+    minWidth: 0,
+    maxWidth: '100%',
   };
 
   const inputStyle: React.CSSProperties = {
@@ -756,7 +758,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* Users Tab */}
       {activeTab === 'users' && (
-        <div style={{ display: 'grid', gap: '1.25rem' }}>
+        <div className="admin-tab-grid">
           <form onSubmit={handleCreateUser} style={cardStyle}>
             <h3 style={{ margin: '0 0 0.9rem', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
               <Plus size={16} /> Create User
@@ -1020,7 +1022,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     value={settings.oidc_issuer_url}
                     onChange={(e) => setSettings({ ...settings, oidc_issuer_url: e.target.value })}
                     placeholder="https://pocketid.example.com"
-                    style={{ ...inputStyle, flex: 1, minWidth: '240px' }}
+                    style={{ ...inputStyle, flex: '1 1 200px', minWidth: 0 }}
                   />
                   <button
                     type="button"
@@ -1233,7 +1235,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* Logs Tab */}
       {activeTab === 'logs' && (
-        <div style={{ display: 'grid', gap: '1rem' }}>
+        <div className="admin-tab-grid">
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
             <button
               id="admin-logs-subtab-app"
@@ -1256,7 +1258,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           {logsSubTab === 'app' ? (
             <div style={cardStyle}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', marginBottom: '0.9rem' }}>
-                <div style={{ position: 'relative', flex: 1, minWidth: '200px' }}>
+                <div style={{ position: 'relative', flex: '1 1 160px', minWidth: 0 }}>
                   <Search size={14} style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
                   <input
                     type="text"
@@ -1324,23 +1326,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                 ) : (
                   logs.map((entry) => (
-                    <div
-                      key={entry.id}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '175px 62px 170px 1fr',
-                        gap: '0.6rem',
-                        padding: '0.45rem 0.7rem',
-                        borderBottom: '1px solid var(--border-color)',
-                        alignItems: 'start',
-                      }}
-                    >
-                      <span style={{ color: 'var(--text-secondary)' }}>{entry.timestamp}</span>
-                      <span style={{ color: levelColor(entry.level), fontWeight: 700 }}>{entry.level}</span>
-                      <span style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.target}>
-                        {entry.target}
-                      </span>
-                      <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word' }}>{entry.message}</span>
+                    <div key={entry.id} className="admin-log-row">
+                      <div className="admin-log-meta">
+                        <span style={{ color: 'var(--text-secondary)' }}>{entry.timestamp}</span>
+                        <span style={{ color: levelColor(entry.level), fontWeight: 700 }}>{entry.level}</span>
+                        <span style={{ color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }} title={entry.target}>
+                          {entry.target}
+                        </span>
+                      </div>
+                      <span style={{ color: 'var(--text-primary)', wordBreak: 'break-word', minWidth: 0 }}>{entry.message}</span>
                     </div>
                   ))
                 )}
@@ -1527,14 +1521,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* MCP Server Tab */}
       {activeTab === 'mcp' && (
-        <div style={{ display: 'grid', gap: '1.25rem' }}>
+        <div className="admin-tab-grid">
           <div style={cardStyle}>
             <h3 style={{ margin: '0 0 0.5rem', fontSize: '1.05rem' }}>Model Context Protocol (MCP) Server</h3>
             <p style={{ margin: '0 0 1rem', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
               Connect AI assistants directly to Recipe Manager using Streamable HTTP (JSON-RPC 2.0). Authenticate with a personal API token from your profile menu (<code>Authorization: Bearer &lt;token&gt;</code>) or the <code>API_TOKEN</code> environment variable.
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-              <code style={{ padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', fontSize: '0.88rem' }}>
+              <code style={{ padding: '0.5rem 0.75rem', borderRadius: '8px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', fontSize: '0.88rem', wordBreak: 'break-all', maxWidth: '100%' }}>
                 {mcpUrl}
               </code>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => copyText('url', mcpUrl)}>
@@ -1711,7 +1705,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             )
           : jobs;
         return (
-        <div style={{ display: 'grid', gap: '1rem' }}>
+        <div className="admin-tab-grid">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>

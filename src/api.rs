@@ -3431,8 +3431,7 @@ async fn save_user_preferences_api(
     Json(payload): Json<storage::UserPreferences>,
 ) -> ApiResult<Json<storage::UserPreferences>> {
     let uid = user.id.clone();
-    let unit = payload.default_unit;
-    let prefs = blocking(move || storage::save_user_preferences(&uid, &unit))
+    let prefs = blocking(move || storage::save_user_preferences(&uid, &payload))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to save preferences: {e}")))?;
     Ok(Json(prefs))
