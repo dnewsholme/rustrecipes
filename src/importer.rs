@@ -231,6 +231,43 @@ pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
     }
 }
 
+pub async fn test_gemini_api_key() -> Result<String, String> {
+    let api_key = get_gemini_api_key()
+        .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
+    let model = crate::storage::get_setting("gemini_model")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GEMINI_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "gemini-3.5-flash".to_string());
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+        model, api_key
+    );
+    let body = serde_json::json!({
+        "contents": [{ "parts": [{ "text": "Reply with OK" }] }]
+    });
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Gemini request failed: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let preview: String = text.chars().take(200).collect();
+        return Err(format!("Gemini returned HTTP {status}: {preview}"));
+    }
+    Ok(format!("Gemini API key valid (model: {model})"))
+}
+
 fn get_gemini_api_key() -> Option<String> {
     crate::storage::get_setting("gemini_api_key")
         .filter(|s| !s.trim().is_empty())
@@ -645,7 +682,13 @@ async fn call_gemini_api(
     parts: Vec<serde_json::Value>,
 ) -> Result<GeminiRecipe, ImportError> {
     let client = reqwest::Client::new();
-    let custom_model = std::env::var("GEMINI_MODEL").ok();
+    let custom_model = crate::storage::get_setting("gemini_model")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GEMINI_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
     let mut candidate_models = Vec::new();
     if let Some(ref m) = custom_model {
         candidate_models.push(m.as_str());

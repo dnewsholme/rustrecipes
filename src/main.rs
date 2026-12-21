@@ -703,6 +703,32 @@ async fn register_submit(
             .into_response();
     }
 
+    if storage::get_setting("allow_registration").as_deref() == Some("false") {
+        return (
+            StatusCode::FORBIDDEN,
+            "Public self-registration is currently disabled by the administrator",
+        )
+            .into_response();
+    }
+
+    if let Some(domains) =
+        storage::get_setting("allowed_signup_domains").filter(|s| !s.trim().is_empty())
+    {
+        let email_lower = form.email.trim().to_lowercase();
+        let allowed = domains
+            .split(',')
+            .map(|d| d.trim().to_lowercase())
+            .filter(|d| !d.is_empty())
+            .any(|d| email_lower.ends_with(&format!("@{d}")));
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                "Registration is restricted to approved email domains",
+            )
+                .into_response();
+        }
+    }
+
     if let Some(ref confirm) = form.confirm_password {
         if &form.password != confirm {
             return (StatusCode::BAD_REQUEST, "Passwords do not match").into_response();

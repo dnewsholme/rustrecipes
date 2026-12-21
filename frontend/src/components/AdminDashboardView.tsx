@@ -86,8 +86,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // OIDC state
   const [settings, setSettings] = useState<AdminSettings | null>(null);
   const [secretInput, setSecretInput] = useState('');
+  const [googleSecretInput, setGoogleSecretInput] = useState('');
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [smtpPasswordInput, setSmtpPasswordInput] = useState('');
+  const [testingGemini, setTestingGemini] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [testEmailTo, setTestEmailTo] = useState('');
   const [savingOidc, setSavingOidc] = useState(false);
   const [testingOidc, setTestingOidc] = useState(false);
   const [discoveryResult, setDiscoveryResult] = useState<{
@@ -350,6 +354,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     try {
       const payload: Partial<AdminSettings> & {
         oidc_client_secret?: string;
+        google_client_secret?: string;
         gemini_api_key?: string;
         smtp_password?: string;
       } = {
@@ -357,6 +362,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       };
       if (secretInput.trim()) {
         payload.oidc_client_secret = secretInput.trim();
+      }
+      if (googleSecretInput.trim()) {
+        payload.google_client_secret = googleSecretInput.trim();
       }
       if (geminiKeyInput.trim()) {
         payload.gemini_api_key = geminiKeyInput.trim();
@@ -367,6 +375,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       const updated = await api.updateAdminSettings(payload);
       setSettings(updated);
       setSecretInput('');
+      setGoogleSecretInput('');
       setGeminiKeyInput('');
       setSmtpPasswordInput('');
       showNotice('ok', 'Settings saved and active immediately.');
@@ -1088,6 +1097,50 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
 
+              {/* Google OAuth Settings */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Google OAuth Settings</h4>
+                  {settings.google_env_configured && (
+                    <span className="badge" style={{ fontSize: '0.72rem' }}>Env configured</span>
+                  )}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Google Client ID</label>
+                    <input
+                      type="text"
+                      value={settings.google_client_id || ''}
+                      onChange={(e) => setSettings({ ...settings, google_client_id: e.target.value })}
+                      placeholder="xxx.apps.googleusercontent.com"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Google Client Secret {settings.google_client_secret_configured ? `(saved: ${settings.google_client_secret_masked})` : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={googleSecretInput}
+                      onChange={(e) => setGoogleSecretInput(e.target.value)}
+                      placeholder={settings.google_client_secret_configured ? 'Leave blank to keep current secret' : 'Enter Google client secret'}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Redirect URI</label>
+                    <input
+                      type="url"
+                      value={settings.google_redirect_uri || ''}
+                      onChange={(e) => setSettings({ ...settings, google_redirect_uri: e.target.value })}
+                      placeholder="https://recipes.example.com/login/google/callback"
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+              </div>
+
               {/* Gemini AI Configuration */}
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -1099,18 +1152,54 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     {settings.gemini_env_configured ? ' · env fallback present' : ''}
                   </span>
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    Gemini API Key {settings.gemini_api_key_configured ? `(saved: ${settings.gemini_api_key_masked})` : ''}
-                  </label>
-                  <input
-                    id="admin-gemini-api-key-input"
-                    type="password"
-                    value={geminiKeyInput}
-                    onChange={(e) => setGeminiKeyInput(e.target.value)}
-                    placeholder={settings.gemini_api_key_configured ? 'Leave blank to keep current API key' : 'Enter GEMINI_API_KEY'}
-                    style={inputStyle}
-                  />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem', alignItems: 'end' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Gemini API Key {settings.gemini_api_key_configured ? `(saved: ${settings.gemini_api_key_masked})` : ''}
+                    </label>
+                    <input
+                      id="admin-gemini-api-key-input"
+                      type="password"
+                      value={geminiKeyInput}
+                      onChange={(e) => setGeminiKeyInput(e.target.value)}
+                      placeholder={settings.gemini_api_key_configured ? 'Leave blank to keep current API key' : 'Enter GEMINI_API_KEY'}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Gemini Model</label>
+                    <select
+                      id="admin-gemini-model-select"
+                      value={settings.gemini_model || 'gemini-3.5-flash'}
+                      onChange={(e) => setSettings({ ...settings, gemini_model: e.target.value })}
+                      style={inputStyle}
+                    >
+                      <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                      <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                      <option value="gemini-flash-latest">gemini-flash-latest</option>
+                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    id="admin-test-gemini-btn"
+                    className="btn btn-secondary btn-sm"
+                    disabled={testingGemini}
+                    onClick={async () => {
+                      setTestingGemini(true);
+                      try {
+                        const res = await api.testAdminGemini();
+                        if (res.ok) showNotice('ok', res.message || 'Gemini key is valid.');
+                        else showNotice('err', res.error || 'Gemini key test failed.');
+                      } catch (e: any) {
+                        showNotice('err', e.message || 'Gemini key test failed.');
+                      } finally {
+                        setTestingGemini(false);
+                      }
+                    }}
+                  >
+                    {testingGemini ? 'Testing...' : 'Test Gemini Key'}
+                  </button>
                 </div>
                 <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                   Used for AI recipe extraction from URLs, text, YouTube transcripts, and cookbook photos. Overrides the <code>GEMINI_API_KEY</code> environment variable immediately.
@@ -1217,6 +1306,170 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       placeholder="RustRecipes"
                       style={inputStyle}
                     />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="email"
+                    value={testEmailTo}
+                    onChange={(e) => setTestEmailTo(e.target.value)}
+                    placeholder="Test recipient (defaults to your email)"
+                    style={{ ...inputStyle, flex: '1 1 200px', minWidth: 0 }}
+                  />
+                  <button
+                    type="button"
+                    id="admin-test-smtp-btn"
+                    className="btn btn-secondary btn-sm"
+                    disabled={testingSmtp}
+                    onClick={async () => {
+                      setTestingSmtp(true);
+                      try {
+                        const res = await api.testAdminSmtp(testEmailTo.trim() || undefined);
+                        if (res.ok) showNotice('ok', res.message || 'Test email sent.');
+                        else showNotice('err', res.error || 'SMTP test failed.');
+                      } catch (e: any) {
+                        showNotice('err', e.message || 'SMTP test failed.');
+                      } finally {
+                        setTestingSmtp(false);
+                      }
+                    }}
+                  >
+                    {testingSmtp ? 'Sending...' : 'Send Test Email'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Registration & Access Control */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Registration &amp; Access Control</h4>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.allow_registration !== false}
+                    onChange={(e) => setSettings({ ...settings, allow_registration: e.target.checked })}
+                  />
+                  Allow public self-registration
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.require_login)}
+                    onChange={(e) => setSettings({ ...settings, require_login: e.target.checked })}
+                  />
+                  Private-instance mode (require login to view recipes)
+                </label>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Allowed Signup Domains (comma-separated, optional)</label>
+                  <input
+                    type="text"
+                    value={settings.allowed_signup_domains || ''}
+                    onChange={(e) => setSettings({ ...settings, allowed_signup_domains: e.target.value })}
+                    placeholder="example.com, family.org"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
+              {/* Security, Rate Limits & Defaults */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Security, Rate Limits &amp; Defaults</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Share Link Expiry (days)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={settings.share_default_expiry_days ?? 7}
+                      onChange={(e) => setSettings({ ...settings, share_default_expiry_days: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Session Lifetime (days)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={settings.session_lifetime_days ?? 30}
+                      onChange={(e) => setSettings({ ...settings, session_lifetime_days: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Auth Rate Limit (/min)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={1000}
+                      value={settings.rate_limit_auth_per_min ?? 30}
+                      onChange={(e) => setSettings({ ...settings, rate_limit_auth_per_min: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>API Rate Limit (/min)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={5000}
+                      value={settings.rate_limit_api_per_min ?? 120}
+                      onChange={(e) => setSettings({ ...settings, rate_limit_api_per_min: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>MCP Rate Limit (/min)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={2000}
+                      value={settings.rate_limit_mcp_per_min ?? 60}
+                      onChange={(e) => setSettings({ ...settings, rate_limit_mcp_per_min: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Branding & Operations */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Branding &amp; Operations</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Site Title / App Name</label>
+                    <input
+                      type="text"
+                      value={settings.site_title || 'RustRecipes'}
+                      onChange={(e) => setSettings({ ...settings, site_title: e.target.value })}
+                      placeholder="RustRecipes"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Backup Retention Count</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={settings.job_sqlite_backup_retention ?? 7}
+                      onChange={(e) => setSettings({ ...settings, job_sqlite_backup_retention: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Runtime Log Level</label>
+                    <select
+                      value={settings.runtime_log_level || 'INFO'}
+                      onChange={(e) => setSettings({ ...settings, runtime_log_level: e.target.value })}
+                      style={inputStyle}
+                    >
+                      <option value="ERROR">ERROR</option>
+                      <option value="WARN">WARN</option>
+                      <option value="INFO">INFO</option>
+                      <option value="DEBUG">DEBUG</option>
+                      <option value="TRACE">TRACE</option>
+                    </select>
                   </div>
                 </div>
               </div>

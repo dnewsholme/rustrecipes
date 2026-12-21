@@ -534,6 +534,19 @@ export const api = {
     });
   },
 
+  async testAdminSmtp(to_email?: string): Promise<{ ok: boolean; message?: string; error?: string }> {
+    return request('/admin/settings/smtp/test', {
+      method: 'POST',
+      body: JSON.stringify({ to_email: to_email || undefined }),
+    });
+  },
+
+  async testAdminGemini(): Promise<{ ok: boolean; message?: string; error?: string }> {
+    return request('/admin/settings/gemini/test', {
+      method: 'POST',
+    });
+  },
+
   async listAdminBackups(): Promise<BackupFileInfo[]> {
     const res = await request<{ backups: BackupFileInfo[] }>('/admin/backups');
     return res.backups || [];

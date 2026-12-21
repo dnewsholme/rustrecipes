@@ -72,6 +72,58 @@ pub fn load_smtp_config() -> Option<SmtpConfig> {
     })
 }
 
+/// Sends a test email using the currently saved SMTP configuration.
+pub async fn send_test_email(to_email: &str) -> Result<(), String> {
+    let to = to_email.trim();
+    if to.is_empty() || !to.contains('@') {
+        return Err("A valid recipient email address is required".to_string());
+    }
+    let cfg = load_smtp_config()
+        .ok_or_else(|| "SMTP is not enabled or is missing host / from_email".to_string())?;
+    let from_addr = cfg
+        .from_email
+        .parse()
+        .map_err(|e| format!("Invalid from_email '{}': {e}", cfg.from_email))?;
+    let from = Mailbox::new(Some(cfg.from_name.clone()), from_addr);
+    let to_addr = to
+        .parse()
+        .map_err(|e| format!("Invalid recipient '{to}': {e}"))?;
+    let message = Message::builder()
+        .from(from)
+        .to(Mailbox::new(None, to_addr))
+        .subject(format!("{} — SMTP Test Email", cfg.from_name))
+        .singlepart(
+            SinglePart::builder()
+                .header(ContentType::TEXT_PLAIN)
+                .body(format!(
+                    "This is a test email from {}.\n\nSMTP host: {}:{}\nTLS mode: {}\n\nYour email settings are working correctly!",
+                    cfg.from_name, cfg.host, cfg.port, cfg.tls
+                )),
+        )
+        .map_err(|e| format!("Failed to build test email: {e}"))?;
+
+    let mut builder = match cfg.tls.as_str() {
+        "tls" | "ssl" => AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)
+            .map_err(|e| format!("SMTP TLS setup failed: {e}"))?
+            .port(cfg.port),
+        "none" | "plain" => {
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host).port(cfg.port)
+        }
+        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
+            .map_err(|e| format!("SMTP STARTTLS setup failed: {e}"))?
+            .port(cfg.port),
+    };
+    if !cfg.user.is_empty() {
+        builder = builder.credentials(Credentials::new(cfg.user.clone(), cfg.password.clone()));
+    }
+    builder
+        .build()
+        .send(message)
+        .await
+        .map_err(|e| format!("SMTP send failed: {e}"))?;
+    Ok(())
+}
+
 /// Sends a welcome email in the background if SMTP is configured and enabled.
 /// Never blocks or fails the caller's registration request.
 pub fn send_welcome_email_bg(to_email: &str, app_base: &str) {

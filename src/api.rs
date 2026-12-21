@@ -124,6 +124,8 @@ pub fn router(_state: AppState) -> Router<AppState> {
                 .put(admin_update_settings),
         )
         .route("/admin/settings/oidc/test", post(admin_test_oidc_discovery))
+        .route("/admin/settings/smtp/test", post(admin_test_smtp))
+        .route("/admin/settings/gemini/test", post(admin_test_gemini))
         .route("/admin/system-info", get(admin_system_info))
         .route("/about", get(get_about_info))
         .route(
@@ -306,6 +308,10 @@ impl CurrentUser {
 pub(crate) struct MaybeUser(pub Option<CurrentUser>);
 
 fn can_view(user: Option<&CurrentUser>, recipe: &Recipe) -> bool {
+    let require_login = storage::get_setting("require_login").as_deref() == Some("true");
+    if require_login && user.is_none() {
+        return false;
+    }
     recipe.is_public
         || user.is_some_and(|u| {
             u.can_modify(recipe) || storage::is_recipe_shared_with_user(&recipe.id, &u.id)
@@ -2552,6 +2558,23 @@ pub async fn admin_get_settings(
         "smtp_from_name": get_val("smtp_from_name", smtp_env_from_name.as_deref().or(Some("RustRecipes"))),
         "smtp_tls": get_val("smtp_tls", Some("starttls")),
         "smtp_env_configured": smtp_env_host.is_some(),
+        "gemini_model": get_val("gemini_model", Some("gemini-3.5-flash")),
+        "allow_registration": storage::get_setting("allow_registration").as_deref() != Some("false"),
+        "allowed_signup_domains": get_val("allowed_signup_domains", None),
+        "require_login": storage::get_setting("require_login").as_deref() == Some("true"),
+        "share_default_expiry_days": storage::get_setting("share_default_expiry_days").and_then(|v| v.parse::<u64>().ok()).unwrap_or(7),
+        "session_lifetime_days": storage::get_setting("session_lifetime_days").and_then(|v| v.parse::<u64>().ok()).unwrap_or(30),
+        "rate_limit_auth_per_min": storage::get_setting("rate_limit_auth_per_min").and_then(|v| v.parse::<u64>().ok()).unwrap_or(30),
+        "rate_limit_api_per_min": storage::get_setting("rate_limit_api_per_min").and_then(|v| v.parse::<u64>().ok()).unwrap_or(120),
+        "rate_limit_mcp_per_min": storage::get_setting("rate_limit_mcp_per_min").and_then(|v| v.parse::<u64>().ok()).unwrap_or(60),
+        "site_title": get_val("site_title", Some("RustRecipes")),
+        "job_sqlite_backup_retention": storage::get_setting("job_sqlite_backup_retention").and_then(|v| v.parse::<u64>().ok()).unwrap_or(7),
+        "runtime_log_level": get_val("runtime_log_level", Some("INFO")),
+        "google_client_id": get_val("google_client_id", state.google_oauth.as_ref().map(|g| g.client_id.as_str())),
+        "google_client_secret_configured": storage::get_setting("google_client_secret").filter(|s| !s.trim().is_empty()).is_some() || state.google_oauth.as_ref().is_some_and(|g| !g.client_secret.is_empty()),
+        "google_client_secret_masked": storage::get_setting("google_client_secret").filter(|s| !s.trim().is_empty()).or_else(|| state.google_oauth.as_ref().map(|g| g.client_secret.clone()).filter(|s| !s.is_empty())).as_deref().map(mask_secret),
+        "google_redirect_uri": get_val("google_redirect_uri", state.google_oauth.as_ref().map(|g| g.redirect_uri.as_str())),
+        "google_env_configured": state.google_oauth.is_some(),
     })))
 }
 
@@ -2569,6 +2592,7 @@ pub struct AdminUpdateSettingsPayload {
     pub oidc_token_url: Option<String>,
     pub oidc_userinfo_url: Option<String>,
     pub gemini_api_key: Option<String>,
+    pub gemini_model: Option<String>,
     pub smtp_enabled: Option<bool>,
     pub smtp_host: Option<String>,
     pub smtp_port: Option<String>,
@@ -2577,6 +2601,20 @@ pub struct AdminUpdateSettingsPayload {
     pub smtp_from_email: Option<String>,
     pub smtp_from_name: Option<String>,
     pub smtp_tls: Option<String>,
+    pub allow_registration: Option<bool>,
+    pub allowed_signup_domains: Option<String>,
+    pub require_login: Option<bool>,
+    pub share_default_expiry_days: Option<u64>,
+    pub session_lifetime_days: Option<u64>,
+    pub rate_limit_auth_per_min: Option<u64>,
+    pub rate_limit_api_per_min: Option<u64>,
+    pub rate_limit_mcp_per_min: Option<u64>,
+    pub site_title: Option<String>,
+    pub job_sqlite_backup_retention: Option<u64>,
+    pub runtime_log_level: Option<String>,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+    pub google_redirect_uri: Option<String>,
 }
 
 pub async fn admin_update_settings(
@@ -2661,6 +2699,54 @@ pub async fn admin_update_settings(
             .map_err(|e| ApiError::Internal(format!("Failed to save smtp_tls: {e}")))?;
     }
 
+    save_opt("gemini_model", payload.gemini_model)?;
+    if let Some(v) = payload.allow_registration {
+        let _ = storage::set_setting("allow_registration", if v { "true" } else { "false" });
+    }
+    save_opt("allowed_signup_domains", payload.allowed_signup_domains)?;
+    if let Some(v) = payload.require_login {
+        let _ = storage::set_setting("require_login", if v { "true" } else { "false" });
+    }
+    if let Some(v) = payload.share_default_expiry_days {
+        let _ = storage::set_setting("share_default_expiry_days", &v.clamp(1, 365).to_string());
+    }
+    if let Some(v) = payload.session_lifetime_days {
+        let _ = storage::set_setting("session_lifetime_days", &v.clamp(1, 365).to_string());
+    }
+    if let Some(v) = payload.rate_limit_auth_per_min {
+        let _ = storage::set_setting("rate_limit_auth_per_min", &v.clamp(5, 1000).to_string());
+    }
+    if let Some(v) = payload.rate_limit_api_per_min {
+        let _ = storage::set_setting("rate_limit_api_per_min", &v.clamp(10, 5000).to_string());
+    }
+    if let Some(v) = payload.rate_limit_mcp_per_min {
+        let _ = storage::set_setting("rate_limit_mcp_per_min", &v.clamp(5, 2000).to_string());
+    }
+    save_opt("site_title", payload.site_title)?;
+    if let Some(v) = payload.job_sqlite_backup_retention {
+        let _ = storage::set_setting("job_sqlite_backup_retention", &v.clamp(1, 100).to_string());
+    }
+    if let Some(lvl) = payload.runtime_log_level {
+        let norm = match lvl.trim().to_uppercase().as_str() {
+            "ERROR" => "ERROR",
+            "WARN" => "WARN",
+            "DEBUG" => "DEBUG",
+            "TRACE" => "TRACE",
+            _ => "INFO",
+        };
+        let _ = storage::set_setting("runtime_log_level", norm);
+    }
+    save_opt("google_client_id", payload.google_client_id)?;
+    if let Some(secret) = payload.google_client_secret {
+        let trimmed = secret.trim();
+        if !trimmed.is_empty() && !trimmed.contains("••••") {
+            storage::set_setting("google_client_secret", trimmed).map_err(|e| {
+                ApiError::Internal(format!("Failed to save google_client_secret: {e}"))
+            })?;
+        }
+    }
+    save_opt("google_redirect_uri", payload.google_redirect_uri)?;
+
     info!("Admin {} updated OIDC/system settings", user.id);
     record_audit(
         &user,
@@ -2669,6 +2755,66 @@ pub async fn admin_update_settings(
     )
     .await;
     admin_get_settings(State(state), user).await
+}
+
+#[derive(Deserialize, Default)]
+pub struct TestSmtpPayload {
+    pub to_email: Option<String>,
+}
+
+pub async fn admin_test_smtp(
+    user: CurrentUser,
+    payload: Option<Json<TestSmtpPayload>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let to_email = match payload
+        .and_then(|p| p.0.to_email)
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(e) => e,
+        None => {
+            let uid = user.id.clone();
+            blocking(move || storage::find_user_by_id(&uid).map(|u| u.email))
+                .await?
+                .unwrap_or_default()
+        }
+    };
+    match crate::email::send_test_email(&to_email).await {
+        Ok(()) => {
+            record_audit(
+                &user,
+                "settings.smtp_test",
+                format!("Sent test email to {to_email}"),
+            )
+            .await;
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "message": format!("Test email sent to {to_email}"),
+            })))
+        }
+        Err(msg) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "error": msg,
+        }))),
+    }
+}
+
+pub async fn admin_test_gemini(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    match crate::importer::test_gemini_api_key().await {
+        Ok(msg) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "message": msg,
+        }))),
+        Err(err) => Ok(Json(serde_json::json!({
+            "ok": false,
+            "error": err,
+        }))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -3070,7 +3216,11 @@ async fn create_recipe_share_api(
     if !user.can_modify(&recipe) {
         return Err(ApiError::Forbidden);
     }
-    let ttl_days = payload.and_then(|p| p.0.ttl_days);
+    let default_ttl = storage::get_setting("share_default_expiry_days")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&d| d > 0)
+        .unwrap_or(7);
+    let ttl_days = payload.and_then(|p| p.0.ttl_days).or(Some(default_ttl));
     let rid = id.clone();
     let uid = user.id.clone();
     let (info, token) = blocking(move || storage::create_recipe_share(&rid, &uid, ttl_days))

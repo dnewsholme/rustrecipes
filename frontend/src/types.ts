@@ -160,6 +160,23 @@ export interface AdminSettings {
   smtp_from_name?: string;
   smtp_tls?: string;
   smtp_env_configured?: boolean;
+  gemini_model?: string;
+  allow_registration?: boolean;
+  allowed_signup_domains?: string;
+  require_login?: boolean;
+  share_default_expiry_days?: number;
+  session_lifetime_days?: number;
+  rate_limit_auth_per_min?: number;
+  rate_limit_api_per_min?: number;
+  rate_limit_mcp_per_min?: number;
+  site_title?: string;
+  job_sqlite_backup_retention?: number;
+  runtime_log_level?: string;
+  google_client_id?: string;
+  google_client_secret_configured?: boolean;
+  google_client_secret_masked?: string | null;
+  google_redirect_uri?: string;
+  google_env_configured?: boolean;
 }
 
 export interface AdminSystemInfo {
