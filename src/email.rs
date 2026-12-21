@@ -106,6 +106,82 @@ fn format_smtp_error(err: lettre::transport::smtp::Error) -> String {
     }
 }
 
+/// Renders a responsive, table-based branded HTML email matching the Modern Slate Kitchen palette.
+fn render_branded_email(
+    brand_name: &str,
+    heading: &str,
+    body_html: &str,
+    cta: Option<(&str, &str)>,
+    footer_note: &str,
+) -> String {
+    let escaped_brand = html_escape::encode_text(brand_name);
+    let escaped_heading = html_escape::encode_text(heading);
+    let escaped_footer = html_escape::encode_text(footer_note);
+    let cta_html = match cta {
+        Some((label, url)) if url.starts_with("http://") || url.starts_with("https://") => {
+            let escaped_label = html_escape::encode_text(label);
+            let escaped_url = html_escape::encode_double_quoted_attribute(url);
+            format!(
+                r#"<tr><td style="padding:8px 0 20px;">
+                    <a href="{escaped_url}" style="display:inline-block;padding:12px 24px;background-color:#f59e0b;color:#111827;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">{escaped_label}</a>
+                </td></tr>"#
+            )
+        }
+        _ => String::new(),
+    };
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+<body style="margin:0;padding:0;background-color:#0f1115;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2937;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#0f1115;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;background-color:#181b22;border:1px solid #272b36;border-radius:14px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#14171d;border-bottom:1px solid #272b36;padding:22px 28px;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="width:34px;height:34px;background-color:#f59e0b;border-radius:9px;text-align:center;vertical-align:middle;font-size:18px;font-weight:800;color:#111827;">R</td>
+                  <td style="padding-left:12px;font-size:18px;font-weight:800;color:#f9fafb;letter-spacing:-0.02em;">{escaped_brand}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 28px 18px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="font-size:21px;font-weight:700;color:#f3f4f6;padding-bottom:14px;letter-spacing:-0.01em;">{escaped_heading}</td>
+                </tr>
+                <tr>
+                  <td style="font-size:14.5px;line-height:1.6;color:#d1d5db;padding-bottom:16px;">{body_html}</td>
+                </tr>
+                {cta_html}
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#14171d;border-top:1px solid #272b36;padding:16px 28px;font-size:12px;line-height:1.5;color:#9ca3af;">
+              {escaped_footer}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"#
+    )
+}
+
+fn brand_name(cfg: &SmtpConfig) -> String {
+    storage::get_setting("site_title")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.from_name.clone())
+}
+
 /// Sends a test email using the currently saved SMTP configuration.
 pub async fn send_test_email(to_email: &str) -> Result<(), String> {
     let to = to_email.trim();
@@ -122,17 +198,44 @@ pub async fn send_test_email(to_email: &str) -> Result<(), String> {
     let to_addr = to
         .parse()
         .map_err(|e| format!("Invalid recipient '{to}': {e}"))?;
+    let brand = brand_name(&cfg);
+    let plain_body = format!(
+        "This is a test email from {brand}.\n\nSMTP host: {}:{}\nTLS mode: {}\n\nYour email settings are working correctly!",
+        cfg.host, cfg.port, cfg.tls
+    );
+    let body_html = format!(
+        r#"<p style="margin:0 0 14px;">Your outbound email settings are configured and working correctly.</p>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#0f1115;border:1px solid #272b36;border-radius:10px;">
+          <tr><td style="padding:12px 16px;font-size:13px;color:#9ca3af;">SMTP Host</td><td style="padding:12px 16px;font-size:13px;color:#f3f4f6;text-align:right;font-family:monospace;">{}:{}</td></tr>
+          <tr><td style="padding:12px 16px;border-top:1px solid #272b36;font-size:13px;color:#9ca3af;">TLS Mode</td><td style="padding:12px 16px;border-top:1px solid #272b36;font-size:13px;color:#f59e0b;text-align:right;font-weight:700;text-transform:uppercase;">{}</td></tr>
+        </table>"#,
+        html_escape::encode_text(&cfg.host),
+        cfg.port,
+        html_escape::encode_text(&cfg.tls),
+    );
+    let html_body = render_branded_email(
+        &brand,
+        "SMTP Test Successful",
+        &body_html,
+        None,
+        &format!("Sent by {brand} Admin Settings to verify email delivery."),
+    );
     let message = Message::builder()
         .from(from)
         .to(Mailbox::new(None, to_addr))
-        .subject(format!("{} — SMTP Test Email", cfg.from_name))
-        .singlepart(
-            SinglePart::builder()
-                .header(ContentType::TEXT_PLAIN)
-                .body(format!(
-                    "This is a test email from {}.\n\nSMTP host: {}:{}\nTLS mode: {}\n\nYour email settings are working correctly!",
-                    cfg.from_name, cfg.host, cfg.port, cfg.tls
-                )),
+        .subject(format!("{brand} — SMTP Test Email"))
+        .multipart(
+            MultiPart::alternative()
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_PLAIN)
+                        .body(plain_body),
+                )
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_HTML)
+                        .body(html_body),
+                ),
         )
         .map_err(|e| format!("Failed to build test email: {e}"))?;
 
@@ -193,7 +296,7 @@ async fn send_welcome_email(
         .map_err(|e| format!("Invalid recipient '{}': {e}", to_email))?;
     let to = Mailbox::new(None, to_addr);
 
-    let app_name = &cfg.from_name;
+    let app_name = brand_name(cfg);
     let site_line = if app_base.starts_with("http") {
         app_base.to_string()
     } else if !app_base.is_empty() {
@@ -219,25 +322,25 @@ async fn send_welcome_email(
         )
     };
 
-    let html_app_name = html_escape::encode_text(app_name);
     let html_email = html_escape::encode_text(to_email);
-    let html_link = if app_base.starts_with("http") {
-        let escaped = html_escape::encode_double_quoted_attribute(app_base);
-        format!(
-            "<p><a href=\"{escaped}\" style=\"display:inline-block;padding:10px 18px;background:#f59e0b;color:#111827;text-decoration:none;border-radius:8px;font-weight:600;\">Open {html_app_name}</a></p>"
-        )
+    let body_html = format!(
+        r#"<p style="margin:0 0 12px;">Your account (<strong style="color:#f9fafb;">{html_email}</strong>) is ready to go.</p>
+        <p style="margin:0 0 14px;">Start saving recipes, planning your weekly meals, collaborating on shared shopping lists, and logging your best cooks.</p>"#
+    );
+    let cta_label = format!("Open {app_name}");
+    let cta = if app_base.starts_with("http") {
+        Some((cta_label.as_str(), app_base))
     } else {
-        String::new()
+        None
     };
-
-    let html_body = format!(
-        "<div style=\"font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#1f2937;\">\
-         <h2 style=\"margin-top:0;\">Welcome to {html_app_name}!</h2>\
-         <p>Your account (<strong>{html_email}</strong>) is now ready.</p>\
-         <p>You can start saving recipes, planning meals, creating shared shopping lists, and tracking your cooks.</p>\
-         {html_link}\
-         <p style=\"color:#6b7280;font-size:0.9rem;margin-top:24px;\">Happy cooking!</p>\
-         </div>"
+    let html_body = render_branded_email(
+        &app_name,
+        &format!("Welcome to {app_name}!"),
+        &body_html,
+        cta,
+        &format!(
+            "You received this email because an account was created on {app_name}. Happy cooking!"
+        ),
     );
 
     let message = Message::builder()
