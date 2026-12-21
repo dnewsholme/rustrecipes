@@ -875,119 +875,119 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     const isExpanded = expandedUserId === u.id;
                     return (
                       <React.Fragment key={u.id}>
-                      <tr style={{ borderBottom: '1px solid var(--border-color)' }}>
-                        <td style={{ padding: '0.65rem', fontWeight: 600 }}>
-                          {u.email} {isSelf && <span style={{ fontSize: '0.75rem', color: 'var(--accent)' }}>(you)</span>}
-                        </td>
-                        <td style={{ padding: '0.65rem' }}>
-                          <span
-                            style={{
-                              padding: '0.15rem 0.5rem',
-                              borderRadius: '999px',
-                              fontSize: '0.75rem',
-                              fontWeight: 600,
-                              background: u.is_admin ? 'rgba(99,102,241,0.18)' : 'rgba(148,163,184,0.15)',
-                              color: u.is_admin ? '#818cf8' : 'var(--text-secondary)',
-                            }}
-                          >
-                            {u.is_admin ? 'Admin' : 'User'}
-                          </span>
-                        </td>
-                        <td style={{ padding: '0.65rem', color: 'var(--text-secondary)' }}>
-                          {u.has_password ? 'Password' : 'SSO / OIDC'}
-                          {u.passkey_count > 0 && (
-                            <span style={{ fontSize: '0.75rem', marginLeft: '0.35rem', color: 'var(--accent)' }}>
-                              +{u.passkey_count} passkey{u.passkey_count === 1 ? '' : 's'}
-                            </span>
-                          )}
-                        </td>
-                        <td style={{ padding: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                          <strong style={{ color: 'var(--text-primary)' }}>{u.recipe_count ?? 0}</strong> recipes
-                          {(u.private_recipe_count ?? 0) > 0 && ` (${u.private_recipe_count} priv)`}
-                          {' · '}
-                          {u.favorite_count ?? 0} favs
-                          {' · '}
-                          {u.cook_log_count ?? 0} cooked
-                        </td>
-                        <td style={{ padding: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                          {u.household_name || '—'}
-                        </td>
-                        <td style={{ padding: '0.65rem', fontSize: '0.8rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                          {u.created_at ? u.created_at.slice(0, 10) : '—'}
-                        </td>
-                        <td style={{ padding: '0.65rem', textAlign: 'right' }}>
-                          <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
-                            >
-                              {isExpanded ? 'Hide' : 'Details'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={isSelf && u.is_admin}
-                              onClick={() => handleToggleRole(u)}
-                              title={u.is_admin ? 'Demote to User' : 'Promote to Admin'}
-                            >
-                              {u.is_admin ? 'Demote' : 'Make Admin'}
-                            </button>
-                            {u.has_password && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                onClick={() => {
-                                  setResetPasswordUser(u);
-                                  setResetPasswordVal('');
-                                }}
-                              >
-                                Reset PW
-                              </button>
-                            )}
-                            {!isSelf && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                style={{ color: '#ef4444' }}
-                                onClick={() => handleDeleteUser(u)}
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                      {isExpanded && (
-                        <tr style={{ background: 'var(--bg-primary)', borderBottom: '1px solid var(--border-color)' }}>
-                          <td colSpan={7} style={{ padding: '0.85rem 1rem' }}>
-                            <div
+                        <tr style={{ borderBottom: '1px solid var(--border-color)' }}>
+                          <td style={{ padding: '0.65rem', fontWeight: 600 }}>
+                            {u.email} {isSelf && <span style={{ fontSize: '0.75rem', color: 'var(--accent)' }}>(you)</span>}
+                          </td>
+                          <td style={{ padding: '0.65rem' }}>
+                            <span
                               style={{
-                                display: 'grid',
-                                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                                gap: '0.6rem',
-                                fontSize: '0.82rem',
+                                padding: '0.15rem 0.5rem',
+                                borderRadius: '999px',
+                                fontSize: '0.75rem',
+                                fontWeight: 600,
+                                background: u.is_admin ? 'rgba(99,102,241,0.18)' : 'rgba(148,163,184,0.15)',
+                                color: u.is_admin ? '#818cf8' : 'var(--text-secondary)',
                               }}
                             >
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Public Recipes:</span> <strong>{u.public_recipe_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Private Recipes:</span> <strong>{u.private_recipe_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Favorites:</span> <strong>{u.favorite_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Cook Logs:</span> <strong>{u.cook_log_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Recipe Notes:</span> <strong>{u.notes_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Meal Plan Items:</span> <strong>{u.meal_plan_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Shopping Lists:</span> <strong>{u.shopping_list_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Passkeys:</span> <strong>{u.passkey_count}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>API Tokens:</span> <strong>{u.api_token_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>OAuth Grants:</span> <strong>{u.oauth_grant_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Active Shares:</span> <strong>{u.share_link_count ?? 0}</strong></div>
-                              <div><span style={{ color: 'var(--text-secondary)' }}>Household:</span> <strong>{u.household_name || 'None'}</strong></div>
-                            </div>
-                            <div style={{ marginTop: '0.55rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                              User ID: <code>{u.id}</code> &middot; Joined: {u.created_at || 'Unknown'}
+                              {u.is_admin ? 'Admin' : 'User'}
+                            </span>
+                          </td>
+                          <td style={{ padding: '0.65rem', color: 'var(--text-secondary)' }}>
+                            {u.has_password ? 'Password' : 'SSO / OIDC'}
+                            {u.passkey_count > 0 && (
+                              <span style={{ fontSize: '0.75rem', marginLeft: '0.35rem', color: 'var(--accent)' }}>
+                                +{u.passkey_count} passkey{u.passkey_count === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                            <strong style={{ color: 'var(--text-primary)' }}>{u.recipe_count ?? 0}</strong> recipes
+                            {(u.private_recipe_count ?? 0) > 0 && ` (${u.private_recipe_count} priv)`}
+                            {' · '}
+                            {u.favorite_count ?? 0} favs
+                            {' · '}
+                            {u.cook_log_count ?? 0} cooked
+                          </td>
+                          <td style={{ padding: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                            {u.household_name || '—'}
+                          </td>
+                          <td style={{ padding: '0.65rem', fontSize: '0.8rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                            {u.created_at ? u.created_at.slice(0, 10) : '—'}
+                          </td>
+                          <td style={{ padding: '0.65rem', textAlign: 'right' }}>
+                            <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
+                              >
+                                {isExpanded ? 'Hide' : 'Details'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={isSelf && u.is_admin}
+                                onClick={() => handleToggleRole(u)}
+                                title={u.is_admin ? 'Demote to User' : 'Promote to Admin'}
+                              >
+                                {u.is_admin ? 'Demote' : 'Make Admin'}
+                              </button>
+                              {u.has_password && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => {
+                                    setResetPasswordUser(u);
+                                    setResetPasswordVal('');
+                                  }}
+                                >
+                                  Reset PW
+                                </button>
+                              )}
+                              {!isSelf && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  style={{ color: '#ef4444' }}
+                                  onClick={() => handleDeleteUser(u)}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
-                      )}
+                        {isExpanded && (
+                          <tr style={{ background: 'var(--bg-primary)', borderBottom: '1px solid var(--border-color)' }}>
+                            <td colSpan={7} style={{ padding: '0.85rem 1rem' }}>
+                              <div
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                                  gap: '0.6rem',
+                                  fontSize: '0.82rem',
+                                }}
+                              >
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Public Recipes:</span> <strong>{u.public_recipe_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Private Recipes:</span> <strong>{u.private_recipe_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Favorites:</span> <strong>{u.favorite_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Cook Logs:</span> <strong>{u.cook_log_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Recipe Notes:</span> <strong>{u.notes_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Meal Plan Items:</span> <strong>{u.meal_plan_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Shopping Lists:</span> <strong>{u.shopping_list_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Passkeys:</span> <strong>{u.passkey_count}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>API Tokens:</span> <strong>{u.api_token_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>OAuth Grants:</span> <strong>{u.oauth_grant_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Active Shares:</span> <strong>{u.share_link_count ?? 0}</strong></div>
+                                <div><span style={{ color: 'var(--text-secondary)' }}>Household:</span> <strong>{u.household_name || 'None'}</strong></div>
+                              </div>
+                              <div style={{ marginTop: '0.55rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                User ID: <code>{u.id}</code> &middot; Joined: {u.created_at || 'Unknown'}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
                       </React.Fragment>
                     );
                   })}
@@ -2243,187 +2243,187 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         const q = jobSearch.trim().toLowerCase();
         const visibleJobs = q
           ? jobs.filter(
-              (j) =>
-                j.name.toLowerCase().includes(q) ||
-                j.description.toLowerCase().includes(q) ||
-                j.id.toLowerCase().includes(q)
-            )
+            (j) =>
+              j.name.toLowerCase().includes(q) ||
+              j.description.toLowerCase().includes(q) ||
+              j.id.toLowerCase().includes(q)
+          )
           : jobs;
         return (
-        <div className="admin-tab-grid">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
-              <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                {jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} · {enabledCount} enabled ·{' '}
-                <span style={{ color: errorCount > 0 ? 'var(--danger)' : undefined }}>
-                  {errorCount} {errorCount === 1 ? 'error' : 'errors'}
+          <div className="admin-tab-grid">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
+                <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                  {jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} · {enabledCount} enabled ·{' '}
+                  <span style={{ color: errorCount > 0 ? 'var(--danger)' : undefined }}>
+                    {errorCount} {errorCount === 1 ? 'error' : 'errors'}
+                  </span>
                 </span>
-              </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <input
+                  type="search"
+                  className="input"
+                  placeholder="Filter jobs..."
+                  value={jobSearch}
+                  onChange={(e) => setJobSearch(e.target.value)}
+                  style={{ width: 200, padding: '0.35rem 0.65rem', fontSize: '0.84rem' }}
+                />
+                <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <input
-                type="search"
-                className="input"
-                placeholder="Filter jobs..."
-                value={jobSearch}
-                onChange={(e) => setJobSearch(e.target.value)}
-                style={{ width: 200, padding: '0.35rem 0.65rem', fontSize: '0.84rem' }}
-              />
-              <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
-                <RefreshCw size={14} /> Refresh
-              </button>
-            </div>
-          </div>
-          {visibleJobs.length === 0 ? (
-            <div style={cardStyle}>
-              {jobs.length === 0 ? 'No scheduled jobs registered.' : 'No scheduled jobs match your filter.'}
-            </div>
-          ) : (
-            visibleJobs.map((job) => (
-              <div key={job.id} style={{ ...cardStyle, display: 'grid', gap: '0.85rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>{job.name}</strong>
-                      <span
-                        className={`badge ${job.enabled ? 'badge-success' : ''}`}
-                        style={{ fontSize: '0.72rem' }}
-                      >
-                        {job.enabled ? 'Enabled' : 'Disabled'}
-                      </span>
-                      {job.last_status && (
+            {visibleJobs.length === 0 ? (
+              <div style={cardStyle}>
+                {jobs.length === 0 ? 'No scheduled jobs registered.' : 'No scheduled jobs match your filter.'}
+              </div>
+            ) : (
+              visibleJobs.map((job) => (
+                <div key={job.id} style={{ ...cardStyle, display: 'grid', gap: '0.85rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>{job.name}</strong>
                         <span
-                          className={`badge ${job.last_status === 'ok' ? 'badge-success' : ''}`}
-                          style={{
-                            fontSize: '0.72rem',
-                            color: job.last_status === 'ok' ? undefined : 'var(--danger)',
-                          }}
+                          className={`badge ${job.enabled ? 'badge-success' : ''}`}
+                          style={{ fontSize: '0.72rem' }}
                         >
-                          Last: {job.last_status.toUpperCase()}
+                          {job.enabled ? 'Enabled' : 'Disabled'}
                         </span>
-                      )}
+                        {job.last_status && (
+                          <span
+                            className={`badge ${job.last_status === 'ok' ? 'badge-success' : ''}`}
+                            style={{
+                              fontSize: '0.72rem',
+                              color: job.last_status === 'ok' ? undefined : 'var(--danger)',
+                            }}
+                          >
+                            Last: {job.last_status.toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <p style={{ margin: '0.3rem 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                        {job.description}
+                      </p>
                     </div>
-                    <p style={{ margin: '0.3rem 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-                      {job.description}
-                    </p>
+                    <button
+                      type="button"
+                      id={`run-job-${job.id}-btn`}
+                      className="btn btn-primary btn-sm"
+                      style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                      disabled={runningJobId === job.id}
+                      onClick={async () => {
+                        setRunningJobId(job.id);
+                        const started = performance.now();
+                        try {
+                          await api.runAdminJob(job.id);
+                          const elapsedMs = Math.round(performance.now() - started);
+                          setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
+                          showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
+                          loadJobs();
+                        } catch (e: any) {
+                          showNotice('err', e.message || 'Job failed');
+                        } finally {
+                          setRunningJobId(null);
+                        }
+                      }}
+                    >
+                      <Play size={14} /> {runningJobId === job.id ? 'Running...' : 'Run Now'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    id={`run-job-${job.id}-btn`}
-                    className="btn btn-primary btn-sm"
-                    style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-                    disabled={runningJobId === job.id}
-                    onClick={async () => {
-                      setRunningJobId(job.id);
-                      const started = performance.now();
-                      try {
-                        await api.runAdminJob(job.id);
-                        const elapsedMs = Math.round(performance.now() - started);
-                        setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
-                        showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
-                        loadJobs();
-                      } catch (e: any) {
-                        showNotice('err', e.message || 'Job failed');
-                      } finally {
-                        setRunningJobId(null);
-                      }
-                    }}
-                  >
-                    <Play size={14} /> {runningJobId === job.id ? 'Running...' : 'Run Now'}
-                  </button>
-                </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                  <div>
-                    Last Run:{' '}
-                    <strong style={{ color: 'var(--text-primary)' }}>
-                      {job.last_run_epoch ? formatUnixTimestamp(String(job.last_run_epoch)) : 'Never'}
-                    </strong>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                    <div>
+                      Last Run:{' '}
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        {job.last_run_epoch ? formatUnixTimestamp(String(job.last_run_epoch)) : 'Never'}
+                      </strong>
+                    </div>
+                    <div>
+                      Next Run:{' '}
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
+                      </strong>
+                    </div>
+                    {jobDurations[job.id] != null && (
+                      <div style={{ color: 'var(--success, #10b981)' }}>
+                        Last manual run: <strong>{jobDurations[job.id]}ms</strong>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    Next Run:{' '}
-                    <strong style={{ color: 'var(--text-primary)' }}>
-                      {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
-                    </strong>
-                  </div>
-                  {jobDurations[job.id] != null && (
-                    <div style={{ color: 'var(--success, #10b981)' }}>
-                      Last manual run: <strong>{jobDurations[job.id]}ms</strong>
+
+                  {job.last_error && (
+                    <div style={{ fontSize: '0.82rem', color: 'var(--danger)', background: 'rgba(239,68,68,0.1)', padding: '0.5rem 0.75rem', borderRadius: '8px' }}>
+                      {job.last_error}
                     </div>
                   )}
-                </div>
 
-                {job.last_error && (
-                  <div style={{ fontSize: '0.82rem', color: 'var(--danger)', background: 'rgba(239,68,68,0.1)', padding: '0.5rem 0.75rem', borderRadius: '8px' }}>
-                    {job.last_error}
-                  </div>
-                )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.88rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={job.enabled}
+                        disabled={savingJobId === job.id}
+                        onChange={async (e) => {
+                          setSavingJobId(job.id);
+                          try {
+                            await api.updateAdminJob(job.id, { enabled: e.target.checked });
+                            showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
+                            loadJobs();
+                          } catch (err: any) {
+                            showNotice('err', err.message || 'Failed to update job');
+                          } finally {
+                            setSavingJobId(null);
+                          }
+                        }}
+                      />
+                      Enabled
+                    </label>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.88rem' }}>
-                    <input
-                      type="checkbox"
-                      checked={job.enabled}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+                      Every
+                      <input
+                        type="number"
+                        min={1}
+                        max={720}
+                        value={jobIntervals[job.id] ?? String(job.interval_hours)}
+                        onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
+                        style={{ ...inputStyle, width: '80px', padding: '0.35rem 0.5rem' }}
+                      />
+                      hours
+                    </label>
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
                       disabled={savingJobId === job.id}
-                      onChange={async (e) => {
+                      onClick={async () => {
+                        const hrs = Number(jobIntervals[job.id]);
+                        if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
+                          showNotice('err', 'Interval must be between 1 and 720 hours.');
+                          return;
+                        }
                         setSavingJobId(job.id);
                         try {
-                          await api.updateAdminJob(job.id, { enabled: e.target.checked });
-                          showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
+                          await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
+                          showNotice('ok', 'Schedule saved.');
                           loadJobs();
                         } catch (err: any) {
-                          showNotice('err', err.message || 'Failed to update job');
+                          showNotice('err', err.message || 'Failed to save schedule');
                         } finally {
                           setSavingJobId(null);
                         }
                       }}
-                    />
-                    Enabled
-                  </label>
-
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                    Every
-                    <input
-                      type="number"
-                      min={1}
-                      max={720}
-                      value={jobIntervals[job.id] ?? String(job.interval_hours)}
-                      onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
-                      style={{ ...inputStyle, width: '80px', padding: '0.35rem 0.5rem' }}
-                    />
-                    hours
-                  </label>
-
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={savingJobId === job.id}
-                    onClick={async () => {
-                      const hrs = Number(jobIntervals[job.id]);
-                      if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
-                        showNotice('err', 'Interval must be between 1 and 720 hours.');
-                        return;
-                      }
-                      setSavingJobId(job.id);
-                      try {
-                        await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
-                        showNotice('ok', 'Schedule saved.');
-                        loadJobs();
-                      } catch (err: any) {
-                        showNotice('err', err.message || 'Failed to save schedule');
-                      } finally {
-                        setSavingJobId(null);
-                      }
-                    }}
-                  >
-                    <Save size={14} /> Save Interval
-                  </button>
+                    >
+                      <Save size={14} /> Save Interval
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))
-          )}
-        </div>
+              ))
+            )}
+          </div>
         );
       })()}
 
