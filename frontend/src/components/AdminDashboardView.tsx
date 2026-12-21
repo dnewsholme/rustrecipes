@@ -658,8 +658,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: '0.4rem',
-          overflowX: 'auto',
           borderBottom: '1px solid var(--border-color)',
           paddingBottom: '0.6rem',
           marginBottom: '1.5rem',
