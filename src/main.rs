@@ -14,6 +14,19 @@ mod passkeys;
 mod rate_limit;
 mod storage;
 
+static LOG_FILTER_HANDLE: std::sync::OnceLock<
+    tracing_subscriber::reload::Handle<tracing_subscriber::EnvFilter, tracing_subscriber::Registry>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn set_runtime_log_level(level: &str) {
+    if let Some(handle) = LOG_FILTER_HANDLE.get() {
+        let l = level.trim().to_lowercase();
+        let filter =
+            tracing_subscriber::EnvFilter::new(format!("recipemanager={l},tower_http={l}"));
+        let _ = handle.reload(filter);
+    }
+}
+
 use askama::Template;
 use axum::{
     Form, Router,
@@ -155,6 +168,36 @@ struct AppState {
 }
 
 impl AppState {
+    /// Returns the effective Google OAuth config, preferring DB-stored admin settings over env-var defaults.
+    pub(crate) fn effective_google_oauth(&self) -> Option<GoogleOauthConfig> {
+        let base = self.google_oauth.clone();
+        let db_client_id =
+            storage::get_setting("google_client_id").filter(|s| !s.trim().is_empty());
+        let db_secret =
+            storage::get_setting("google_client_secret").filter(|s| !s.trim().is_empty());
+        let db_redirect =
+            storage::get_setting("google_redirect_uri").filter(|s| !s.trim().is_empty());
+        if db_client_id.is_none() && db_secret.is_none() && db_redirect.is_none() {
+            return base;
+        }
+        let client_id = db_client_id.or_else(|| base.as_ref().map(|b| b.client_id.clone()))?;
+        let client_secret = db_secret
+            .or_else(|| base.as_ref().map(|b| b.client_secret.clone()))
+            .filter(|s| !s.trim().is_empty())?;
+        let redirect_uri = db_redirect
+            .or_else(|| base.as_ref().map(|b| b.redirect_uri.clone()))
+            .unwrap_or_default();
+        let admin_email = base
+            .map(|b| b.admin_email)
+            .unwrap_or_else(|| std::env::var("ADMIN_EMAIL").unwrap_or_default());
+        Some(GoogleOauthConfig {
+            client_id,
+            client_secret,
+            redirect_uri,
+            admin_email,
+        })
+    }
+
     /// Returns the effective OIDC config, preferring DB-stored admin settings over env-var defaults.
     pub(crate) fn effective_oidc(&self) -> Option<OidcConfig> {
         let db_enabled = storage::get_setting("oidc_enabled");
@@ -609,6 +652,16 @@ async fn login_submit(
         _ => admin_email,
     };
 
+    if storage::get_setting("sso_only_mode").as_deref() == Some("true")
+        && (state.effective_oidc().is_some() || state.effective_google_oauth().is_some())
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "Password login is disabled. Please sign in with SSO.",
+        )
+            .into_response();
+    }
+
     if let Some(user) = storage::find_user_by_email(&email_lookup) {
         if let Ok(true) = bcrypt::verify(&form.password, &user.password_hash) {
             let cookie_path = if state.app_base.is_empty() {
@@ -799,7 +852,8 @@ async fn login_google(
     jar: PrivateCookieJar,
     Query(query): Query<OAuthLinkQuery>,
 ) -> impl IntoResponse {
-    let config = match &state.google_oauth {
+    let eff_google = state.effective_google_oauth();
+    let config = match &eff_google {
         Some(c) => c,
         None => {
             warn!("Google OAuth login requested but Google OAuth is not configured");
@@ -880,7 +934,8 @@ async fn login_google_callback(
     jar: PrivateCookieJar,
     Query(query): Query<GoogleCallbackQuery>,
 ) -> impl IntoResponse {
-    let config = match &state.google_oauth {
+    let eff_google = state.effective_google_oauth();
+    let config = match &eff_google {
         Some(c) => c,
         None => {
             warn!("Google OAuth callback received but Google OAuth is not configured");
@@ -1926,11 +1981,21 @@ async fn main() {
 
     let log_buffer = logs::LogBuffer::new(2000);
     {
-        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-        let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "recipemanager=info,tower_http=info".into());
+        use tracing_subscriber::{layer::SubscriberExt, reload, util::SubscriberInitExt};
+        let env_filter = storage::get_setting("runtime_log_level")
+            .filter(|s| !s.trim().is_empty())
+            .map(|lvl| {
+                let l = lvl.trim().to_lowercase();
+                tracing_subscriber::EnvFilter::new(format!("recipemanager={l},tower_http={l}"))
+            })
+            .unwrap_or_else(|| {
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "recipemanager=info,tower_http=info".into())
+            });
+        let (filter_layer, reload_handle) = reload::Layer::new(env_filter);
+        let _ = LOG_FILTER_HANDLE.set(reload_handle);
         tracing_subscriber::registry()
-            .with(env_filter)
+            .with(filter_layer)
             .with(tracing_subscriber::fmt::layer())
             .with(logs::LogBufferLayer::new(log_buffer.clone()))
             .init();

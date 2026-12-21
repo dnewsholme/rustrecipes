@@ -1965,11 +1965,23 @@ pub async fn get_current_user_api(
     };
 
     let eff_oidc = state.effective_oidc();
+    let eff_google = state.effective_google_oauth();
+    let site_title = storage::get_setting("site_title")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "RustRecipes".to_string());
+    let maintenance_banner = storage::get_setting("maintenance_banner")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_default();
     let config = serde_json::json!({
         "app_base": state.app_base,
-        "google_auth_enabled": state.google_oauth.is_some(),
+        "google_auth_enabled": eff_google.is_some(),
         "oidc_auth_enabled": eff_oidc.is_some(),
         "oidc_provider_name": eff_oidc.as_ref().map(|o| o.provider_name.clone()).unwrap_or_default(),
+        "site_title": site_title,
+        "sso_only_mode": storage::get_setting("sso_only_mode").as_deref() == Some("true"),
+        "allow_registration": storage::get_setting("allow_registration").as_deref() != Some("false"),
+        "require_login": storage::get_setting("require_login").as_deref() == Some("true"),
+        "maintenance_banner": maintenance_banner,
     });
 
     Json(serde_json::json!({
@@ -2581,6 +2593,13 @@ pub async fn admin_get_settings(
         "google_client_secret_masked": storage::get_setting("google_client_secret").filter(|s| !s.trim().is_empty()).or_else(|| state.google_oauth.as_ref().map(|g| g.client_secret.clone()).filter(|s| !s.is_empty())).as_deref().map(mask_secret),
         "google_redirect_uri": get_val("google_redirect_uri", state.google_oauth.as_ref().map(|g| g.redirect_uri.as_str())),
         "google_env_configured": state.google_oauth.is_some(),
+        "sso_only_mode": storage::get_setting("sso_only_mode").as_deref() == Some("true"),
+        "welcome_email_enabled": storage::get_setting("welcome_email_enabled").as_deref() != Some("false"),
+        "max_upload_size_mb": storage::get_setting("max_upload_size_mb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(20),
+        "thumbnail_width_px": storage::get_setting("thumbnail_width_px").and_then(|v| v.parse::<u64>().ok()).unwrap_or(480),
+        "thumbnail_quality": storage::get_setting("thumbnail_quality").and_then(|v| v.parse::<u64>().ok()).unwrap_or(80),
+        "maintenance_banner": get_val("maintenance_banner", None),
+        "cors_allowed_origins": get_val("cors_allowed_origins", None),
     })))
 }
 
@@ -2621,6 +2640,13 @@ pub struct AdminUpdateSettingsPayload {
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
     pub google_redirect_uri: Option<String>,
+    pub sso_only_mode: Option<bool>,
+    pub welcome_email_enabled: Option<bool>,
+    pub max_upload_size_mb: Option<u64>,
+    pub thumbnail_width_px: Option<u64>,
+    pub thumbnail_quality: Option<u64>,
+    pub maintenance_banner: Option<String>,
+    pub cors_allowed_origins: Option<String>,
 }
 
 pub async fn admin_update_settings(
@@ -2741,7 +2767,25 @@ pub async fn admin_update_settings(
             _ => "INFO",
         };
         let _ = storage::set_setting("runtime_log_level", norm);
+        crate::set_runtime_log_level(norm);
     }
+    if let Some(v) = payload.sso_only_mode {
+        let _ = storage::set_setting("sso_only_mode", if v { "true" } else { "false" });
+    }
+    if let Some(v) = payload.welcome_email_enabled {
+        let _ = storage::set_setting("welcome_email_enabled", if v { "true" } else { "false" });
+    }
+    if let Some(v) = payload.max_upload_size_mb {
+        let _ = storage::set_setting("max_upload_size_mb", &v.clamp(1, 200).to_string());
+    }
+    if let Some(v) = payload.thumbnail_width_px {
+        let _ = storage::set_setting("thumbnail_width_px", &v.clamp(160, 1600).to_string());
+    }
+    if let Some(v) = payload.thumbnail_quality {
+        let _ = storage::set_setting("thumbnail_quality", &v.clamp(30, 100).to_string());
+    }
+    save_opt("maintenance_banner", payload.maintenance_banner)?;
+    save_opt("cors_allowed_origins", payload.cors_allowed_origins)?;
     save_opt("google_client_id", payload.google_client_id)?;
     if let Some(secret) = payload.google_client_secret {
         let trimmed = secret.trim();

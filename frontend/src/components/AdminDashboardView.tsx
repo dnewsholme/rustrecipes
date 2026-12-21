@@ -1289,6 +1289,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   Enable SMTP Email Delivery
                 </label>
 
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    id="admin-welcome-email-enabled"
+                    type="checkbox"
+                    checked={settings.welcome_email_enabled !== false}
+                    onChange={(e) => setSettings({ ...settings, welcome_email_enabled: e.target.checked })}
+                  />
+                  Send Welcome Email on Registration
+                </label>
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Host</label>
@@ -1422,6 +1432,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   />
                   Private-instance mode (require login to view recipes)
                 </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.sso_only_mode)}
+                    onChange={(e) => setSettings({ ...settings, sso_only_mode: e.target.checked })}
+                  />
+                  SSO-only mode (disable local password login when OIDC/Google is enabled)
+                </label>
                 <div>
                   <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Allowed Signup Domains (comma-separated, optional)</label>
                   <input
@@ -1535,6 +1553,59 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <option value="TRACE">TRACE</option>
                     </select>
                   </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Max Upload Size (MB)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={settings.max_upload_size_mb ?? 20}
+                      onChange={(e) => setSettings({ ...settings, max_upload_size_mb: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Thumbnail Width (px)</label>
+                    <input
+                      type="number"
+                      min={160}
+                      max={1600}
+                      value={settings.thumbnail_width_px ?? 480}
+                      onChange={(e) => setSettings({ ...settings, thumbnail_width_px: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Thumbnail Quality (30-100)</label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={100}
+                      value={settings.thumbnail_quality ?? 80}
+                      onChange={(e) => setSettings({ ...settings, thumbnail_quality: Number(e.target.value) })}
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Announcement / Maintenance Banner (optional)</label>
+                  <input
+                    type="text"
+                    value={settings.maintenance_banner || ''}
+                    onChange={(e) => setSettings({ ...settings, maintenance_banner: e.target.value })}
+                    placeholder="e.g. Scheduled backup maintenance at 22:00 UTC"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>CORS Allowed Origins (comma-separated, optional)</label>
+                  <input
+                    type="text"
+                    value={settings.cors_allowed_origins || ''}
+                    onChange={(e) => setSettings({ ...settings, cors_allowed_origins: e.target.value })}
+                    placeholder="https://app.example.com"
+                    style={inputStyle}
+                  />
                 </div>
               </div>
 

@@ -186,6 +186,13 @@ export const App: React.FC = () => {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
+  // Apply custom site title when configured in Admin Settings
+  useEffect(() => {
+    if (auth.config?.site_title && auth.config.site_title !== 'RustRecipes') {
+      document.title = auth.config.site_title;
+    }
+  }, [auth.config?.site_title]);
+
   const loadPlannedMeals = async () => {
     try {
       const meals = await api.getMealPlan();
@@ -606,6 +613,24 @@ export const App: React.FC = () => {
       />
 
       <main className="main-content">
+        {auth.config?.maintenance_banner && (
+          <div
+            id="maintenance-banner"
+            style={{
+              padding: '0.65rem 1rem',
+              marginBottom: '1rem',
+              borderRadius: '10px',
+              background: 'rgba(245, 158, 11, 0.14)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              color: 'var(--text-primary)',
+              fontSize: '0.88rem',
+              fontWeight: 500,
+              textAlign: 'center',
+            }}
+          >
+            {auth.config.maintenance_banner}
+          </div>
+        )}
         {/* RECIPES CATALOG VIEW */}
         {activeView === 'recipes' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>

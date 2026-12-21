@@ -177,6 +177,13 @@ export interface AdminSettings {
   google_client_secret_masked?: string | null;
   google_redirect_uri?: string;
   google_env_configured?: boolean;
+  sso_only_mode?: boolean;
+  welcome_email_enabled?: boolean;
+  max_upload_size_mb?: number;
+  thumbnail_width_px?: number;
+  thumbnail_quality?: number;
+  maintenance_banner?: string;
+  cors_allowed_origins?: string;
 }
 
 export interface AdminSystemInfo {
@@ -236,6 +243,11 @@ export interface AuthConfig {
   google_auth_enabled: boolean;
   oidc_auth_enabled: boolean;
   oidc_provider_name: string;
+  site_title?: string;
+  sso_only_mode?: boolean;
+  allow_registration?: boolean;
+  require_login?: boolean;
+  maintenance_banner?: string;
 }
 
 export interface AuthState {

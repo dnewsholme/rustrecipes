@@ -146,6 +146,9 @@ pub async fn send_test_email(to_email: &str) -> Result<(), String> {
 /// Sends a welcome email in the background if SMTP is configured and enabled.
 /// Never blocks or fails the caller's registration request.
 pub fn send_welcome_email_bg(to_email: &str, app_base: &str) {
+    if storage::get_setting("welcome_email_enabled").as_deref() == Some("false") {
+        return;
+    }
     let to = to_email.trim().to_string();
     if to.is_empty() || !to.contains('@') {
         return;
