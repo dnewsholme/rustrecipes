@@ -231,11 +231,18 @@ pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
     }
 }
 
+fn get_gemini_api_key() -> Option<String> {
+    crate::storage::get_setting("gemini_api_key")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("GEMINI_API_KEY").ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
 pub async fn import_recipe_from_text(text: &str) -> Result<Recipe, ImportError> {
-    let api_key = match std::env::var("GEMINI_API_KEY") {
-        Ok(key) => key,
-        Err(_) => {
-            warn!("GEMINI_API_KEY not set, cannot use Gemini fallback");
+    let api_key = match get_gemini_api_key() {
+        Some(key) => key,
+        None => {
+            warn!("GEMINI_API_KEY not set in admin settings or env, cannot use Gemini fallback");
             return Err(ImportError::NoApiKey);
         }
     };
@@ -774,10 +781,10 @@ pub async fn import_recipe_from_photo(
     mime_type: &str,
     image_data: &[u8],
 ) -> Result<Recipe, ImportError> {
-    let api_key = match std::env::var("GEMINI_API_KEY") {
-        Ok(key) => key,
-        Err(e) => {
-            println!("Error reading GEMINI_API_KEY: {:?}", e);
+    let api_key = match get_gemini_api_key() {
+        Some(key) => key,
+        None => {
+            warn!("GEMINI_API_KEY not set in admin settings or env, cannot import from photo");
             return Err(ImportError::NoApiKey);
         }
     };

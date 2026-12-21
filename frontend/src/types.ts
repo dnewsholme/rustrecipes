@@ -147,6 +147,19 @@ export interface AdminSettings {
   oidc_env_configured: boolean;
   google_auth_enabled: boolean;
   mcp_endpoint: string;
+  gemini_api_key_configured?: boolean;
+  gemini_api_key_masked?: string | null;
+  gemini_env_configured?: boolean;
+  smtp_enabled?: boolean;
+  smtp_host?: string;
+  smtp_port?: string;
+  smtp_user?: string;
+  smtp_password_configured?: boolean;
+  smtp_password_masked?: string | null;
+  smtp_from_email?: string;
+  smtp_from_name?: string;
+  smtp_tls?: string;
+  smtp_env_configured?: boolean;
 }
 
 export interface AdminSystemInfo {

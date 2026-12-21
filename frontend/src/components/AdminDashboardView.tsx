@@ -86,6 +86,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // OIDC state
   const [settings, setSettings] = useState<AdminSettings | null>(null);
   const [secretInput, setSecretInput] = useState('');
+  const [geminiKeyInput, setGeminiKeyInput] = useState('');
+  const [smtpPasswordInput, setSmtpPasswordInput] = useState('');
   const [savingOidc, setSavingOidc] = useState(false);
   const [testingOidc, setTestingOidc] = useState(false);
   const [discoveryResult, setDiscoveryResult] = useState<{
@@ -346,19 +348,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (!settings) return;
     setSavingOidc(true);
     try {
-      const payload: Partial<AdminSettings> & { oidc_client_secret?: string } = {
+      const payload: Partial<AdminSettings> & {
+        oidc_client_secret?: string;
+        gemini_api_key?: string;
+        smtp_password?: string;
+      } = {
         ...settings,
       };
       if (secretInput.trim()) {
         payload.oidc_client_secret = secretInput.trim();
       }
+      if (geminiKeyInput.trim()) {
+        payload.gemini_api_key = geminiKeyInput.trim();
+      }
+      if (smtpPasswordInput.trim()) {
+        payload.smtp_password = smtpPasswordInput.trim();
+      }
       const updated = await api.updateAdminSettings(payload);
       setSettings(updated);
       setSecretInput('');
-      showNotice('ok', 'OIDC settings saved and active immediately.');
+      setGeminiKeyInput('');
+      setSmtpPasswordInput('');
+      showNotice('ok', 'Settings saved and active immediately.');
       if (onAuthChanged) onAuthChanged();
     } catch (e: any) {
-      showNotice('err', e.message || 'Failed to save OIDC settings');
+      showNotice('err', e.message || 'Failed to save settings');
     } finally {
       setSavingOidc(false);
     }
@@ -1072,9 +1086,142 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               </div>
 
+              {/* Gemini AI Configuration */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Gemini AI Configuration</h4>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    {settings.gemini_api_key_configured
+                      ? `Configured (${settings.gemini_api_key_masked})`
+                      : 'Not configured'}
+                    {settings.gemini_env_configured ? ' · env fallback present' : ''}
+                  </span>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    Gemini API Key {settings.gemini_api_key_configured ? `(saved: ${settings.gemini_api_key_masked})` : ''}
+                  </label>
+                  <input
+                    id="admin-gemini-api-key-input"
+                    type="password"
+                    value={geminiKeyInput}
+                    onChange={(e) => setGeminiKeyInput(e.target.value)}
+                    placeholder={settings.gemini_api_key_configured ? 'Leave blank to keep current API key' : 'Enter GEMINI_API_KEY'}
+                    style={inputStyle}
+                  />
+                </div>
+                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  Used for AI recipe extraction from URLs, text, YouTube transcripts, and cookbook photos. Overrides the <code>GEMINI_API_KEY</code> environment variable immediately.
+                </p>
+              </div>
+
+              {/* Email (SMTP) Configuration */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.15rem', display: 'grid', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <h4 style={{ margin: 0, fontSize: '0.98rem' }}>Email (SMTP) Configuration</h4>
+                  {settings.smtp_env_configured && (
+                    <span className="badge" style={{ fontSize: '0.72rem' }}>Env fallback detected</span>
+                  )}
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    id="admin-smtp-enabled"
+                    type="checkbox"
+                    checked={Boolean(settings.smtp_enabled)}
+                    onChange={(e) => setSettings({ ...settings, smtp_enabled: e.target.checked })}
+                  />
+                  Enable SMTP Email Delivery
+                </label>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Host</label>
+                    <input
+                      id="admin-smtp-host"
+                      type="text"
+                      value={settings.smtp_host || ''}
+                      onChange={(e) => setSettings({ ...settings, smtp_host: e.target.value })}
+                      placeholder="smtp.example.com"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Port</label>
+                    <input
+                      id="admin-smtp-port"
+                      type="text"
+                      value={settings.smtp_port || '587'}
+                      onChange={(e) => setSettings({ ...settings, smtp_port: e.target.value })}
+                      placeholder="587"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Encryption / TLS</label>
+                    <select
+                      id="admin-smtp-tls"
+                      value={settings.smtp_tls || 'starttls'}
+                      onChange={(e) => setSettings({ ...settings, smtp_tls: e.target.value })}
+                      style={inputStyle}
+                    >
+                      <option value="starttls">STARTTLS (Port 587)</option>
+                      <option value="tls">TLS / SSL (Port 465)</option>
+                      <option value="none">None (Plain)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>SMTP Username</label>
+                    <input
+                      id="admin-smtp-user"
+                      type="text"
+                      value={settings.smtp_user || ''}
+                      onChange={(e) => setSettings({ ...settings, smtp_user: e.target.value })}
+                      placeholder="noreply@example.com"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      SMTP Password {settings.smtp_password_configured ? `(saved: ${settings.smtp_password_masked})` : ''}
+                    </label>
+                    <input
+                      id="admin-smtp-password"
+                      type="password"
+                      value={smtpPasswordInput}
+                      onChange={(e) => setSmtpPasswordInput(e.target.value)}
+                      placeholder={settings.smtp_password_configured ? 'Leave blank to keep current password' : 'Enter SMTP password'}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>From Email</label>
+                    <input
+                      id="admin-smtp-from-email"
+                      type="email"
+                      value={settings.smtp_from_email || ''}
+                      onChange={(e) => setSettings({ ...settings, smtp_from_email: e.target.value })}
+                      placeholder="recipes@example.com"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>From Name</label>
+                    <input
+                      id="admin-smtp-from-name"
+                      type="text"
+                      value={settings.smtp_from_name || 'RustRecipes'}
+                      onChange={(e) => setSettings({ ...settings, smtp_from_name: e.target.value })}
+                      placeholder="RustRecipes"
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={savingOidc}>
-                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save OIDC Settings'}
+                  <Save size={14} /> {savingOidc ? 'Saving...' : 'Save Settings'}
                 </button>
               </div>
             </form>

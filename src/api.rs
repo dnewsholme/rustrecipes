@@ -2486,6 +2486,41 @@ pub async fn admin_get_settings(
             .unwrap_or_default()
     };
 
+    let gemini_env = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let gemini_key = storage::get_setting("gemini_api_key")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| gemini_env.clone());
+
+    let smtp_env_host = std::env::var("SMTP_HOST")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let smtp_env_port = std::env::var("SMTP_PORT")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let smtp_env_user = std::env::var("SMTP_USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let smtp_env_password = std::env::var("SMTP_PASSWORD")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let smtp_env_from_email = std::env::var("SMTP_FROM_EMAIL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let smtp_env_from_name = std::env::var("SMTP_FROM_NAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let smtp_password = storage::get_setting("smtp_password")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| smtp_env_password.clone());
+    let smtp_db_enabled = storage::get_setting("smtp_enabled");
+    let smtp_enabled = match smtp_db_enabled.as_deref() {
+        Some("true") | Some("1") => true,
+        Some("false") | Some("0") => false,
+        _ => smtp_env_host.is_some(),
+    };
+
     Ok(Json(serde_json::json!({
         "oidc_enabled": enabled,
         "oidc_provider_name": get_val("oidc_provider_name", env_fallback.map(|e| e.provider_name.as_str())),
@@ -2502,6 +2537,19 @@ pub async fn admin_get_settings(
         "oidc_env_configured": env_fallback.is_some(),
         "google_auth_enabled": state.google_oauth.is_some(),
         "mcp_endpoint": format!("{}/mcp", state.app_base.trim_end_matches('/')),
+        "gemini_api_key_configured": gemini_key.is_some(),
+        "gemini_api_key_masked": gemini_key.as_deref().map(mask_secret),
+        "gemini_env_configured": gemini_env.is_some(),
+        "smtp_enabled": smtp_enabled,
+        "smtp_host": get_val("smtp_host", smtp_env_host.as_deref()),
+        "smtp_port": get_val("smtp_port", smtp_env_port.as_deref().or(Some("587"))),
+        "smtp_user": get_val("smtp_user", smtp_env_user.as_deref()),
+        "smtp_password_configured": smtp_password.is_some(),
+        "smtp_password_masked": smtp_password.as_deref().map(mask_secret),
+        "smtp_from_email": get_val("smtp_from_email", smtp_env_from_email.as_deref()),
+        "smtp_from_name": get_val("smtp_from_name", smtp_env_from_name.as_deref().or(Some("RustRecipes"))),
+        "smtp_tls": get_val("smtp_tls", Some("starttls")),
+        "smtp_env_configured": smtp_env_host.is_some(),
     })))
 }
 
@@ -2518,6 +2566,15 @@ pub struct AdminUpdateSettingsPayload {
     pub oidc_auth_url: Option<String>,
     pub oidc_token_url: Option<String>,
     pub oidc_userinfo_url: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub smtp_enabled: Option<bool>,
+    pub smtp_host: Option<String>,
+    pub smtp_port: Option<String>,
+    pub smtp_user: Option<String>,
+    pub smtp_password: Option<String>,
+    pub smtp_from_email: Option<String>,
+    pub smtp_from_name: Option<String>,
+    pub smtp_tls: Option<String>,
 }
 
 pub async fn admin_update_settings(
@@ -2567,6 +2624,40 @@ pub async fn admin_update_settings(
     save_opt("oidc_auth_url", payload.oidc_auth_url)?;
     save_opt("oidc_token_url", payload.oidc_token_url)?;
     save_opt("oidc_userinfo_url", payload.oidc_userinfo_url)?;
+
+    if let Some(key) = payload.gemini_api_key {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() && !trimmed.contains("••••") {
+            storage::set_setting("gemini_api_key", trimmed)
+                .map_err(|e| ApiError::Internal(format!("Failed to save gemini_api_key: {e}")))?;
+        }
+    }
+
+    if let Some(enabled) = payload.smtp_enabled {
+        storage::set_setting("smtp_enabled", if enabled { "true" } else { "false" })
+            .map_err(|e| ApiError::Internal(format!("Failed to save smtp_enabled: {e}")))?;
+    }
+    save_opt("smtp_host", payload.smtp_host)?;
+    save_opt("smtp_port", payload.smtp_port)?;
+    save_opt("smtp_user", payload.smtp_user)?;
+    if let Some(pw) = payload.smtp_password {
+        let trimmed = pw.trim();
+        if !trimmed.is_empty() && !trimmed.contains("••••") {
+            storage::set_setting("smtp_password", trimmed)
+                .map_err(|e| ApiError::Internal(format!("Failed to save smtp_password: {e}")))?;
+        }
+    }
+    save_opt("smtp_from_email", payload.smtp_from_email)?;
+    save_opt("smtp_from_name", payload.smtp_from_name)?;
+    if let Some(tls) = payload.smtp_tls {
+        let norm = match tls.trim().to_lowercase().as_str() {
+            "tls" | "ssl" => "tls",
+            "none" | "plain" => "none",
+            _ => "starttls",
+        };
+        storage::set_setting("smtp_tls", norm)
+            .map_err(|e| ApiError::Internal(format!("Failed to save smtp_tls: {e}")))?;
+    }
 
     info!("Admin {} updated OIDC/system settings", user.id);
     record_audit(
