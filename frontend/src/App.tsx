@@ -25,6 +25,9 @@ const CookingTempsView = lazy(() =>
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
 );
+const UserSettingsView = lazy(() =>
+  import('./components/UserSettingsView').then((m) => ({ default: m.UserSettingsView }))
+);
 import type { Recipe, AuthState, ActiveTimer } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
 import {
@@ -145,6 +148,24 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('theme') as 'dark' | 'light') || 'dark';
   });
+  const [defaultUnit, setDefaultUnit] = useState<'original' | 'metric' | 'imperial'>(() => {
+    const saved = localStorage.getItem('defaultUnit');
+    return saved === 'metric' || saved === 'imperial' ? saved : 'original';
+  });
+
+  useEffect(() => {
+    if (auth.user) {
+      api.getUserPreferences()
+        .then((prefs) => {
+          const u = prefs.default_unit;
+          if (u === 'metric' || u === 'imperial' || u === 'original') {
+            setDefaultUnit(u);
+            localStorage.setItem('defaultUnit', u);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [auth.user?.id]);
 
   // Timers
   const [timers, setTimers] = useState<ActiveTimer[]>([]);
@@ -238,6 +259,8 @@ export const App: React.FC = () => {
       } else if (path === '/temps' || path === '/temps/' || path === '/cooking-temps' || path === '/cooking-temps/') {
         setSelectedRecipeId(null);
         setActiveView('temps');
+      } else if (path === '/settings' || path === '/settings/') {
+        setActiveView('settings');
       } else if (path === '/admin' || path === '/admin/') {
         setSelectedRecipeId(null);
         setActiveView('admin');
@@ -292,6 +315,8 @@ export const App: React.FC = () => {
     } else if (view === 'temps') {
       setSelectedRecipeId(null);
       targetPath = `${base}/temps`;
+    } else if (view === 'settings') {
+      targetPath = `${base}/settings`;
     } else if (view === 'admin') {
       setSelectedRecipeId(null);
       targetPath = `${base}/admin`;
@@ -1014,6 +1039,7 @@ export const App: React.FC = () => {
           <RecipeDetail
             recipeId={selectedRecipeId}
             auth={auth}
+            defaultUnit={defaultUnit}
             onBack={() => {
               if (window.history.length > 1) {
                 window.history.back();
@@ -1058,6 +1084,7 @@ export const App: React.FC = () => {
         {/* SHOPPING LIST VIEW */}
         {activeView === 'shopping-list' && (
           <ShoppingListView
+            defaultUnit={defaultUnit}
             onItemCountChange={setShoppingListCount}
             onBack={() => {
               if (window.history.length > 1) {
@@ -1090,6 +1117,20 @@ export const App: React.FC = () => {
                 navigateTo('recipes');
               }
             }}
+          />
+        )}
+
+        {/* USER SETTINGS VIEW */}
+        {activeView === 'settings' && (
+          <UserSettingsView
+            auth={auth}
+            theme={theme}
+            setTheme={setTheme}
+            defaultUnit={defaultUnit}
+            setDefaultUnit={setDefaultUnit}
+            onBack={() => navigateTo('recipes')}
+            onOpenPasskeys={() => setPasskeysModalOpen(true)}
+            onOpenApiTokens={() => setApiTokensModalOpen(true)}
           />
         )}
 

@@ -39,6 +39,7 @@ export function extractYouTubeId(urlOrId?: string | null): string | null {
 interface RecipeDetailProps {
   recipeId: string;
   auth: AuthState;
+  defaultUnit?: 'original' | 'metric' | 'imperial';
   onBack: () => void;
   onEdit: (recipe: Recipe) => void;
   onDelete: (id: string) => void;
@@ -52,6 +53,7 @@ interface RecipeDetailProps {
 export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   recipeId,
   auth,
+  defaultUnit = 'original',
   onBack,
   onEdit,
   onDelete,
@@ -67,8 +69,10 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // Conversion controls (sent directly to Rust API)
   const [scale, setScale] = useState<number>(1.0);
-  const [unit, setUnit] = useState<'original' | 'metric' | 'imperial'>('original');
-  const [temp, setTemp] = useState<'original' | 'c' | 'f'>('original');
+  const [unit, setUnit] = useState<'original' | 'metric' | 'imperial'>(defaultUnit);
+  const [temp, setTemp] = useState<'original' | 'c' | 'f'>(
+    defaultUnit === 'metric' ? 'c' : defaultUnit === 'imperial' ? 'f' : 'original'
+  );
   const [bakers, setBakers] = useState<boolean>(false);
 
   // Mobile image toggle

@@ -719,6 +719,33 @@ export const api = {
     await request<void>('/household/leave', { method: 'POST' });
   },
 
+  async addHouseholdMember(email: string): Promise<{ household: any }> {
+    return request<{ household: any }>('/household/members', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  async removeHouseholdMember(userId: string): Promise<{ household: any | null }> {
+    return request<{ household: any | null }>(
+      `/household/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async getUserPreferences(): Promise<{ default_unit: 'original' | 'metric' | 'imperial' }> {
+    return request<{ default_unit: 'original' | 'metric' | 'imperial' }>('/user/preferences');
+  },
+
+  async saveUserPreferences(
+    default_unit: 'original' | 'metric' | 'imperial'
+  ): Promise<{ default_unit: 'original' | 'metric' | 'imperial' }> {
+    return request<{ default_unit: 'original' | 'metric' | 'imperial' }>('/user/preferences', {
+      method: 'PUT',
+      body: JSON.stringify({ default_unit }),
+    });
+  },
+
   // #3 Public read-only shared recipe fetch
   async getSharedRecipe(token: string): Promise<Recipe> {
     return request<Recipe>(`/share/${encodeURIComponent(token)}`);

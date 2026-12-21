@@ -187,6 +187,15 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/household/join", post(join_household_api))
         .route("/household/leave", post(leave_household_api))
+        .route("/household/members", post(add_household_member_api))
+        .route(
+            "/household/members/{user_id}",
+            delete(remove_household_member_api),
+        )
+        .route(
+            "/user/preferences",
+            get(get_user_preferences_api).put(save_user_preferences_api),
+        )
         .route("/tags", get(list_tags_api))
         .route("/tags/rename", post(rename_tag_api))
         .route("/tags/delete", post(delete_tag_api))
@@ -3281,6 +3290,59 @@ async fn leave_household_api(user: CurrentUser) -> ApiResult<StatusCode> {
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to leave household: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct AddHouseholdMemberRequest {
+    email: String,
+}
+
+async fn add_household_member_api(
+    user: CurrentUser,
+    Json(payload): Json<AddHouseholdMemberRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let email = payload.email;
+    let hh = blocking(move || storage::add_household_member_by_email(&uid, &email))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidInput => bad_request(e.to_string()),
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(format!("failed to add household member: {e}")),
+        })?;
+    Ok(Json(serde_json::json!({ "household": hh })))
+}
+
+async fn remove_household_member_api(
+    user: CurrentUser,
+    Path(target_user_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let hh = blocking(move || storage::remove_household_member(&uid, &target_user_id))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(format!("failed to remove household member: {e}")),
+        })?;
+    Ok(Json(serde_json::json!({ "household": hh })))
+}
+
+async fn get_user_preferences_api(user: CurrentUser) -> ApiResult<Json<storage::UserPreferences>> {
+    let uid = user.id.clone();
+    let prefs = blocking(move || storage::get_user_preferences(&uid)).await?;
+    Ok(Json(prefs))
+}
+
+async fn save_user_preferences_api(
+    user: CurrentUser,
+    Json(payload): Json<storage::UserPreferences>,
+) -> ApiResult<Json<storage::UserPreferences>> {
+    let uid = user.id.clone();
+    let unit = payload.default_unit;
+    let prefs = blocking(move || storage::save_user_preferences(&uid, &unit))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to save preferences: {e}")))?;
+    Ok(Json(prefs))
 }
 
 // ---------------------------------------------------------------------------

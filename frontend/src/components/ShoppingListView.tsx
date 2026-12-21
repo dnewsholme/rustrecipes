@@ -146,11 +146,12 @@ export function formatShoppingItemForDisplay(rawText: string, unitSystem: 'metri
 }
 
 interface ShoppingListViewProps {
+  defaultUnit?: 'original' | 'metric' | 'imperial';
   onItemCountChange?: (count: number) => void;
   onBack?: () => void;
 }
 
-export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountChange, onBack }) => {
+export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ defaultUnit = 'original', onItemCountChange, onBack }) => {
   const [items, setItems] = useState<ShoppingListItem[]>([]);
   const [newItemName, setNewItemName] = useState('');
   const [spices, setSpices] = useState<Set<string>>(new Set());
@@ -184,6 +185,7 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({ onItemCountC
   const [hhCode, setHhCode] = useState('');
   const [hhError, setHhError] = useState<string | null>(null);
   const [unitSystem, setUnitSystem] = useState<'metric' | 'imperial'>(() => {
+    if (defaultUnit === 'metric' || defaultUnit === 'imperial') return defaultUnit;
     return (localStorage.getItem('shopping_unit_system') as 'metric' | 'imperial') || 'metric';
   });
 

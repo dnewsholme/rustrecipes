@@ -50,8 +50,10 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     await page.goto('/app');
     await page.waitForLoadState('load');
 
-    // 4. Open Passkeys Management modal via Account Management menu
+    // 4. Open Passkeys Management modal via User Settings page
     await page.click('#profile-dropdown-btn');
+    await page.click('#user-settings-menu-btn');
+    await expect(page).toHaveURL(/\/settings/);
     await expect(page.locator('#manage-passkeys-btn')).toBeVisible();
     await page.click('#manage-passkeys-btn');
     await expect(page.locator('#modern-passkeys-list')).toBeVisible();
@@ -75,8 +77,10 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     // Title should be rustrecipes
     await expect(page).toHaveTitle('rustrecipes');
 
-    // Wakelock button should exist inside Settings menu
+    // Wakelock button should exist inside User Settings page
     await page.click('#settings-dropdown-btn');
+    await page.click('#open-user-settings-btn');
+    await expect(page).toHaveURL(/\/settings/);
     const wakeLockBtn = page.locator('#wakelock-btn');
     await expect(wakeLockBtn).toBeVisible();
 

@@ -312,6 +312,15 @@ pub fn db_init(
         [],
     )?;
 
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_preferences (
+            user_id TEXT PRIMARY KEY,
+            default_unit TEXT NOT NULL DEFAULT 'original',
+            updated_at INTEGER NOT NULL DEFAULT 0
+        )",
+        [],
+    )?;
+
     // #6 Shared households for meal plan & shopping list
     conn.execute(
         "CREATE TABLE IF NOT EXISTS households (
@@ -3816,6 +3825,137 @@ pub fn leave_household(user_id: &str) -> Result<(), std::io::Error> {
     );
     invalidate_household_cache(user_id);
     Ok(())
+}
+
+pub fn add_household_member_by_email(
+    actor_user_id: &str,
+    email: &str,
+) -> Result<HouseholdInfo, std::io::Error> {
+    let clean_email = email.trim().to_lowercase();
+    if clean_email.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Email is required",
+        ));
+    }
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let household_id: String = conn
+        .query_row(
+            "SELECT household_id FROM household_members WHERE user_id = ?1",
+            [actor_user_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Create a household first before adding members",
+            )
+        })?;
+    let target_user_id: String = conn
+        .query_row(
+            "SELECT id FROM users WHERE LOWER(email) = ?1",
+            [&clean_email],
+            |row| row.get(0),
+        )
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("No registered user found with email '{clean_email}'"),
+            )
+        })?;
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT OR REPLACE INTO household_members (user_id, household_id, role, joined_at) VALUES (?1, ?2, 'member', ?3)",
+        rusqlite::params![&target_user_id, &household_id, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    invalidate_household_cache(&target_user_id);
+    get_user_household(actor_user_id)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "failed to load household"))
+}
+
+pub fn remove_household_member(
+    actor_user_id: &str,
+    target_user_id: &str,
+) -> Result<Option<HouseholdInfo>, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let household_id: String = conn
+        .query_row(
+            "SELECT household_id FROM household_members WHERE user_id = ?1",
+            [actor_user_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "You are not in a household")
+        })?;
+    let deleted = conn
+        .execute(
+            "DELETE FROM household_members WHERE household_id = ?1 AND user_id = ?2",
+            rusqlite::params![&household_id, target_user_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if deleted == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Member not found in your household",
+        ));
+    }
+    let _ = conn.execute(
+        "DELETE FROM households WHERE id NOT IN (SELECT DISTINCT household_id FROM household_members)",
+        [],
+    );
+    invalidate_household_cache(target_user_id);
+    Ok(get_user_household(actor_user_id))
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct UserPreferences {
+    pub default_unit: String,
+}
+
+pub fn get_user_preferences(user_id: &str) -> UserPreferences {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => {
+            return UserPreferences {
+                default_unit: "original".to_string(),
+            };
+        }
+    };
+    let default_unit = conn
+        .query_row(
+            "SELECT default_unit FROM user_preferences WHERE user_id = ?1",
+            [user_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap_or_else(|_| "original".to_string());
+    UserPreferences { default_unit }
+}
+
+pub fn save_user_preferences(
+    user_id: &str,
+    default_unit: &str,
+) -> Result<UserPreferences, std::io::Error> {
+    let normalized = match default_unit.trim().to_lowercase().as_str() {
+        "metric" => "metric",
+        "imperial" => "imperial",
+        _ => "original",
+    };
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let now = unix_now_secs();
+    conn.execute(
+        "INSERT INTO user_preferences (user_id, default_unit, updated_at) \
+         VALUES (?1, ?2, ?3) \
+         ON CONFLICT(user_id) DO UPDATE SET default_unit = excluded.default_unit, updated_at = excluded.updated_at",
+        rusqlite::params![user_id, normalized, now],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    Ok(UserPreferences {
+        default_unit: normalized.to_string(),
+    })
 }
 
 // ===========================================================================

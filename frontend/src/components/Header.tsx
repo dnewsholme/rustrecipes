@@ -6,10 +6,6 @@ import {
   Calendar,
   LogIn,
   LogOut,
-  Key,
-  KeyRound,
-  Moon,
-  Sun,
   BookOpen,
   Search,
   Download,
@@ -19,7 +15,6 @@ import {
   Clock,
   X,
   Wand2,
-  Lightbulb,
   Settings,
   Utensils,
 } from 'lucide-react';
@@ -57,13 +52,9 @@ export const Header: React.FC<HeaderProps> = ({
   mealPlanCount,
   recipeCount = 0,
   onOpenLogin,
-  onOpenPasskeys,
-  onOpenApiTokens,
   onLogout,
   onOpenNewRecipe,
   onOpenImport,
-  theme,
-  setTheme,
   searchQuery,
   setSearchQuery,
   activeRecipeCookTime,
@@ -142,21 +133,16 @@ export const Header: React.FC<HeaderProps> = ({
       }
     };
 
+    const handleStorage = () => {
+      setWakeLockActive(localStorage.getItem('manualWakeLock') === 'true');
+    };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleStorage);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleStorage);
     };
   }, [wakeLockActive, timerRunning]);
-
-  const toggleWakeLock = async () => {
-    if (!('wakeLock' in navigator)) {
-      alert('Your browser does not support keeping the screen on.');
-      return;
-    }
-    const next = !wakeLockActive;
-    setWakeLockActive(next);
-    localStorage.setItem('manualWakeLock', String(next));
-  };
 
   // Timer countdown
   useEffect(() => {
@@ -525,45 +511,21 @@ export const Header: React.FC<HeaderProps> = ({
                     )}
                   </button>
 
-                  {/* WakeLock Toggle */}
+                  {/* User Settings Link */}
                   <button
-                    id="wakelock-btn"
+                    id="open-user-settings-btn"
                     type="button"
-                    onClick={toggleWakeLock}
+                    onClick={() => {
+                      setSettingsDropdownOpen(false);
+                      navigate('settings');
+                    }}
                     className="dropdown-item"
-                    title={wakeLockActive ? 'Screen Awake (Active)' : 'Keep Screen On'}
+                    title="Open User Settings"
                     style={{ justifyContent: 'space-between' }}
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                      <Lightbulb size={16} color={wakeLockActive ? 'var(--accent)' : undefined} />
-                      <span>Keep Screen On</span>
-                    </span>
-                    <span
-                      className={`badge ${wakeLockActive ? 'badge-accent' : ''}`}
-                      style={{ fontSize: '0.7rem', padding: '0.1rem 0.45rem' }}
-                    >
-                      {wakeLockActive ? 'On' : 'Off'}
-                    </span>
-                  </button>
-
-                  {/* Dark Mode / Theme Toggle */}
-                  <button
-                    id="theme-toggle-btn"
-                    type="button"
-                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                    className="dropdown-item"
-                    title="Toggle theme"
-                    style={{ justifyContent: 'space-between' }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                      {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-                      <span>Dark Mode</span>
-                    </span>
-                    <span
-                      className={`badge ${theme === 'dark' ? 'badge-accent' : ''}`}
-                      style={{ fontSize: '0.7rem', padding: '0.1rem 0.45rem' }}
-                    >
-                      {theme === 'dark' ? 'On' : 'Off'}
+                      <Settings size={16} />
+                      <span>User Settings</span>
                     </span>
                   </button>
                 </div>
@@ -747,29 +709,16 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       <button
-                        id="manage-passkeys-btn"
+                        id="user-settings-menu-btn"
                         onClick={() => {
                           setProfileDropdownOpen(false);
-                          onOpenPasskeys();
+                          navigate('settings');
                         }}
                         className="dropdown-item"
                         style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
                       >
-                        <Key size={16} />
-                        <span>Manage Passkeys</span>
-                      </button>
-
-                      <button
-                        id="manage-api-tokens-btn"
-                        onClick={() => {
-                          setProfileDropdownOpen(false);
-                          onOpenApiTokens?.();
-                        }}
-                        className="dropdown-item"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
-                      >
-                        <KeyRound size={16} />
-                        <span>API Tokens</span>
+                        <Settings size={16} />
+                        <span>User Settings</span>
                       </button>
 
                       <a
