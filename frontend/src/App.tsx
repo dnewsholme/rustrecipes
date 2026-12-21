@@ -51,6 +51,7 @@ export const App: React.FC = () => {
   });
 
   const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [totalRecipeCount, setTotalRecipeCount] = useState<number>(0);
   const [featuredSeed] = useState<number>(() => Math.random());
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<string>('recipes');
@@ -311,14 +312,19 @@ export const App: React.FC = () => {
   };
 
   // Fetch recipe catalog
-  const loadRecipes = async () => {
+  const loadRecipes = async (clearFilters = false) => {
     setLoading(true);
+    const activeQ = clearFilters ? undefined : (searchQuery || undefined);
+    const activeFav = clearFilters ? undefined : (filterTab === 'favorites' ? true : undefined);
     try {
       const data = await api.getRecipes({
-        q: searchQuery || undefined,
-        favorite: filterTab === 'favorites' ? true : undefined,
+        q: activeQ,
+        favorite: activeFav,
       });
       setRecipes(data.recipes || []);
+      if (!activeQ && !activeFav) {
+        setTotalRecipeCount(typeof data.total === 'number' ? data.total : (data.recipes || []).length);
+      }
     } catch (err) {
       console.error('Failed to load recipes', err);
     } finally {
@@ -463,6 +469,7 @@ export const App: React.FC = () => {
     if (confirm('Are you sure you want to delete this recipe?')) {
       try {
         await api.deleteRecipe(id);
+        setTotalRecipeCount((c) => Math.max(0, c - 1));
         navigateTo('recipes');
         loadRecipes();
       } catch (err) {
@@ -541,7 +548,7 @@ export const App: React.FC = () => {
         onNavigate={navigateTo}
         shoppingListCount={shoppingListCount}
         mealPlanCount={mealPlanCount}
-        recipeCount={recipes.length}
+        recipeCount={totalRecipeCount || recipes.length}
         onOpenLogin={() => setLoginModalOpen(true)}
         onOpenPasskeys={() => setPasskeysModalOpen(true)}
         onOpenApiTokens={() => setApiTokensModalOpen(true)}
@@ -1019,7 +1026,9 @@ export const App: React.FC = () => {
           <RecipeEditor
             initialRecipe={editingRecipe}
             onSave={(saved) => {
-              loadRecipes();
+              setSearchQuery('');
+              setFilterTab('all');
+              loadRecipes(true);
               navigateTo('recipe-detail', saved.id);
             }}
             onCancel={() => {
@@ -1212,7 +1221,9 @@ export const App: React.FC = () => {
           onClose={() => setImportModalOpen(false)}
           onImportSuccess={(recipe) => {
             setEditingRecipe(recipe);
-            loadRecipes();
+            setSearchQuery('');
+            setFilterTab('all');
+            loadRecipes(true);
             showToast(`Imported "${recipe.title}"`);
             navigateTo('recipe-edit', recipe.id || undefined);
           }}
