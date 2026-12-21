@@ -1190,42 +1190,54 @@ export const App: React.FC = () => {
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 1000,
-            padding: '0.75rem 1.5rem',
-            borderRadius: 'var(--radius-lg)',
-            boxShadow: '0 12px 30px -4px rgba(0, 0, 0, 0.5), 0 4px 12px -2px rgba(0, 0, 0, 0.3)',
+            padding: '0.65rem 0.9rem',
+            borderRadius: '14px',
+            boxShadow: '0 18px 40px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(245, 158, 11, 0.18)',
             background: 'var(--bg-secondary)',
             border: '1px solid var(--border)',
             alignItems: 'center',
-            gap: '0.75rem',
+            justifyContent: 'center',
+            gap: '0.6rem',
             flexWrap: 'wrap',
+            maxWidth: 'calc(100vw - 24px)',
           }}
         >
-          <button
-            onClick={handleAddSelectedToMealPlan}
-            className="action-bar-btn btn btn-meals"
-            style={{
-              backgroundColor: 'rgb(249, 115, 22)',
-              color: '#ffffff',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-            }}
-          >
-            {addedToMealsSuccess ? '✓ Added to Planned Meals' : 'Add to Planned Meals'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', paddingRight: '0.35rem' }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                minWidth: '24px',
+                height: '24px',
+                padding: '0 0.45rem',
+                borderRadius: '999px',
+                background: 'rgba(245, 158, 11, 0.16)',
+                color: 'var(--accent)',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+              }}
+            >
+              {selectedRecipeIds.size}
+            </span>
+            <span style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
+              selected
+            </span>
+            <button
+              id="deselect-all-btn"
+              onClick={() => setSelectedRecipeIds(new Set())}
+              className="action-bar-btn btn btn-ghost btn-sm"
+              style={{ fontSize: '0.78rem', padding: '0.25rem 0.5rem', color: 'var(--text-secondary)' }}
+              title="Clear selection"
+            >
+              Deselect All
+            </button>
+          </div>
 
-          <button
-            id="deselect-all-btn"
-            onClick={() => setSelectedRecipeIds(new Set())}
-            className="action-bar-btn btn btn-secondary"
-            style={{ fontSize: '0.85rem' }}
-          >
-            Deselect All
-          </button>
+          <div style={{ width: '1px', height: '24px', background: 'var(--border)' }} className="hide-mobile" />
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <label htmlFor="shopping-portions" style={{ fontSize: '0.85rem', fontWeight: 600 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <label htmlFor="shopping-portions" style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
               Portions:
             </label>
             <input
@@ -1235,29 +1247,45 @@ export const App: React.FC = () => {
               value={shoppingPortions}
               onChange={(e) => setShoppingPortions(Number(e.target.value) || 1)}
               className="input"
-              style={{ width: '60px', padding: '0.3rem 0.5rem', fontSize: '0.85rem' }}
+              style={{ width: '62px', padding: '0.32rem 0.45rem', fontSize: '0.82rem', textAlign: 'center' }}
             />
+            <select
+              id="shopping-unit"
+              value={shoppingUnit}
+              onChange={(e) => setShoppingUnit(e.target.value)}
+              className="input"
+              style={{ width: 'auto', padding: '0.32rem 0.55rem', fontSize: '0.82rem' }}
+            >
+              <option value="original">Original</option>
+              <option value="metric">Metric</option>
+              <option value="imperial">Imperial</option>
+            </select>
           </div>
 
-          <select
-            id="shopping-unit"
-            value={shoppingUnit}
-            onChange={(e) => setShoppingUnit(e.target.value)}
-            className="input"
-            style={{ padding: '0.3rem 0.5rem', fontSize: '0.85rem' }}
-          >
-            <option value="original">Original</option>
-            <option value="metric">Metric</option>
-            <option value="imperial">Imperial</option>
-          </select>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button
+              onClick={handleAddSelectedToMealPlan}
+              className="action-bar-btn btn btn-secondary btn-sm btn-meals"
+              style={{
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                borderColor: addedToMealsSuccess ? 'rgba(16, 185, 129, 0.5)' : 'var(--border)',
+                color: addedToMealsSuccess ? '#10b981' : 'var(--text-primary)',
+              }}
+            >
+              {addedToMealsSuccess ? '✓ Added to Planned Meals' : 'Add to Planned Meals'}
+            </button>
 
-          <button
-            onClick={handleGenerateShoppingList}
-            className="action-bar-btn btn btn-primary"
-            style={{ fontWeight: 600 }}
-          >
-            Generate Shopping List
-          </button>
+            <button
+              onClick={handleGenerateShoppingList}
+              className="action-bar-btn btn btn-primary btn-sm"
+              style={{ fontWeight: 600 }}
+            >
+              Generate Shopping List
+            </button>
+          </div>
         </div>
       )}
 

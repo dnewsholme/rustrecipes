@@ -63,6 +63,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [settingsDropdownOpen, setSettingsDropdownOpen] = useState(false);
   const [timerOpen, setTimerOpen] = useState(false);
+  const [timerAnchor, setTimerAnchor] = useState<{ top: number; left: number } | null>(null);
   const [addDropdownOpen, setAddDropdownOpen] = useState(false);
   const [mobileAddMenuOpen, setMobileAddMenuOpen] = useState(false);
 
@@ -428,7 +429,16 @@ export const Header: React.FC<HeaderProps> = ({
                   setTimerRemaining(0);
                   setTimerRunning(false);
                 } else {
-                  setTimerOpen((prev) => !prev);
+                  setTimerOpen((prev) => {
+                    const next = !prev;
+                    if (next && sidebarTimerRef.current) {
+                      const r = sidebarTimerRef.current.getBoundingClientRect();
+                      const panelHeight = 310;
+                      const top = Math.max(12, Math.min(r.top, window.innerHeight - panelHeight - 12));
+                      setTimerAnchor({ top, left: r.right + 12 });
+                    }
+                    return next;
+                  });
                 }
               }}
               className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop sidebar-nav-between ${timerAlarm ? 'alarm-pulsing' : timerOpen ? 'btn-primary' : 'btn-ghost'}`}
@@ -589,7 +599,9 @@ export const Header: React.FC<HeaderProps> = ({
                   style={{
                     position: 'fixed',
                     ...(window.innerWidth > 900
-                      ? { bottom: '1.25rem', left: '264px' }
+                      ? timerAnchor
+                        ? { top: `${timerAnchor.top}px`, left: `${timerAnchor.left}px` }
+                        : { bottom: '1.25rem', left: '264px' }
                       : { top: '4.25rem', right: '1rem' }),
                     minWidth: '260px',
                     padding: '1.25rem',
