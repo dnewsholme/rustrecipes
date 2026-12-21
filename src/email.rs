@@ -1,5 +1,5 @@
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
-use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tracing::{info, warn};
 
@@ -72,6 +72,40 @@ pub fn load_smtp_config() -> Option<SmtpConfig> {
     })
 }
 
+fn build_mailer(cfg: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
+    let mut builder = match cfg.tls.as_str() {
+        "tls" | "ssl" => AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)
+            .map_err(|e| format!("SMTP TLS setup failed: {e}"))?
+            .port(cfg.port),
+        "none" | "plain" => {
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host).port(cfg.port)
+        }
+        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
+            .map_err(|e| format!("SMTP STARTTLS setup failed: {e}"))?
+            .port(cfg.port),
+    };
+    if !cfg.user.trim().is_empty() {
+        builder = builder
+            .credentials(Credentials::new(
+                cfg.user.trim().to_string(),
+                cfg.password.clone(),
+            ))
+            .authentication(vec![Mechanism::Plain, Mechanism::Login]);
+    }
+    Ok(builder.build())
+}
+
+fn format_smtp_error(err: lettre::transport::smtp::Error) -> String {
+    let msg = err.to_string();
+    if msg.contains("No compatible authentication mechanism") {
+        format!(
+            "SMTP send failed: {msg}. Check your Encryption/TLS mode (try STARTTLS on 587 or TLS on 465), or leave SMTP Username/Password blank if your relay doesn't require authentication."
+        )
+    } else {
+        format!("SMTP send failed: {msg}")
+    }
+}
+
 /// Sends a test email using the currently saved SMTP configuration.
 pub async fn send_test_email(to_email: &str) -> Result<(), String> {
     let to = to_email.trim();
@@ -102,25 +136,10 @@ pub async fn send_test_email(to_email: &str) -> Result<(), String> {
         )
         .map_err(|e| format!("Failed to build test email: {e}"))?;
 
-    let mut builder = match cfg.tls.as_str() {
-        "tls" | "ssl" => AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)
-            .map_err(|e| format!("SMTP TLS setup failed: {e}"))?
-            .port(cfg.port),
-        "none" | "plain" => {
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host).port(cfg.port)
-        }
-        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
-            .map_err(|e| format!("SMTP STARTTLS setup failed: {e}"))?
-            .port(cfg.port),
-    };
-    if !cfg.user.is_empty() {
-        builder = builder.credentials(Credentials::new(cfg.user.clone(), cfg.password.clone()));
-    }
-    builder
-        .build()
+    build_mailer(&cfg)?
         .send(message)
         .await
-        .map_err(|e| format!("SMTP send failed: {e}"))?;
+        .map_err(format_smtp_error)?;
     Ok(())
 }
 
@@ -237,27 +256,10 @@ async fn send_welcome_email(
         )
         .map_err(|e| format!("Failed to build email: {e}"))?;
 
-    let mut builder = match cfg.tls.as_str() {
-        "tls" | "ssl" => AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)
-            .map_err(|e| format!("SMTP TLS setup failed: {e}"))?
-            .port(cfg.port),
-        "none" | "plain" => {
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host).port(cfg.port)
-        }
-        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
-            .map_err(|e| format!("SMTP STARTTLS setup failed: {e}"))?
-            .port(cfg.port),
-    };
-
-    if !cfg.user.is_empty() {
-        builder = builder.credentials(Credentials::new(cfg.user.clone(), cfg.password.clone()));
-    }
-
-    let mailer = builder.build();
-    mailer
+    build_mailer(cfg)?
         .send(message)
         .await
-        .map_err(|e| format!("SMTP send failed: {e}"))?;
+        .map_err(format_smtp_error)?;
 
     Ok(())
 }
