@@ -64,6 +64,13 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [userDirectory, setUserDirectory] = useState<Array<{ id: string; email: string }>>([]);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  // Password state
+  const [hasPassword, setHasPassword] = useState<boolean>(true);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+
   // OAuth Grants & Linked Accounts & MFA
   const [oauthGrants, setOauthGrants] = useState<any[]>([]);
   const [mfaEnabled, setMfaEnabled] = useState(false);
@@ -87,6 +94,9 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     try {
       const res = await api.listLinkedAccounts();
       setLinkedAccounts(res.accounts || []);
+      if (typeof res.has_password === 'boolean') {
+        setHasPassword(res.has_password);
+      }
       setLinkProviders({
         oidc_enabled: res.oidc_enabled,
         oidc_provider_name: res.oidc_provider_name || 'OIDC',
@@ -909,6 +919,88 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               {prefs.email_notifications ? 'On' : 'Off'}
             </button>
           </div>
+
+          {/* Change / Set Local Password */}
+          <form
+            id="password-settings-section"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (newPassword.trim().length < 8) {
+                showNotice('err', 'New password must be at least 8 characters.');
+                return;
+              }
+              if (newPassword !== confirmNewPassword) {
+                showNotice('err', 'New passwords do not match.');
+                return;
+              }
+              setSavingPassword(true);
+              try {
+                await api.changeUserPassword(
+                  hasPassword ? currentPassword : undefined,
+                  newPassword.trim()
+                );
+                setHasPassword(true);
+                setCurrentPassword('');
+                setNewPassword('');
+                setConfirmNewPassword('');
+                showNotice('ok', hasPassword ? 'Password updated successfully.' : 'Password set successfully.');
+              } catch (err: any) {
+                showNotice('err', err.message || 'Failed to update password.');
+              } finally {
+                setSavingPassword(false);
+              }
+            }}
+            style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'grid', gap: '0.65rem' }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>
+                {hasPassword ? 'Change Password' : 'Set Local Password'}
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                {hasPassword
+                  ? 'Update your local login password (minimum 8 characters).'
+                  : 'You signed up via SSO. Set an optional local backup password here.'}
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.5rem' }}>
+              {hasPassword && (
+                <input
+                  id="current-password-input"
+                  type="password"
+                  className="input"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Current password"
+                />
+              )}
+              <input
+                id="new-password-input"
+                type="password"
+                className="input"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 8 chars)"
+              />
+              <input
+                id="confirm-new-password-input"
+                type="password"
+                className="input"
+                required
+                minLength={8}
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                placeholder="Confirm new password"
+              />
+            </div>
+            <div>
+              <button type="submit" id="save-password-btn" className="btn btn-secondary btn-sm" disabled={savingPassword}>
+                {savingPassword ? 'Saving...' : hasPassword ? 'Update Password' : 'Set Password'}
+              </button>
+            </div>
+          </form>
 
           <div style={rowStyle}>
             <div>

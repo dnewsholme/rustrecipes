@@ -780,11 +780,22 @@ export const api = {
       provider_email: string;
       linked_at: number;
     }>;
+    has_password?: boolean;
     oidc_enabled: boolean;
     oidc_provider_name: string;
     google_enabled: boolean;
   }> {
     return request('/user/linked-accounts');
+  },
+
+  async changeUserPassword(
+    current_password: string | undefined,
+    new_password: string
+  ): Promise<{ success: boolean; has_password: boolean }> {
+    return request('/user/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    });
   },
 
   async unlinkAccount(id: string): Promise<void> {

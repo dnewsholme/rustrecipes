@@ -204,6 +204,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/user/linked-accounts", get(list_linked_accounts_api))
         .route("/user/linked-accounts/{id}", delete(unlink_account_api))
+        .route("/user/password", post(change_user_password_api))
         .route("/user/mfa/status", get(mfa_status_api))
         .route("/user/mfa/setup", post(mfa_setup_api))
         .route("/user/mfa/enable", post(mfa_enable_api))
@@ -3720,13 +3721,81 @@ async fn list_linked_accounts_api(
     user: CurrentUser,
 ) -> ApiResult<Json<serde_json::Value>> {
     let uid = user.id.clone();
-    let accounts = blocking(move || storage::list_linked_accounts(&uid)).await?;
+    let (accounts, has_password) = blocking(move || {
+        let accounts = storage::list_linked_accounts(&uid);
+        let has_pw =
+            storage::find_user_by_id(&uid).is_some_and(|u| !u.password_hash.trim().is_empty());
+        (accounts, has_pw)
+    })
+    .await?;
     let eff_oidc = state.effective_oidc();
     Ok(Json(serde_json::json!({
         "accounts": accounts,
+        "has_password": has_password,
         "oidc_enabled": eff_oidc.is_some(),
         "oidc_provider_name": eff_oidc.map(|o| o.provider_name).unwrap_or_else(|| "OIDC".to_string()),
         "google_enabled": state.google_oauth.is_some(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordPayload {
+    current_password: Option<String>,
+    new_password: String,
+}
+
+async fn change_user_password_api(
+    user: CurrentUser,
+    Json(payload): Json<ChangePasswordPayload>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let new_pw = payload.new_password.trim().to_string();
+    if new_pw.len() < 8 {
+        return Err(bad_request(
+            "New password must be at least 8 characters long.",
+        ));
+    }
+    let uid = user.id.clone();
+    let mut u = blocking(move || storage::find_user_by_id(&uid))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
+    let had_password = !u.password_hash.trim().is_empty();
+    if had_password {
+        let cur = payload.current_password.unwrap_or_default();
+        let existing_hash = u.password_hash.clone();
+        let matches =
+            blocking(move || bcrypt::verify(&cur, &existing_hash).unwrap_or(false)).await?;
+        if !matches {
+            return Err(bad_request("Current password is incorrect."));
+        }
+    }
+
+    let new_hash = blocking(move || bcrypt::hash(&new_pw, bcrypt::DEFAULT_COST))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to hash password: {e}")))?;
+    u.password_hash = new_hash;
+    let email = u.email.clone();
+    blocking(move || storage::save_user(&u))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("Failed to update password: {e}")))?;
+    info!(
+        "User {} {} their password",
+        email,
+        if had_password { "changed" } else { "set" }
+    );
+    record_audit(
+        &user,
+        "user.password_change",
+        format!(
+            "User {} {} local password",
+            email,
+            if had_password { "changed" } else { "set" }
+        ),
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "has_password": true,
     })))
 }
 
