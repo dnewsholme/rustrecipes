@@ -27,9 +27,11 @@ test.describe('Passkey (WebAuthn) Authentication', () => {
     // 2. Log in using standard credentials
     await login(page);
 
-    // 3. Open Passkey Management modal
+    // 3. Open Passkey Management modal via User Settings
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
+    await page.click('#user-settings-menu-btn');
+    await expect(page).toHaveURL(/\/settings/);
     await page.click('#manage-passkeys-btn');
     await expect(page.locator('#passkeys-modal')).toBeVisible();
     await expect(page.locator('#passkeys-list-container')).not.toContainText('Loading keys...');
@@ -73,9 +75,11 @@ test.describe('Passkey (WebAuthn) Authentication', () => {
     // Verify successful login redirects to homepage dashboard.
     await expect(page).toHaveURL('/', { timeout: 15000 });
 
-    // 9. Re-open Passkeys Modal and delete the key
+    // 9. Re-open Passkeys Modal via User Settings and delete the key
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
+    await page.click('#user-settings-menu-btn');
+    await expect(page).toHaveURL(/\/settings/);
     await page.click('#manage-passkeys-btn');
     await expect(page.locator('#passkeys-modal')).toBeVisible();
     
