@@ -767,6 +767,21 @@ export const api = {
     });
   },
 
+  async updateCookLog(
+    id: string,
+    logId: string,
+    rating: number | null,
+    note: string
+  ): Promise<void> {
+    await request<void>(
+      `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ rating, note }),
+      }
+    );
+  },
+
   async deleteCookLog(id: string, logId: string): Promise<void> {
     await request<void>(
       `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,

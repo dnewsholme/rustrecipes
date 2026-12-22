@@ -147,10 +147,33 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
+  const [showAllUnassignedOnly, setShowAllUnassignedOnly] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editRating, setEditRating] = useState<number | null>(null);
+  const [editNote, setEditNote] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSaveEdit = async (entry: RecentCookLogEntry) => {
+    setSavingEdit(true);
+    try {
+      await api.updateCookLog(entry.recipe_id, entry.id, editRating, editNote.trim());
+      setHistory((prev) =>
+        prev.map((x) =>
+          x.id === entry.id ? { ...x, rating: editRating, note: editNote.trim() } : x
+        )
+      );
+      setEditingId(null);
+      showToast('Cook note and rating updated.');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update cook history', { kind: 'error' });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const loadHistory = async () => {
     setLoadingHistory(true);
@@ -175,13 +198,15 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
   const filteredHistory = useMemo(() => {
     const q = historyQuery.trim().toLowerCase();
-    if (!q) return probeHistory;
-    return probeHistory.filter(
-      (h) =>
+    return probeHistory.filter((h) => {
+      if (showAllUnassignedOnly && h.recipe_id !== 'unassigned') return false;
+      if (!q) return true;
+      return (
         h.recipe_title.toLowerCase().includes(q) ||
         (h.note || '').toLowerCase().includes(q)
-    );
-  }, [probeHistory, historyQuery]);
+      );
+    });
+  }, [probeHistory, historyQuery, showAllUnassignedOnly]);
 
   const historyStats = useMemo(() => {
     const carryovers = probeHistory
@@ -230,6 +255,9 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         peak_temp_c: entry.peak_temp_c ?? null,
         carryover_c: entry.carryover_c ?? null,
       });
+      if (entry.recipe_id === 'unassigned') {
+        await api.deleteCookLog(entry.recipe_id, entry.id).catch(() => {});
+      }
       showToast('Cook history linked to recipe!');
       await loadHistory();
     } catch (err: any) {
@@ -412,7 +440,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
             </div>
           </div>
           <div style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem' }}>
-            <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>Save cooks to:</span>
+            <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>Link to recipe (optional — defaults to Unassigned):</span>
             <RecipePicker
               id="combustion-target-recipe-select"
               recipes={recipes}
@@ -461,14 +489,34 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                 </span>
               )}
             </div>
-            <input
-              type="search"
-              className="input"
-              placeholder="Search cook histories by recipe or note…"
-              value={historyQuery}
-              onChange={(e) => setHistoryQuery(e.target.value)}
-              style={{ width: '100%', fontSize: '0.88rem', padding: '0.45rem 0.7rem', minHeight: 40 }}
-            />
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                id="history-filter-all-btn"
+                className={`btn btn-sm ${!showAllUnassignedOnly ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ minHeight: 34, fontSize: '0.78rem' }}
+                onClick={() => setShowAllUnassignedOnly(false)}
+              >
+                All ({probeHistory.length})
+              </button>
+              <button
+                type="button"
+                id="history-filter-unassigned-btn"
+                className={`btn btn-sm ${showAllUnassignedOnly ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ minHeight: 34, fontSize: '0.78rem' }}
+                onClick={() => setShowAllUnassignedOnly(true)}
+              >
+                Unassigned ({probeHistory.filter((h) => h.recipe_id === 'unassigned').length})
+              </button>
+              <input
+                type="search"
+                className="input"
+                placeholder="Search cook histories by recipe or note…"
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                style={{ flex: '1 1 200px', fontSize: '0.88rem', padding: '0.45rem 0.7rem', minHeight: 36 }}
+              />
+            </div>
           </>
         )}
 
@@ -499,14 +547,96 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
-                      {entry.recipe_title}
-                      <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.8rem', marginLeft: 8 }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.92rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <span>{entry.recipe_title}</span>
+                      {entry.recipe_id === 'unassigned' && (
+                        <span
+                          className="badge"
+                          style={{
+                            fontSize: '0.68rem',
+                            fontWeight: 700,
+                            background: 'rgba(245, 158, 11, 0.16)',
+                            color: '#f59e0b',
+                          }}
+                        >
+                          Unassigned
+                        </span>
+                      )}
+                      <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.8rem' }}>
                         {new Date(entry.made_at * 1000).toLocaleString()}
                       </span>
                     </div>
-                    {entry.note && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>{entry.note}</div>
+                    {editingId === entry.id ? (
+                      <div style={{ display: 'grid', gap: '0.4rem', marginTop: '0.35rem', minWidth: 240 }}>
+                        <div style={{ display: 'inline-flex', gap: 2 }} aria-label="Edit rating">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <button
+                              key={star}
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{
+                                padding: '0.1rem 0.25rem',
+                                minHeight: 28,
+                                fontSize: '1rem',
+                                color: (editRating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)',
+                              }}
+                              onClick={() => setEditRating((prev) => (prev === star ? null : star))}
+                            >
+                              {(editRating ?? 0) >= star ? '★' : '☆'}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          className="input"
+                          value={editNote}
+                          placeholder="Add a note about this cook…"
+                          onChange={(e) => setEditNote(e.target.value)}
+                          style={{ fontSize: '0.8rem', padding: '0.3rem 0.55rem', minHeight: 32 }}
+                        />
+                        <div style={{ display: 'flex', gap: '0.35rem' }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={savingEdit}
+                            onClick={() => handleSaveEdit(entry)}
+                          >
+                            {savingEdit ? 'Saving…' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setEditingId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 2 }}>
+                          {entry.rating != null && (
+                            <span style={{ color: '#f59e0b', fontSize: '0.85rem', letterSpacing: 1 }} title={`${entry.rating}/5`}>
+                              {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
+                            </span>
+                          )}
+                          {entry.note && (
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ fontSize: '0.72rem', padding: '0.1rem 0.35rem', minHeight: 24 }}
+                            onClick={() => {
+                              setEditingId(entry.id);
+                              setEditRating(entry.rating ?? null);
+                              setEditNote(entry.note || '');
+                            }}
+                          >
+                            {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
+                          </button>
+                        </div>
+                      </>
                     )}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.35rem', fontSize: '0.74rem' }}>
                       {entry.cook_duration_sec != null && (
@@ -531,13 +661,15 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                     >
                       {expandedChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => onSelectRecipe(entry.recipe_id)}
-                    >
-                      <ExternalLink size={13} /> Recipe
-                    </button>
+                    {entry.recipe_id !== 'unassigned' && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => onSelectRecipe(entry.recipe_id)}
+                      >
+                        <ExternalLink size={13} /> Recipe
+                      </button>
+                    )}
                     {entry.combustion_csv && (
                       <a
                         href={resolveMediaUrl(entry.combustion_csv)}

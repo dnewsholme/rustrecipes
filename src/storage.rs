@@ -4760,7 +4760,7 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
     };
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let mut stmt = match conn.prepare(
-        "SELECT c.id, c.recipe_id, COALESCE(r.title, c.recipe_id), c.rating, c.note, c.made_at, \
+        "SELECT c.id, c.recipe_id, COALESCE(r.title, CASE WHEN c.recipe_id = 'unassigned' THEN 'Unassigned' ELSE c.recipe_id END), c.rating, c.note, c.made_at, \
                 c.combustion_csv, c.cook_duration_sec, c.rest_duration_sec, \
                 c.pull_temp_c, c.peak_temp_c, c.carryover_c \
          FROM recipe_cook_log c \
@@ -4790,6 +4790,28 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
     })
     .map(|iter| iter.flatten().collect())
     .unwrap_or_default()
+}
+
+pub fn update_cook_log(
+    log_id: &str,
+    user_id: &str,
+    rating: Option<i32>,
+    note: &str,
+) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let clamped_rating = rating.map(|r| r.clamp(1, 5));
+    let clean_note = note.trim();
+    let updated = conn
+        .execute(
+            "UPDATE recipe_cook_log SET rating = ?1, note = ?2 WHERE id = ?3 AND user_id = ?4",
+            rusqlite::params![clamped_rating, clean_note, log_id, user_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if updated > 0 {
+        bump_recipes_version();
+    }
+    Ok(updated)
 }
 
 pub fn delete_cook_log(log_id: &str, user_id: &str) -> Result<usize, std::io::Error> {

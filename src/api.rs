@@ -196,7 +196,9 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route(
             "/recipes/{id}/cook-log/{log_id}",
-            delete(delete_cook_log_api),
+            axum::routing::put(update_cook_log_api)
+                .patch(update_cook_log_api)
+                .delete(delete_cook_log_api),
         )
         .route(
             "/household",
@@ -3913,9 +3915,12 @@ async fn ingest_combustion_live_api(
             let recipe_id = payload
                 .recipe_id
                 .clone()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| ApiError::BadRequest("recipe_id is required to archive".into()))?;
-            let _ = load_viewable_recipe(&user, &recipe_id).await?;
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unassigned".to_string());
+            if recipe_id != "unassigned" {
+                let _ = load_viewable_recipe(&user, &recipe_id).await?;
+            }
             let snap = hub.take_for_archive(&probe_id).ok_or(ApiError::NotFound)?;
             let csv = crate::live_probe::readings_to_csv(&snap.readings);
             let filename = format!("combustion-live-{}.csv", uuid::Uuid::new_v4());
@@ -3987,7 +3992,9 @@ async fn add_cook_log_api(
     Path(id): Path<String>,
     Json(payload): Json<AddCookLogRequest>,
 ) -> ApiResult<(StatusCode, Json<storage::CookLogEntry>)> {
-    let _ = load_viewable_recipe(&user, &id).await?;
+    if id != "unassigned" {
+        let _ = load_viewable_recipe(&user, &id).await?;
+    }
     let uid = user.id.clone();
     let note = payload.note.unwrap_or_default();
     let rating = payload.rating;
@@ -4003,6 +4010,29 @@ async fn add_cook_log_api(
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to add cook log: {e}")))?;
     Ok((StatusCode::CREATED, Json(entry)))
+}
+
+#[derive(Deserialize)]
+struct UpdateCookLogRequest {
+    rating: Option<i32>,
+    note: Option<String>,
+}
+
+async fn update_cook_log_api(
+    user: CurrentUser,
+    Path((_id, log_id)): Path<(String, String)>,
+    Json(payload): Json<UpdateCookLogRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let rating = payload.rating;
+    let note = payload.note.unwrap_or_default();
+    let updated = blocking(move || storage::update_cook_log(&log_id, &uid, rating, &note))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to update cook log: {e}")))?;
+    if updated == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn delete_cook_log_api(

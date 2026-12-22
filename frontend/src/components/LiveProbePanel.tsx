@@ -94,6 +94,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [cookRating, setCookRating] = useState<number | null>(null);
+  const [cookNote, setCookNote] = useState('');
   const [relayEnabled, setRelayEnabled] = useState(true);
   const [relayCount, setRelayCount] = useState(0);
   const [relayError, setRelayError] = useState<string | null>(null);
@@ -278,6 +280,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       cleanupBle();
     };
   }, []);
+
+  // Update browser tab title with live core temp so you can glance from any tab
+  useEffect(() => {
+    const baseTitle = 'RustRecipes';
+    if (source !== 'idle' && samples.length > 0) {
+      const cur = samples[samples.length - 1];
+      document.title = `${formatTemp(cur.coreC, tempUnit)} · Core — ${baseTitle}`;
+    } else if (document.title.includes('· Core —')) {
+      document.title = baseTitle;
+    }
+    return () => {
+      if (document.title.includes('· Core —')) {
+        document.title = baseTitle;
+      }
+    };
+  }, [source, samples, tempUnit]);
+
+  const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
 
   // Sync local tempUnit when parent prop changes
   useEffect(() => {
@@ -487,6 +507,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     const controller = new AbortController();
     advAbortRef.current = controller;
     let gotAnyPacket = false;
+    let gotDecodedPacket = false;
     let advWatchTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       if (!gotAnyPacket && !controller.signal.aborted) {
         setStatus(
@@ -518,16 +539,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       // Accept both direct Probe (0x01) and MeatNet Repeater (0x02) repeated probe packets.
       // Skip Display (0x04), Booster (0x05), and Grill Gauge (0x03) node metadata packets.
       if (info.type !== 'probe' && info.type !== 'repeater') {
-        setStatus(`Hearing ${info.label}${info.serial ? ` ${info.serial}` : ''} (${deviceName}) — waiting for probe/repeater packet…`);
+        if (!gotDecodedPacket) {
+          setStatus(`Hearing ${info.label}${info.serial ? ` ${info.serial}` : ''} (${deviceName}) — waiting for probe/repeater packet…`);
+        }
         return;
       }
-      const label = info.serial ? `${info.label} ${info.serial}` : `${info.label} (${deviceName})`;
+      // Always display a stable "Probe" label so interleaved direct (0x01) and MeatNet Repeater (0x02) packets don't flicker.
+      const label = info.serial ? `Probe ${info.serial}` : `Probe (${deviceName})`;
       const decoded = decodeCombustionStatusPayload(payload, label, true);
       if (decoded) {
+        gotDecodedPacket = true;
         setStatus(`Receiving: ${label}`);
         setError(null);
         recordSample(decoded);
-      } else {
+      } else if (!gotDecodedPacket) {
         setStatus(`${label} packet (${payload.byteLength}B: ${bytesToHex(payload).slice(0, 16)}…)`);
       }
     });
@@ -947,7 +972,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         });
 
         if (selectedScanKeyRef.current === key && decoded) {
-          setStatus(`Listening: ${info.label}${info.serial ? ` ${info.serial}` : ''}`);
+          const stableLabel = info.serial ? `Probe ${info.serial}` : 'Probe';
+          setStatus(`Listening: ${stableLabel}`);
           recordSample(decoded);
         }
       };
@@ -987,12 +1013,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       handleDisconnect();
       return;
     }
-    if (!recipeId) {
-      setError('Select a recipe under "Save cooks to" before saving this cook.');
-      return;
-    }
     setSaving(true);
     setError(null);
+    const targetRecipeId = recipeId || 'unassigned';
+    const isUnassigned = !recipeId;
     const savedCount = samples.length;
     const probeIdToClear = latest?.probeId;
     const wasRelaying = isBleMode && relayEnabledRef.current;
@@ -1001,7 +1025,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       const file = new File([csvText], `combustion-live-${Date.now()}.csv`, { type: 'text/csv' });
       const uploadedUrl = await api.uploadFile(file);
       const metrics = extractCombustionMetricsFromCsv(csvText);
-      await api.addCookLog(recipeId, null, 'Live probe cook', {
+      await api.addCookLog(targetRecipeId, cookRating, cookNote.trim() || 'Live probe cook', {
         combustion_csv: uploadedUrl,
         ...(metrics || {}),
       });
@@ -1020,7 +1044,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setPullTempC(null);
       setRestStartedAt(null);
       setRestElapsedSec(0);
-      setStatus(`Cook ended & saved (${savedCount} readings) to Cook Log!`);
+      setCookRating(null);
+      setCookNote('');
+      setStatus(
+        isUnassigned
+          ? `Cook ended & saved (${savedCount} readings) to Unassigned History!`
+          : `Cook ended & saved (${savedCount} readings) to Cook Log!`
+      );
       onSaved?.();
     } catch (err: any) {
       setError(err?.message || 'Failed to save live session.');
@@ -1216,34 +1246,36 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               <button
                 type="button"
                 id="probe-connect-ble-btn"
-                className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
+                className={`btn btn-sm ${isAndroid && !rememberedDevice ? 'btn-primary' : 'btn-secondary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600, ...(!bleSupported ? { opacity: 0.7 } : {}) }}
                 onClick={() => handleConnectBle(true)}
                 title="Pair directly with your probe and listen passively to live broadcasts (works alongside the Combustion app with no lock). Uses GATT automatically only when writing settings."
               >
                 <Bluetooth size={15} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
-              <button
-                type="button"
-                id="probe-scan-nearby-btn"
-                className={`btn btn-sm ${scanning ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600, ...(!bleSupported ? { opacity: 0.7 } : {}) }}
-                onClick={() => {
-                  if (scanning) {
-                    stopLeScan();
-                    setStatus(null);
-                  } else {
-                    handleStartLeScan();
-                  }
-                }}
-                title="Show an in-page list of every nearby Combustion device (Probe, Display, Booster, Grill Gauge) with live signal quality and probe temps — pick which one to watch."
-              >
-                <Radar size={15} /> {scanning ? 'Stop Scan' : 'Scan Nearby'}
-              </button>
+              {isAndroid && (
+                <button
+                  type="button"
+                  id="probe-scan-nearby-btn"
+                  className={`btn btn-sm ${scanning ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600, ...(!bleSupported ? { opacity: 0.7 } : {}) }}
+                  onClick={() => {
+                    if (scanning) {
+                      stopLeScan();
+                      setStatus(null);
+                    } else {
+                      handleStartLeScan();
+                    }
+                  }}
+                  title="Show an in-page list of every nearby Combustion device (Probe, Display, Booster, Grill Gauge) with live signal quality and probe temps — pick which one to watch."
+                >
+                  <Radar size={15} /> {scanning ? 'Stop Scan' : 'Scan Nearby'}
+                </button>
+              )}
               <button
                 type="button"
                 id="probe-connect-stream-btn"
-                className="btn btn-secondary btn-sm"
+                className={`btn btn-sm ${!isAndroid ? 'btn-primary' : 'btn-secondary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }}
                 onClick={() => {
                   requestTimerNotificationPermission();
@@ -1639,6 +1671,21 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               }}
               style={{ padding: '0.3rem 0.5rem', fontSize: '1rem', fontWeight: 700, width: '100%', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}
             />
+            {latest && pullTempC == null && (
+              <button
+                type="button"
+                id="probe-mark-pulled-quick-btn"
+                className="btn btn-secondary btn-sm"
+                style={{ width: '100%', justifyContent: 'center', minHeight: 28, fontSize: '0.72rem', marginTop: 6 }}
+                onClick={() => {
+                  setPullTempC(latest.coreC);
+                  setRestStartedAt(Date.now());
+                  setRestElapsedSec(0);
+                }}
+              >
+                Mark Pulled / Rest
+              </button>
+            )}
           </div>
         </div>
         );
@@ -1678,7 +1725,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             No probe connected
           </div>
           <div style={{ maxWidth: 460, lineHeight: 1.45 }}>
-            Tap <strong>Bluetooth</strong> for passive live readings, <strong>Scan Nearby</strong> to pick from MeatNet devices, or <strong>Live Stream</strong> to watch remotely.
+            {isAndroid ? (
+              <>Tap <strong>Bluetooth</strong> for passive live readings, <strong>Scan Nearby</strong> to pick from MeatNet devices, or <strong>Live Stream</strong> to watch remotely.</>
+            ) : (
+              <>Connect from your phone to relay live here, then tap <strong>Live Stream</strong> — or tap <strong>Bluetooth</strong> if this computer has BLE.</>
+            )}
           </div>
         </div>
       )}
@@ -1717,7 +1768,40 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       )}
 
       {(samples.length > 0 || source !== 'idle') && (
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.65rem' }}>
+        <div style={{ display: 'grid', gap: '0.5rem', borderTop: '1px solid var(--border)', paddingTop: '0.65rem' }}>
+          {samples.length > 0 && (
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ display: 'inline-flex', gap: 2 }} aria-label="Cook rating">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{
+                      padding: '0.15rem 0.25rem',
+                      minHeight: 30,
+                      fontSize: '1rem',
+                      color: (cookRating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)',
+                    }}
+                    onClick={() => setCookRating((prev) => (prev === star ? null : star))}
+                    title={`Rate ${star} star${star === 1 ? '' : 's'}`}
+                  >
+                    {(cookRating ?? 0) >= star ? '★' : '☆'}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                id="probe-cook-note-input"
+                className="input"
+                placeholder="Optional cook note (e.g. pull temp, crust, seasoning)…"
+                value={cookNote}
+                onChange={(e) => setCookNote(e.target.value)}
+                style={{ flex: '1 1 200px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.6rem' }}
+              />
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {latest && pullTempC == null && (
             <button
               type="button"
@@ -1749,6 +1833,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             className="btn btn-secondary btn-sm"
             style={{ flex: '1 1 100px', minHeight: 42, justifyContent: 'center' }}
             onClick={() => {
+              if (samples.length > 0 && !window.confirm(`Discard this live cook session (${samples.length} readings)?`)) {
+                return;
+              }
               handleDisconnect();
               setSamples([]);
               try { sessionStorage.removeItem(LIVE_SESSION_KEY); } catch {}
@@ -1758,10 +1845,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setPullTempC(null);
               setRestStartedAt(null);
               setRestElapsedSec(0);
+              setCookRating(null);
+              setCookNote('');
             }}
           >
             <Trash2 size={15} /> Discard
           </button>
+          </div>
         </div>
       )}
 
@@ -1813,6 +1903,25 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 >
                   <Bluetooth size={13} /> Connect via Bluetooth (GATT)
                 </button>
+                {!isAndroid && (
+                  <button
+                    type="button"
+                    id="probe-scan-nearby-btn"
+                    className={`btn btn-sm ${scanning ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ fontSize: '0.74rem', minHeight: 32 }}
+                    onClick={() => {
+                      if (scanning) {
+                        stopLeScan();
+                        setStatus(null);
+                      } else {
+                        handleStartLeScan();
+                      }
+                    }}
+                    title="Experimental MeatNet scanner (may be blocked by desktop Chrome permission bugs)"
+                  >
+                    <Radar size={13} /> {scanning ? 'Stop Scan' : 'Scan Nearby (Experimental)'}
+                  </button>
+                )}
               </div>
             </div>
 

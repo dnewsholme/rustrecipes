@@ -762,13 +762,12 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "archive_combustion_live",
-            "description": "Archive a live Combustion probe session into a CSV under data/uploads and attach it as a cook log entry on the specified recipe.",
+            "description": "Archive a live Combustion probe session into a CSV under data/uploads and attach it as a cook log entry (defaults to 'unassigned' if recipe_id is omitted).",
             "inputSchema": {
                 "type": "object",
-                "required": ["recipe_id"],
                 "properties": {
                     "probe_id": { "type": "string", "description": "Probe ID to archive (defaults to 'default')." },
-                    "recipe_id": { "type": "string", "description": "Target recipe ID to attach the cook log to." },
+                    "recipe_id": { "type": "string", "description": "Optional target recipe ID to attach the cook log to (defaults to 'unassigned')." },
                     "note": { "type": "string" },
                     "rating": { "type": "integer", "minimum": 1, "maximum": 5 }
                 }
@@ -1587,14 +1586,15 @@ async fn tools_call(
         "archive_combustion_live" => match require_auth(caller) {
             Err(e) => e,
             Ok(c) => {
-                let Some(recipe_id) = args
+                let recipe_id = args
                     .get("recipe_id")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                else {
-                    return Err(RpcError::params("Missing required argument: recipe_id"));
-                };
-                if storage::read_recipe_for_user(recipe_id, Some(&c.id)).is_none() {
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unassigned");
+                if recipe_id != "unassigned"
+                    && storage::read_recipe_for_user(recipe_id, Some(&c.id)).is_none()
+                {
                     return Ok(rpc_tool_not_found(recipe_id));
                 }
                 let probe_id = args
