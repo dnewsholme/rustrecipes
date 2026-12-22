@@ -29,13 +29,83 @@ pub(crate) fn set_runtime_log_level(level: &str) {
     }
 }
 
-/// Serves `/manifest.json` dynamically with site branding (custom title, accent color, and logo).
-async fn dynamic_manifest_json() -> impl IntoResponse {
+/// Serves `/manifest.json` dynamically with site branding, explicit base-relative URLs,
+/// and Android compatibility (omitting desktop-only `file_handlers` on Android).
+async fn dynamic_manifest_json(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
     let base_raw = std::fs::read_to_string("frontend/dist/manifest.json")
         .or_else(|_| std::fs::read_to_string("frontend/public/manifest.json"))
         .unwrap_or_else(|_| "{}".to_string());
     let mut json: serde_json::Value =
         serde_json::from_str(&base_raw).unwrap_or_else(|_| serde_json::json!({}));
+
+    let base_href = if state.app_base.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{}/", state.app_base.trim_end_matches('/'))
+    };
+    let resolve_rel = |p: &str| -> String {
+        if p.starts_with("http://") || p.starts_with("https://") || p.starts_with('/') {
+            p.to_string()
+        } else {
+            let trimmed = p.strip_prefix("./").unwrap_or(p);
+            format!("{}{}", base_href, trimmed)
+        }
+    };
+
+    json["id"] = serde_json::Value::String(base_href.clone());
+    json["start_url"] = serde_json::Value::String(base_href.clone());
+    json["scope"] = serde_json::Value::String(base_href.clone());
+
+    if let Some(icons) = json.get_mut("icons").and_then(|v| v.as_array_mut()) {
+        for icon in icons.iter_mut() {
+            if let Some(src) = icon.get("src").and_then(|v| v.as_str()) {
+                icon["src"] = serde_json::Value::String(resolve_rel(src));
+            }
+        }
+    }
+    if let Some(shortcuts) = json.get_mut("shortcuts").and_then(|v| v.as_array_mut()) {
+        for sc in shortcuts.iter_mut() {
+            if let Some(url) = sc.get("url").and_then(|v| v.as_str()) {
+                sc["url"] = serde_json::Value::String(resolve_rel(url));
+            }
+            if let Some(icons) = sc.get_mut("icons").and_then(|v| v.as_array_mut()) {
+                for icon in icons.iter_mut() {
+                    if let Some(src) = icon.get("src").and_then(|v| v.as_str()) {
+                        icon["src"] = serde_json::Value::String(resolve_rel(src));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(action) = json
+        .get("share_target")
+        .and_then(|st| st.get("action"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    {
+        json["share_target"]["action"] = serde_json::Value::String(resolve_rel(&action));
+    }
+
+    let user_agent = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if user_agent.contains("android") {
+        // Android Chrome does not support desktop-only `file_handlers`; keep `share_target`.
+        if let Some(obj) = json.as_object_mut() {
+            obj.remove("file_handlers");
+        }
+    } else if let Some(handlers) = json.get_mut("file_handlers").and_then(|v| v.as_array_mut()) {
+        for handler in handlers.iter_mut() {
+            if let Some(action) = handler.get("action").and_then(|v| v.as_str()) {
+                handler["action"] = serde_json::Value::String(resolve_rel(action));
+            }
+        }
+    }
 
     if let Some(title) = storage::get_setting("site_title").filter(|s| !s.trim().is_empty()) {
         json["name"] = serde_json::Value::String(title.clone());
@@ -61,8 +131,13 @@ async fn dynamic_manifest_json() -> impl IntoResponse {
         }
     }
     if let Some(logo) = storage::get_setting("site_logo_url").filter(|s| !s.trim().is_empty()) {
-        let icon_type = if logo.to_ascii_lowercase().ends_with(".svg") {
+        let logo_lower = logo.to_ascii_lowercase();
+        let icon_type = if logo_lower.ends_with(".svg") {
             "image/svg+xml"
+        } else if logo_lower.ends_with(".webp") {
+            "image/webp"
+        } else if logo_lower.ends_with(".jpg") || logo_lower.ends_with(".jpeg") {
+            "image/jpeg"
         } else {
             "image/png"
         };
@@ -70,7 +145,7 @@ async fn dynamic_manifest_json() -> impl IntoResponse {
             icons.insert(
                 0,
                 serde_json::json!({
-                    "src": logo,
+                    "src": resolve_rel(&logo),
                     "sizes": "any",
                     "type": icon_type,
                     "purpose": "any"
@@ -2684,7 +2759,7 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
     );
     headers.insert(
         "Permissions-Policy",
-        axum::http::HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
+        axum::http::HeaderValue::from_static("geolocation=(), microphone=(self), camera=(self)"),
     );
     headers.insert(
         "Cross-Origin-Opener-Policy",
@@ -2845,6 +2920,7 @@ mod oauth_tests {
             );
 
         let public_routes = Router::new()
+            .route("/manifest.json", get(dynamic_manifest_json))
             .route("/", get(default_index))
             .route("/meal-plan", get(default_index))
             .route("/meal-plan/", get(default_index))
@@ -3576,6 +3652,52 @@ mod oauth_tests {
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("<base href=\"/recipes/\" />"));
         assert!(html.contains(r#"<meta name="app-base" content="/recipes" />"#));
+    }
+
+    #[tokio::test]
+    async fn test_dynamic_manifest_json_android_and_subpath() {
+        let app = build_test_app_with_base("/recipes").await;
+
+        // Android UA: omits desktop-only file_handlers, keeps explicit /recipes/ URLs & share_target
+        let req_android = Request::builder()
+            .uri("/manifest.json")
+            .header(
+                axum::http::header::USER_AGENT,
+                "Mozilla/5.0 (Linux; Android 14) Chrome/126.0.0.0 Mobile Safari/537.36",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let res_android = app.clone().oneshot(req_android).await.unwrap();
+        assert_eq!(res_android.status(), StatusCode::OK);
+        let body_android = res_android.into_body().collect().await.unwrap().to_bytes();
+        let json_android: serde_json::Value = serde_json::from_slice(&body_android).unwrap();
+        assert_eq!(json_android["id"], "/recipes/");
+        assert_eq!(json_android["start_url"], "/recipes/");
+        assert_eq!(json_android["scope"], "/recipes/");
+        assert_eq!(
+            json_android["share_target"]["action"],
+            "/recipes/share-target"
+        );
+        assert!(json_android.get("file_handlers").is_none());
+        assert_eq!(json_android["icons"][0]["src"], "/recipes/favicon.svg");
+
+        // Desktop UA: keeps file_handlers with resolved /recipes/ action
+        let req_desktop = Request::builder()
+            .uri("/manifest.json")
+            .header(
+                axum::http::header::USER_AGENT,
+                "Mozilla/5.0 (X11; Linux x86_64) Chrome/126.0.0.0 Safari/537.36",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let res_desktop = app.oneshot(req_desktop).await.unwrap();
+        assert_eq!(res_desktop.status(), StatusCode::OK);
+        let body_desktop = res_desktop.into_body().collect().await.unwrap().to_bytes();
+        let json_desktop: serde_json::Value = serde_json::from_slice(&body_desktop).unwrap();
+        assert_eq!(
+            json_desktop["file_handlers"][0]["action"],
+            "/recipes/?opened_file=1"
+        );
     }
 
     fn build_mock_jwt(claims: &serde_json::Value) -> String {
