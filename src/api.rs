@@ -583,6 +583,8 @@ struct RecipeSummary {
     avg_rating: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ingredients: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nutrition: Option<crate::models::NutritionInfo>,
 }
 
 #[derive(Deserialize)]
@@ -719,6 +721,7 @@ async fn list_recipes(
                 last_made_at: cook.map(|c| c.last_made_at),
                 avg_rating: cook.and_then(|c| c.avg_rating),
                 ingredients: r.ingredients,
+                nutrition: r.nutrition,
             }
         })
         .collect();

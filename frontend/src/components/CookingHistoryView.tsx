@@ -774,69 +774,77 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
           </div>
 
           {/* Nutrition Snapshot */}
-          {insights.nutrition && (
-            <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>Nutrition Snapshot (per serving avg)</h3>
+          <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Nutrition Snapshot (per serving avg)</h3>
+              {insights.nutrition && (
                 <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
                   Based on {insights.nutrition.count} cook{insights.nutrition.count === 1 ? '' : 's'} with nutrition data
                 </span>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: '0.55rem', fontVariantNumeric: 'tabular-nums' }}>
-                <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>AVG CALORIES</div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 700, color: '#f59e0b' }}>
-                    {insights.nutrition.avgCal != null ? `${Math.round(insights.nutrition.avgCal)} kcal` : '—'}
-                  </div>
-                </div>
-                <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: '0.64rem', color: '#10b981', fontWeight: 700 }}>PROTEIN</div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
-                    {insights.nutrition.avgProt != null ? `${insights.nutrition.avgProt.toFixed(0)}g` : '—'}
-                  </div>
-                </div>
-                <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: '0.64rem', color: '#60a5fa', fontWeight: 700 }}>CARBS</div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
-                    {insights.nutrition.avgCarbs != null ? `${insights.nutrition.avgCarbs.toFixed(0)}g` : '—'}
-                  </div>
-                </div>
-                <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: '0.64rem', color: '#f97316', fontWeight: 700 }}>FAT</div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
-                    {insights.nutrition.avgFat != null ? `${insights.nutrition.avgFat.toFixed(0)}g` : '—'}
-                  </div>
-                </div>
-                <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>FIBER</div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
-                    {insights.nutrition.avgFiber != null ? `${insights.nutrition.avgFiber.toFixed(1)}g` : '—'}
-                  </div>
-                </div>
-              </div>
-              {insights.nutrition.macroTotal > 0 && (
-                <div style={{ display: 'flex', height: 10, borderRadius: 999, overflow: 'hidden', gap: 2 }}>
-                  <div style={{ flex: insights.nutrition.avgProt ?? 0, background: '#10b981' }} title="Protein" />
-                  <div style={{ flex: insights.nutrition.avgCarbs ?? 0, background: '#60a5fa' }} title="Carbs" />
-                  <div style={{ flex: insights.nutrition.avgFat ?? 0, background: '#f97316' }} title="Fat" />
-                </div>
-              )}
-              {(insights.nutrition.highestProtein || insights.nutrition.lowestCal) && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                  {insights.nutrition.highestProtein && (
-                    <span>
-                      Highest protein: <strong>{insights.nutrition.highestProtein.title}</strong> ({insights.nutrition.highestProtein.g.toFixed(0)}g)
-                    </span>
-                  )}
-                  {insights.nutrition.lowestCal && (
-                    <span>
-                      Lightest meal: <strong>{insights.nutrition.lowestCal.title}</strong> ({Math.round(insights.nutrition.lowestCal.kcal)} kcal)
-                    </span>
-                  )}
-                </div>
               )}
             </div>
-          )}
+            {!insights.nutrition ? (
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                No nutrition data on your cooked recipes yet. Open a recipe → <strong>Edit → Estimate Nutrition</strong> (or run <strong>Nutrition Backfill</strong> in Admin → Scheduled Jobs) to populate this snapshot.
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: '0.55rem', fontVariantNumeric: 'tabular-nums' }}>
+                  <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>AVG CALORIES</div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 700, color: '#f59e0b' }}>
+                      {insights.nutrition.avgCal != null ? `${Math.round(insights.nutrition.avgCal)} kcal` : '—'}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.64rem', color: '#10b981', fontWeight: 700 }}>PROTEIN</div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+                      {insights.nutrition.avgProt != null ? `${insights.nutrition.avgProt.toFixed(0)}g` : '—'}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.64rem', color: '#60a5fa', fontWeight: 700 }}>CARBS</div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+                      {insights.nutrition.avgCarbs != null ? `${insights.nutrition.avgCarbs.toFixed(0)}g` : '—'}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.64rem', color: '#f97316', fontWeight: 700 }}>FAT</div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+                      {insights.nutrition.avgFat != null ? `${insights.nutrition.avgFat.toFixed(0)}g` : '—'}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-input)', padding: '0.6rem 0.8rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>FIBER</div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+                      {insights.nutrition.avgFiber != null ? `${insights.nutrition.avgFiber.toFixed(1)}g` : '—'}
+                    </div>
+                  </div>
+                </div>
+                {insights.nutrition.macroTotal > 0 && (
+                  <div style={{ display: 'flex', height: 10, borderRadius: 999, overflow: 'hidden', gap: 2 }}>
+                    <div style={{ flex: insights.nutrition.avgProt ?? 0, background: '#10b981' }} title="Protein" />
+                    <div style={{ flex: insights.nutrition.avgCarbs ?? 0, background: '#60a5fa' }} title="Carbs" />
+                    <div style={{ flex: insights.nutrition.avgFat ?? 0, background: '#f97316' }} title="Fat" />
+                  </div>
+                )}
+                {(insights.nutrition.highestProtein || insights.nutrition.lowestCal) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1.25rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                    {insights.nutrition.highestProtein && (
+                      <span>
+                        Highest protein: <strong>{insights.nutrition.highestProtein.title}</strong> ({insights.nutrition.highestProtein.g.toFixed(0)}g)
+                      </span>
+                    )}
+                    {insights.nutrition.lowestCal && (
+                      <span>
+                        Lightest meal: <strong>{insights.nutrition.lowestCal.title}</strong> ({Math.round(insights.nutrition.lowestCal.kcal)} kcal)
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
 
           {/* Combustion Telemetry Averages */}
           <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.7rem' }}>
