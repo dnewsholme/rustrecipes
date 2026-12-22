@@ -465,7 +465,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   };
 
-  const handleConnectBle = async () => {
+  const handleConnectBle = async (passiveOnly = false) => {
     manualDisconnectRef.current = false;
     reconnectAttemptsRef.current = 0;
     setError(null);
@@ -530,6 +530,27 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
           });
         }
+      }
+
+      if (passiveOnly) {
+        const deviceName = device.name || 'combustion-ble';
+        bleDeviceRef.current = device;
+        try {
+          if (device.id) localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
+          if (device.name) localStorage.setItem(LAST_PROBE_NAME_KEY, device.name);
+          setRememberedDevice(device);
+        } catch {}
+        const ok = await startAdvertisementFallback(device, deviceName).catch((advErr: any) => {
+          throw new Error(
+            `Passive mode failed: ${advErr?.message || advErr}. Enable chrome://flags/#enable-experimental-web-platform-features in Chrome.`
+          );
+        });
+        if (!ok) {
+          throw new Error(
+            'Passive Broadcast Mode requires chrome://flags/#enable-experimental-web-platform-features in Chrome.'
+          );
+        }
+        return;
       }
 
       await connectToDevice(device);
@@ -771,14 +792,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 id="probe-connect-ble-btn"
                 className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
-                onClick={handleConnectBle}
+                onClick={() => handleConnectBle(false)}
                 title={
                   bleSupported
-                    ? 'Pair via Web Bluetooth. Tip: enable chrome://flags/#enable-web-bluetooth-new-permissions-backend in Chrome to remember the probe across reloads.'
+                    ? 'Pair via Web Bluetooth (GATT). Tip: enable chrome://flags/#enable-web-bluetooth-new-permissions-backend in Chrome to remember the probe across reloads.'
                     : 'Click for Web Bluetooth setup instructions'
                 }
               >
                 <Bluetooth size={15} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
+              </button>
+              <button
+                type="button"
+                id="probe-connect-passive-btn"
+                className="btn btn-secondary btn-sm"
+                style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
+                onClick={() => handleConnectBle(true)}
+                title="Listen passively to 0x09C7 BLE broadcasts (works while the Combustion app is open, zero GATT lock). Requires chrome://flags/#enable-experimental-web-platform-features."
+              >
+                <Radio size={15} /> Passive
               </button>
               <button
                 type="button"
