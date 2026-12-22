@@ -8,8 +8,35 @@ export interface LiveProbeSample {
 }
 
 export const COMBUSTION_COMPANY_ID = 0x09c7;
+export const COMBUSTION_PRODUCT_PROBE = 0x01;
+export const COMBUSTION_PRODUCT_DISPLAY = 0x02;
+export const COMBUSTION_PRODUCT_BOOSTER = 0x03;
 export const COMBUSTION_SERVICE_UUID = '00000100-caab-3792-3d44-97ae51c1407a';
 export const COMBUSTION_PROBE_STATUS_CHAR_UUID = '00000101-caab-3792-3d44-97ae51c1407a';
+
+export function identifyCombustionDevice(mfgPayload: DataView): {
+  type: 'probe' | 'display' | 'booster' | 'unknown';
+  label: string;
+  serial: string | null;
+} {
+  const bytes = new Uint8Array(mfgPayload.buffer, mfgPayload.byteOffset, mfgPayload.byteLength);
+  const productType = bytes[0];
+  let serial: string | null = null;
+  if (bytes.length >= 5) {
+    const num = mfgPayload.getUint32(1, true);
+    serial = num.toString(16).toUpperCase().padStart(8, '0');
+  }
+  switch (productType) {
+    case COMBUSTION_PRODUCT_PROBE:
+      return { type: 'probe', label: 'Probe', serial };
+    case COMBUSTION_PRODUCT_DISPLAY:
+      return { type: 'display', label: 'Display', serial };
+    case COMBUSTION_PRODUCT_BOOSTER:
+      return { type: 'booster', label: 'Booster', serial };
+    default:
+      return { type: 'unknown', label: `Device (0x${(productType ?? 0).toString(16)})`, serial };
+  }
+}
 
 /**
  * Decodes Combustion Inc. 13-byte packed raw temperatures (8 x 13-bit values).
@@ -34,32 +61,49 @@ export function decodeRawSensors(bytes: Uint8Array, offset = 0): number[] {
   return sensors;
 }
 
+export function bytesToHex(view: DataView): string {
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, Math.min(view.byteLength, 32));
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 /**
- * Decodes a Combustion Inc. probe BLE status notification / advertisement payload.
- * Layout (probe status): [minSeq(4), maxSeq(4), rawTemps(13), modeId(1), batteryAndVirtualSensors(1), ...]
+ * Decodes a Combustion Inc. probe BLE status notification (GATT) or
+ * manufacturer data advertisement payload (0x09C7).
  */
-export function decodeCombustionStatusPayload(view: DataView, probeId = 'ble-probe'): LiveProbeSample | null {
+export function decodeCombustionStatusPayload(
+  view: DataView,
+  probeId = 'ble-probe',
+  forceAdv?: boolean
+): LiveProbeSample | null {
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  // Manufacturer data starts directly with productType(1), serial(4), rawTemps(13), modeId(1), vs(1)
-  if (bytes.length >= 20) {
-    const isAdv = bytes[0] === 0x01;
-    const tempOffset = isAdv ? 5 : 8;
+  if (bytes.length < 18) return null;
+
+  // Advertisement manufacturer data: [productType(1), serial(4), rawTemps(13), modeId(1), vs(1), ...]
+  // GATT probe status notification:  [minSeq(4), maxSeq(4), rawTemps(13), modeId(1), vs(1), ...]
+  const isAdv = forceAdv ?? (bytes.length >= 20 && bytes[0] === 0x01 && bytes.length < 28);
+  const candidateOffsets = isAdv ? [5, 8] : [8, 5];
+
+  for (const tempOffset of candidateOffsets) {
+    if (bytes.length < tempOffset + 13) continue;
     const sensors = decodeRawSensors(bytes, tempOffset);
-    if (sensors.length === 8) {
-      const vsByte = bytes[tempOffset + 14] ?? 0;
-      const coreIdx = Math.min(5, vsByte & 0x07);
-      const surfaceIdx = Math.min(3, (vsByte >> 3) & 0x03) + 3;
-      const ambientIdx = Math.min(3, (vsByte >> 5) & 0x03) + 4;
-      const coreC = sensors[coreIdx];
-      if (Number.isFinite(coreC) && coreC > -19 && coreC < 320) {
-        return {
-          timestampSec: Date.now() / 1000,
-          coreC,
-          surfaceC: sensors[surfaceIdx] ?? sensors[3],
-          ambientC: sensors[ambientIdx] ?? sensors[7],
-          probeId,
-        };
-      }
+    if (sensors.length !== 8) continue;
+    const vsByte = bytes[tempOffset + 14] ?? 0;
+    const coreIdx = Math.min(5, vsByte & 0x07);
+    const surfaceIdx = Math.min(3, (vsByte >> 3) & 0x03) + 3;
+    const ambientIdx = Math.min(3, (vsByte >> 5) & 0x03) + 4;
+    const coreC = sensors[coreIdx];
+    const surfaceC = sensors[surfaceIdx] ?? sensors[3];
+    const ambientC = sensors[ambientIdx] ?? sensors[7];
+    if (Number.isFinite(coreC) && coreC > -19 && coreC < 320) {
+      return {
+        timestampSec: Date.now() / 1000,
+        coreC,
+        surfaceC: Number.isFinite(surfaceC) && surfaceC > -19 && surfaceC < 350 ? surfaceC : null,
+        ambientC: Number.isFinite(ambientC) && ambientC > -19 && ambientC < 400 ? ambientC : null,
+        probeId,
+      };
     }
   }
   return null;

@@ -26,6 +26,7 @@ const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
 );
 import { CookModeModal } from './CookModeModal';
+import { LiveProbePanel } from './LiveProbePanel';
 
 export function extractYouTubeId(urlOrId?: string | null): string | null {
   if (!urlOrId || !urlOrId.trim()) return null;
@@ -115,6 +116,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
+  const [showLiveProbe, setShowLiveProbe] = useState(false);
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
 
   const toggleCheckedIngredient = (idx: number) => {
@@ -1851,10 +1853,36 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       {/* Cooking History & Personal Ratings (#4) */}
       {auth.user && (
         <div className="card no-print" style={{ padding: '1.25rem 1.5rem', marginBottom: '1.5rem' }}>
-          <h3 style={{ margin: '0 0 0.75rem', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            <Star size={18} color="#f59e0b" />
-            <span>Made It / Cook Log ({cookLog.length})</span>
-          </h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Star size={18} color="#f59e0b" />
+              <span>Made It / Cook Log ({cookLog.length})</span>
+            </h3>
+            <button
+              type="button"
+              id="recipe-live-probe-btn"
+              className={`btn btn-sm ${showLiveProbe ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setShowLiveProbe((v) => !v)}
+            >
+              <Flame size={14} /> {showLiveProbe ? 'Hide Live Probe' : 'Live Probe'}
+            </button>
+          </div>
+          {showLiveProbe && (
+            <LiveProbePanel
+              recipeId={recipe.id}
+              tempUnit={
+                typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f'
+                  ? 'f'
+                  : 'c'
+              }
+              onSaved={() => {
+                api
+                  .getCookLog(recipe.id)
+                  .then((res) => setCookLog(res.entries || []))
+                  .catch(() => {});
+              }}
+            />
+          )}
           <form
             onSubmit={async (e) => {
               e.preventDefault();

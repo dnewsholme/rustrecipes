@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check } from 'lucide-react';
+import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2 } from 'lucide-react';
 import { api } from '../api';
 import {
   COMBUSTION_COMPANY_ID,
+  COMBUSTION_PRODUCT_PROBE,
   COMBUSTION_PROBE_STATUS_CHAR_UUID,
   COMBUSTION_SERVICE_UUID,
+  bytesToHex,
   decodeCombustionStatusPayload,
   formatTemp,
+  identifyCombustionDevice,
   isWebBluetoothSupported,
   readingsToCombustionCsv,
   type LiveProbeSample,
@@ -20,7 +23,7 @@ interface LiveProbePanelProps {
   onSaved?: () => void;
 }
 
-type ProbeSource = 'idle' | 'ble' | 'stream';
+type ProbeSource = 'idle' | 'ble' | 'ble-adv' | 'stream';
 
 export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   recipeId,
@@ -34,11 +37,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [relayEnabled, setRelayEnabled] = useState(true);
+  const [relayCount, setRelayCount] = useState(0);
+  const [relayError, setRelayError] = useState<string | null>(null);
   const [showRelayHelp, setShowRelayHelp] = useState(false);
   const [copiedRelay, setCopiedRelay] = useState(false);
+
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
+  const advAbortRef = useRef<AbortController | null>(null);
   const streamAbortRef = useRef(false);
+  const lastRelayAtRef = useRef(0);
+  const sessionStartRef = useRef<number | null>(null);
+  const relayEnabledRef = useRef(relayEnabled);
+  const targetCRef = useRef<number | null>(null);
 
   const bleSupported = useMemo(() => isWebBluetoothSupported(), []);
   const latest = samples[samples.length - 1] ?? null;
@@ -48,6 +60,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (!Number.isFinite(num)) return null;
     return tempUnit === 'f' ? ((num - 32) * 5) / 9 : num;
   }, [targetInput, tempUnit]);
+
+  useEffect(() => {
+    relayEnabledRef.current = relayEnabled;
+  }, [relayEnabled]);
+
+  useEffect(() => {
+    targetCRef.current = targetC;
+  }, [targetC]);
 
   // Trigger notification + chime once when core reaches target pull temperature
   useEffect(() => {
@@ -67,14 +87,26 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   }, [latest, targetC, alertFired, tempUnit]);
 
-  // Disconnect BLE cleanly on unmount
+  const cleanupBle = () => {
+    try {
+      advAbortRef.current?.abort();
+    } catch {}
+    advAbortRef.current = null;
+    try {
+      bleCharRef.current?.stopNotifications?.();
+    } catch {}
+    try {
+      bleDeviceRef.current?.gatt?.disconnect?.();
+    } catch {}
+    bleCharRef.current = null;
+    bleDeviceRef.current = null;
+  };
+
+  // Disconnect cleanly on unmount
   useEffect(() => {
     return () => {
       streamAbortRef.current = true;
-      try {
-        bleCharRef.current?.stopNotifications?.();
-        bleDeviceRef.current?.gatt?.disconnect?.();
-      } catch {}
+      cleanupBle();
     };
   }, []);
 
@@ -105,7 +137,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             );
             setStatus(`Live stream: ${probe.probe_id} (${probe.readings.length} pts)`);
           } else {
-            setStatus('Waiting for Pi / ESP32 stream data…');
+            setStatus('Waiting for phone proxy or Pi / ESP32 stream…');
           }
           setError(null);
         } catch (err: any) {
@@ -121,60 +153,171 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     };
   }, [source, recipeId]);
 
+  const recordSample = (decoded: LiveProbeSample) => {
+    if (sessionStartRef.current == null) {
+      sessionStartRef.current = decoded.timestampSec;
+    }
+    setSamples((prev) => [...prev.slice(-3599), decoded]);
+
+    // Phone-as-proxy relay: push throttled readings (~1/sec) to /api/v1/combustion/live
+    if (relayEnabledRef.current) {
+      const now = Date.now();
+      if (now - lastRelayAtRef.current >= 1000) {
+        lastRelayAtRef.current = now;
+        const relSec = Math.max(0, decoded.timestampSec - (sessionStartRef.current ?? decoded.timestampSec));
+        api
+          .ingestCombustionLive({
+            probe_id: decoded.probeId || 'phone-proxy',
+            recipe_id: recipeId,
+            core_c: decoded.coreC,
+            surface_c: decoded.surfaceC,
+            ambient_c: decoded.ambientC,
+            target_c: targetCRef.current,
+            timestamp_sec: relSec,
+          })
+          .then(() => {
+            setRelayCount((c) => c + 1);
+            setRelayError(null);
+          })
+          .catch((err: any) => {
+            setRelayError(err?.message || 'Relay failed');
+          });
+      }
+    }
+  };
+
+  const startAdvertisementFallback = async (device: any, deviceName: string): Promise<boolean> => {
+    if (typeof device.watchAdvertisements !== 'function') {
+      return false;
+    }
+    const controller = new AbortController();
+    advAbortRef.current = controller;
+    device.addEventListener('advertisementreceived', (event: any) => {
+      const mfgData: Map<number, DataView> | undefined = event.manufacturerData;
+      const payload = mfgData?.get(COMBUSTION_COMPANY_ID);
+      if (!payload) return;
+      const info = identifyCombustionDevice(payload);
+      const label = info.serial ? `${info.label} ${info.serial}` : `${info.label} (${deviceName})`;
+      const decoded = decodeCombustionStatusPayload(payload, label, true);
+      if (decoded) {
+        setStatus(`Receiving: ${label}`);
+        setError(null);
+        recordSample(decoded);
+      } else {
+        setStatus(`${label} packet (${payload.byteLength}B: ${bytesToHex(payload).slice(0, 16)}…)`);
+      }
+    });
+    await device.watchAdvertisements({ signal: controller.signal });
+    setSource('ble-adv');
+    setStatus(`Listening to BLE broadcasts: ${deviceName}…`);
+    return true;
+  };
+
   const handleConnectBle = async () => {
     setError(null);
+    setRelayError(null);
     if (!bleSupported) {
-      setError('Web Bluetooth is not supported in this browser (use Chrome on Android or Desktop, or use Live Stream).');
+      setError(
+        'Web Bluetooth is unavailable in this browser. On Linux Chrome/Edge, enable chrome://flags/#enable-experimental-web-platform-features (or use Live Stream to watch from your phone proxy). Firefox and Safari do not support Web Bluetooth.'
+      );
       return;
     }
     requestTimerNotificationPermission();
+    cleanupBle();
+    sessionStartRef.current = null;
+    setRelayCount(0);
+
     try {
-      setStatus('Scanning for Combustion probe…');
+      setStatus('Scanning for Combustion Probes (hiding Display/Booster)…');
       const nav = navigator as any;
-      const device = await nav.bluetooth.requestDevice({
-        filters: [
-          { services: [COMBUSTION_SERVICE_UUID] },
-          { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
-        ],
-        optionalServices: [COMBUSTION_SERVICE_UUID],
-      });
-      bleDeviceRef.current = device;
-      const server = await device.gatt.connect();
-      const service = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
-      const characteristic = await service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
-      bleCharRef.current = characteristic;
-
-      const onNotify = (ev: any) => {
-        const value: DataView = ev.target?.value;
-        if (!value) return;
-        const decoded = decodeCombustionStatusPayload(value, device.name || 'combustion-ble');
-        if (decoded) {
-          setSamples((prev) => [...prev.slice(-3599), decoded]);
+      let device: any;
+      try {
+        // Filter strictly to Product Type 0x01 (Predictive Probe) so Display (0x02) and Booster (0x03) are excluded.
+        device = await nav.bluetooth.requestDevice({
+          filters: [
+            {
+              manufacturerData: [
+                {
+                  companyIdentifier: COMBUSTION_COMPANY_ID,
+                  dataPrefix: new Uint8Array([COMBUSTION_PRODUCT_PROBE]),
+                },
+              ],
+            },
+          ],
+          optionalServices: [COMBUSTION_SERVICE_UUID],
+        });
+      } catch (filterErr: any) {
+        // If user cancelled or browser rejected dataPrefix filter, surface cancel or fall back gracefully
+        if (filterErr?.name === 'NotFoundError') {
+          throw filterErr;
         }
-      };
+        setStatus('Opening Bluetooth picker (all Combustion devices)…');
+        device = await nav.bluetooth.requestDevice({
+          filters: [
+            { services: [COMBUSTION_SERVICE_UUID] },
+            { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
+          ],
+          optionalServices: [COMBUSTION_SERVICE_UUID],
+        });
+      }
 
-      characteristic.addEventListener('characteristicvaluechanged', onNotify);
-      await characteristic.startNotifications();
-      setSource('ble');
-      setStatus(`Connected: ${device.name || 'Combustion Probe'}`);
+      const deviceName = device.name || 'combustion-ble';
+      bleDeviceRef.current = device;
+
+      device.addEventListener('gattserverdisconnected', () => {
+        setStatus(`Disconnected from ${deviceName}`);
+      });
+
+      // Try GATT connection first for reliable probe status notifications
+      try {
+        setStatus(`Connecting to ${deviceName}…`);
+        const server = await device.gatt.connect();
+        setStatus(`Discovering Combustion service on ${deviceName}…`);
+        const service = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
+        setStatus(`Subscribing to probe readings…`);
+        const characteristic = await service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
+        bleCharRef.current = characteristic;
+
+        characteristic.addEventListener('characteristicvaluechanged', (ev: any) => {
+          const value: DataView | undefined = ev.target?.value;
+          if (!value) return;
+          const decoded = decodeCombustionStatusPayload(value, deviceName, false);
+          if (decoded) {
+            setStatus(`Connected: ${deviceName}`);
+            setError(null);
+            recordSample(decoded);
+          } else {
+            setStatus(`Raw packet (${value.byteLength}B: ${bytesToHex(value).slice(0, 16)}…)`);
+          }
+        });
+
+        await characteristic.startNotifications();
+        setSource('ble');
+        setStatus(`Connected to ${deviceName} — waiting for first reading…`);
+      } catch (gattErr: any) {
+        // Fallback to passive BLE advertisements (useful on Android when pairing a Booster/Display or GATT fails)
+        const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
+        if (!fellBack) {
+          throw new Error(
+            `Paired with "${deviceName}", but GATT failed: ${gattErr?.message || gattErr}. Note: enable chrome://flags/#enable-experimental-web-platform-features for passive advertisement mode.`
+          );
+        }
+      }
     } catch (err: any) {
       if (err?.name === 'NotFoundError') {
-        setStatus(null);
+        setStatus('No Bluetooth device selected.');
         return;
       }
-      setError(err?.message || 'Failed to connect via Bluetooth.');
+      setError(`${err?.name ? `${err.name}: ` : ''}${err?.message || 'Failed to connect via Bluetooth.'}`);
       setStatus(null);
+      cleanupBle();
+      setSource('idle');
     }
   };
 
   const handleDisconnect = () => {
     streamAbortRef.current = true;
-    try {
-      bleCharRef.current?.stopNotifications?.();
-      bleDeviceRef.current?.gatt?.disconnect?.();
-    } catch {}
-    bleCharRef.current = null;
-    bleDeviceRef.current = null;
+    cleanupBle();
     setSource('idle');
     setStatus(null);
   };
@@ -225,6 +368,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   -H "Content-Type: application/json" \\
   -d '{"probe_id":"meatnet-1","recipe_id":"${recipeId}","core_c":51.2,"surface_c":72.4,"ambient_c":125.0}'`;
 
+  const isBleMode = source === 'ble' || source === 'ble-adv';
+
   return (
     <div
       id="live-probe-panel"
@@ -238,12 +383,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.9rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.9rem', flexWrap: 'wrap' }}>
           <Radio size={16} style={{ color: source !== 'idle' ? 'var(--accent)' : 'var(--text-muted)' }} />
           <span>Live Combustion Probe</span>
           {status && <span style={{ fontSize: '0.75rem', fontWeight: 400, color: 'var(--text-secondary)' }}>· {status}</span>}
         </div>
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
           {source === 'idle' ? (
             <>
               <button
@@ -251,8 +396,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 id="probe-connect-ble-btn"
                 className="btn btn-primary btn-sm"
                 onClick={handleConnectBle}
-                disabled={!bleSupported}
-                title={bleSupported ? 'Connect via Web Bluetooth' : 'Web Bluetooth not supported here'}
+                style={!bleSupported ? { opacity: 0.7 } : undefined}
+                title={
+                  bleSupported
+                    ? 'Connect via Web Bluetooth (Android/Desktop Chrome)'
+                    : 'Click for Web Bluetooth setup instructions'
+                }
               >
                 <Bluetooth size={14} /> Bluetooth
               </button>
@@ -264,14 +413,28 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   requestTimerNotificationPermission();
                   setSource('stream');
                 }}
+                title="Watch a live stream relayed from your phone or a Pi/ESP32"
               >
                 <Radio size={14} /> Live Stream
               </button>
             </>
           ) : (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleDisconnect}>
-              Disconnect
-            </button>
+            <>
+              {isBleMode && (
+                <button
+                  type="button"
+                  id="probe-relay-toggle-btn"
+                  className={`btn btn-sm ${relayEnabled ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setRelayEnabled((v) => !v)}
+                  title="Use this phone as a proxy to stream probe readings to your other devices"
+                >
+                  <Share2 size={14} /> {relayEnabled ? `Relaying${relayCount > 0 ? ` (${relayCount})` : ''}` : 'Relay Off'}
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleDisconnect}>
+                Disconnect
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -279,13 +442,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             onClick={() => setShowRelayHelp((v) => !v)}
             style={{ fontSize: '0.75rem' }}
           >
-            Pi/ESP32
+            API
           </button>
         </div>
       </div>
 
       {error && (
-        <div style={{ fontSize: '0.78rem', color: 'var(--danger, #ef4444)' }}>{error}</div>
+        <div id="live-probe-error" style={{ fontSize: '0.78rem', color: 'var(--danger, #ef4444)', lineHeight: 1.4 }}>{error}</div>
+      )}
+      {relayError && (
+        <div style={{ fontSize: '0.76rem', color: '#f59e0b' }}>Relay warning: {relayError}</div>
       )}
 
       {(latest || source !== 'idle') && (
@@ -371,7 +537,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       {showRelayHelp && (
         <div style={{ background: 'var(--bg-input)', padding: '0.55rem', borderRadius: 8, fontSize: '0.74rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-            <span style={{ fontWeight: 600 }}>POST readings from a Raspberry Pi / ESP32:</span>
+            <span style={{ fontWeight: 600 }}>POST readings from any device / script:</span>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
