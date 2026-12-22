@@ -30,6 +30,9 @@ const MealPlanView = lazy(() =>
 const CookingTempsView = lazy(() =>
   import('./components/CookingTempsView').then((m) => ({ default: m.CookingTempsView }))
 );
+const CombustionPageView = lazy(() =>
+  import('./components/CombustionPageView').then((m) => ({ default: m.CombustionPageView }))
+);
 const ShareCsvModal = lazy(() =>
   import('./components/ShareCsvModal').then((m) => ({ default: m.ShareCsvModal }))
 );
@@ -347,6 +350,9 @@ export const App: React.FC = () => {
       } else if (path === '/temps' || path === '/temps/' || path === '/cooking-temps' || path === '/cooking-temps/') {
         setSelectedRecipeId(null);
         setActiveView('temps');
+      } else if (path === '/combustion' || path === '/combustion/') {
+        setSelectedRecipeId(null);
+        setActiveView('combustion');
       } else if (path === '/settings' || path === '/settings/') {
         setActiveView('settings');
       } else if (path === '/admin' || path === '/admin/') {
@@ -403,6 +409,9 @@ export const App: React.FC = () => {
     } else if (view === 'temps') {
       setSelectedRecipeId(null);
       targetPath = `${base}/temps`;
+    } else if (view === 'combustion') {
+      setSelectedRecipeId(null);
+      targetPath = `${base}/combustion`;
     } else if (view === 'settings') {
       targetPath = `${base}/settings`;
     } else if (view === 'admin') {
@@ -1372,6 +1381,22 @@ export const App: React.FC = () => {
             onCountChange={setMealPlanCount}
             onMealsChange={loadPlannedMeals}
             onNavigateToShopping={() => navigateTo('shopping-list')}
+          />
+        )}
+
+        {/* COMBUSTION PROBE VIEW */}
+        {activeView === 'combustion' && (
+          <CombustionPageView
+            recipes={recipes}
+            onBack={() => {
+              if (window.history.length > 1) {
+                window.history.back();
+              } else {
+                navigateTo('recipes');
+              }
+            }}
+            onSelectRecipe={(recipeId) => navigateTo('recipe-detail', recipeId)}
+            onOpenCsvAttach={(filename, text) => setSharedCsv({ filename, text })}
           />
         )}
 

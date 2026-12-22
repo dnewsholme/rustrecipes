@@ -117,6 +117,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
   const [showLiveProbe, setShowLiveProbe] = useState(false);
+  const [expandedCookChartId, setExpandedCookChartId] = useState<string | null>(null);
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
 
   const toggleCheckedIngredient = (idx: number) => {
@@ -1989,59 +1990,92 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 <li
                   key={entry.id}
                   style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
+                    display: 'grid',
+                    gap: '0.5rem',
                     fontSize: '0.86rem',
-                    padding: '0.45rem 0.65rem',
+                    padding: '0.5rem 0.65rem',
                     background: 'var(--bg-input)',
                     borderRadius: 'var(--radius-sm)',
-                    gap: '0.5rem',
                   }}
                 >
-                  <div>
-                    <span style={{ color: '#f59e0b', fontWeight: 600 }}>
-                      {entry.rating ? '★'.repeat(entry.rating) : 'Made'}
-                    </span>{' '}
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      {new Date(entry.made_at * 1000).toLocaleDateString()}
-                    </span>
-                    {entry.note && <span> — {entry.note}</span>}
-                    {(entry.cook_duration_sec != null || entry.peak_temp_c != null || entry.combustion_csv) && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        {entry.cook_duration_sec != null && (
-                          <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
-                        )}
-                        {entry.pull_temp_c != null && entry.peak_temp_c != null && (
-                          <span className="badge">
-                            Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
-                            {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
-                          </span>
-                        )}
-                        {entry.combustion_csv && (
-                          <a
-                            href={resolveMediaUrl(entry.combustion_csv)}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{ color: 'var(--accent)', fontSize: '0.75rem' }}
-                          >
-                            CSV
-                          </a>
-                        )}
-                      </div>
-                    )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                    <div>
+                      <span style={{ color: '#f59e0b', fontWeight: 600 }}>
+                        {entry.rating ? '★'.repeat(entry.rating) : 'Made'}
+                      </span>{' '}
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {new Date(entry.made_at * 1000).toLocaleDateString()}
+                      </span>
+                      {entry.note && <span> — {entry.note}</span>}
+                      {(entry.cook_duration_sec != null || entry.peak_temp_c != null || entry.combustion_csv) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {entry.cook_duration_sec != null && (
+                            <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
+                          )}
+                          {entry.pull_temp_c != null && entry.peak_temp_c != null && (
+                            <span className="badge">
+                              Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
+                              {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
+                            </span>
+                          )}
+                          {entry.combustion_csv && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ padding: '0.1rem 0.45rem', fontSize: '0.72rem' }}
+                                onClick={() =>
+                                  setExpandedCookChartId((prev) => (prev === entry.id ? null : entry.id))
+                                }
+                              >
+                                {expandedCookChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
+                              </button>
+                              <a
+                                href={resolveMediaUrl(entry.combustion_csv)}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: 'var(--accent)', fontSize: '0.75rem' }}
+                              >
+                                CSV
+                              </a>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '0.2rem', color: 'var(--text-muted)' }}
+                      onClick={async () => {
+                        await api.deleteCookLog(recipe.id, entry.id);
+                        setCookLog((prev) => prev.filter((x) => x.id !== entry.id));
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '0.2rem', color: 'var(--text-muted)' }}
-                    onClick={async () => {
-                      await api.deleteCookLog(recipe.id, entry.id);
-                      setCookLog((prev) => prev.filter((x) => x.id !== entry.id));
-                    }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  {entry.combustion_csv && expandedCookChartId === entry.id && (
+                    <div style={{ paddingTop: '0.35rem', borderTop: '1px solid var(--border)' }}>
+                      <React.Suspense
+                        fallback={
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '0.5rem 0' }}>
+                            Loading chart…
+                          </div>
+                        }
+                      >
+                        <CombustionChart
+                          csvUrl={entry.combustion_csv}
+                          tempUnit={
+                            typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f'
+                              ? 'f'
+                              : 'c'
+                          }
+                          recipeTitle={recipe.title}
+                        />
+                      </React.Suspense>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

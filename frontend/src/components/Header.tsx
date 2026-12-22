@@ -12,6 +12,7 @@ import {
   Shield,
   ChevronDown,
   Thermometer,
+  Activity,
   Clock,
   X,
   Wand2,
@@ -413,6 +414,16 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Thermometer size={17} />
               <span className="show-when-sidebar">Cooking Temps</span>
+            </button>
+
+            <button
+              id="combustion-toggle-btn"
+              onClick={() => navigate('combustion')}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'combustion' ? 'btn-primary' : 'btn-ghost'}`}
+              title="Combustion Probe & Cook Histories"
+            >
+              <Activity size={17} />
+              <span className="show-when-sidebar">Combustion Probe</span>
             </button>
 
             <button
@@ -998,6 +1009,16 @@ export const Header: React.FC<HeaderProps> = ({
         >
           <Thermometer size={20} />
           <span>Temps</span>
+        </button>
+
+        <button
+          id="mobile-nav-combustion"
+          type="button"
+          onClick={() => navigate('combustion')}
+          className={`mobile-nav-item ${activeView === 'combustion' ? 'active' : ''}`}
+        >
+          <Activity size={20} />
+          <span>Probe</span>
         </button>
       </nav>
     </>

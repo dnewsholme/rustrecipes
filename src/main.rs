@@ -2550,6 +2550,8 @@ async fn main() {
         .route("/temps/", get(default_index))
         .route("/cooking-temps", get(default_index))
         .route("/cooking-temps/", get(default_index))
+        .route("/combustion", get(default_index))
+        .route("/combustion/", get(default_index))
         .route("/recipe/{id}", get(default_index))
         .route("/recipe/{id}/edit", get(default_index))
         .route("/share/{token}", get(default_index))

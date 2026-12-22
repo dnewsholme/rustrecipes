@@ -1,0 +1,312 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, ArrowLeft, ExternalLink, Link2, Upload } from 'lucide-react';
+import type { Recipe, RecentCookLogEntry } from '../types';
+import { api, resolveMediaUrl } from '../api';
+import { LiveProbePanel } from './LiveProbePanel';
+import { showToast } from './Toast';
+
+const CombustionChart = React.lazy(() =>
+  import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
+);
+
+interface CombustionPageViewProps {
+  recipes: Recipe[];
+  onBack: () => void;
+  onSelectRecipe: (recipeId: string) => void;
+  onOpenCsvAttach: (filename: string, csvText: string) => void;
+}
+
+export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
+  recipes,
+  onBack,
+  onSelectRecipe,
+  onOpenCsvAttach,
+}) => {
+  const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
+    typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
+  );
+  const [targetRecipeId, setTargetRecipeId] = useState<string>(recipes[0]?.id || '');
+  const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
+  const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
+  const [linkingId, setLinkingId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!targetRecipeId && recipes.length > 0) {
+      setTargetRecipeId(recipes[0].id);
+    }
+  }, [recipes, targetRecipeId]);
+
+  const loadHistory = async () => {
+    setLoadingHistory(true);
+    try {
+      const res = await api.getRecentCookLogs(100);
+      setHistory(res.entries || []);
+    } catch {
+      setHistory([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    loadHistory();
+  }, []);
+
+  const probeHistory = useMemo(
+    () => history.filter((h) => !!h.combustion_csv),
+    [history]
+  );
+
+  const handleToggleUnit = (unit: 'c' | 'f') => {
+    setTempUnit(unit);
+    try {
+      localStorage.setItem('temp_unit', unit);
+    } catch {}
+  };
+
+  const handleAssociateCook = async (entry: RecentCookLogEntry) => {
+    const destRecipeId = reassignTargets[entry.id];
+    if (!destRecipeId || !entry.combustion_csv) return;
+    setLinkingId(entry.id);
+    try {
+      await api.addCookLog(destRecipeId, entry.rating ?? null, entry.note || 'Associated Combustion cook', {
+        combustion_csv: entry.combustion_csv,
+        cook_duration_sec: entry.cook_duration_sec ?? null,
+        rest_duration_sec: entry.rest_duration_sec ?? null,
+        pull_temp_c: entry.pull_temp_c ?? null,
+        peak_temp_c: entry.peak_temp_c ?? null,
+        carryover_c: entry.carryover_c ?? null,
+      });
+      showToast('Cook history linked to recipe!');
+      await loadHistory();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to associate cook history', { kind: 'error' });
+    } finally {
+      setLinkingId(null);
+    }
+  };
+
+  return (
+    <div id="combustion-page-view" className="container" style={{ maxWidth: 960, padding: '1rem 1rem 3rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onBack}>
+            <ArrowLeft size={16} /> Back
+          </button>
+          <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <Activity size={20} style={{ color: 'var(--accent)' }} />
+            <span>Combustion Probe</span>
+          </h2>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ display: 'inline-flex', borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)' }}>
+            {(['c', 'f'] as const).map((u) => (
+              <button
+                key={u}
+                type="button"
+                className={`btn btn-sm ${tempUnit === u ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ borderRadius: 0, padding: '0.25rem 0.65rem' }}
+                onClick={() => handleToggleUnit(u)}
+              >
+                °{u.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            style={{ display: 'none' }}
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const text = await file.text();
+              onOpenCsvAttach(file.name, text);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={14} /> Import CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Live Probe & Relay Config */}
+      <div className="card" style={{ padding: '1rem 1.25rem', marginBottom: '1.25rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.75rem' }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: '1.02rem' }}>Live Probe & Relay Config</h3>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+              Connect via Bluetooth (and optionally relay to other devices) or watch a live stream.
+            </div>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem' }}>
+            <span style={{ color: 'var(--text-secondary)' }}>Save cooks to:</span>
+            <select
+              id="combustion-target-recipe-select"
+              className="input"
+              value={targetRecipeId}
+              onChange={(e) => setTargetRecipeId(e.target.value)}
+              style={{ maxWidth: 260, fontSize: '0.84rem', padding: '0.25rem 0.5rem' }}
+            >
+              {recipes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <LiveProbePanel
+          recipeId={targetRecipeId}
+          tempUnit={tempUnit}
+          onSaved={loadHistory}
+        />
+      </div>
+
+      {/* Combustion Cook Histories */}
+      <div className="card" style={{ padding: '1rem 1.25rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+          <h3 style={{ margin: 0, fontSize: '1.02rem' }}>
+            Combustion Cook Histories ({probeHistory.length})
+          </h3>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={loadHistory}>
+            Refresh
+          </button>
+        </div>
+
+        {loadingHistory ? (
+          <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>Loading cook histories…</div>
+        ) : probeHistory.length === 0 ? (
+          <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+            No Combustion cook histories saved yet. Connect a live probe above or click <strong>Import CSV</strong>.
+          </div>
+        ) : (
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: '0.65rem' }}>
+            {probeHistory.map((entry) => (
+              <li
+                key={entry.id}
+                style={{
+                  padding: '0.7rem 0.85rem',
+                  background: 'var(--bg-input)',
+                  borderRadius: 'var(--radius-sm)',
+                  display: 'grid',
+                  gap: '0.5rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+                      {entry.recipe_title}
+                      <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.8rem', marginLeft: 8 }}>
+                        {new Date(entry.made_at * 1000).toLocaleString()}
+                      </span>
+                    </div>
+                    {entry.note && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>{entry.note}</div>
+                    )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.35rem', fontSize: '0.74rem' }}>
+                      {entry.cook_duration_sec != null && (
+                        <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
+                      )}
+                      {entry.pull_temp_c != null && entry.peak_temp_c != null && (
+                        <span className="badge">
+                          Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
+                          {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        setExpandedChartId((prev) => (prev === entry.id ? null : entry.id))
+                      }
+                    >
+                      {expandedChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => onSelectRecipe(entry.recipe_id)}
+                    >
+                      <ExternalLink size={13} /> Recipe
+                    </button>
+                    {entry.combustion_csv && (
+                      <a
+                        href={resolveMediaUrl(entry.combustion_csv)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-ghost btn-sm"
+                      >
+                        CSV
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {/* Associate / copy cook history to another recipe */}
+                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap', fontSize: '0.78rem' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Associate with recipe:</span>
+                  <select
+                    className="input"
+                    value={reassignTargets[entry.id] || ''}
+                    onChange={(e) =>
+                      setReassignTargets((prev) => ({ ...prev, [entry.id]: e.target.value }))
+                    }
+                    style={{ maxWidth: 240, fontSize: '0.78rem', padding: '0.2rem 0.45rem' }}
+                  >
+                    <option value="">Choose recipe…</option>
+                    {recipes.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!reassignTargets[entry.id] || linkingId === entry.id}
+                    onClick={() => handleAssociateCook(entry)}
+                  >
+                    <Link2 size={13} /> {linkingId === entry.id ? 'Linking…' : 'Link to Cook Log'}
+                  </button>
+                </div>
+
+                {expandedChartId === entry.id && entry.combustion_csv && (
+                  <div style={{ paddingTop: '0.4rem', borderTop: '1px solid var(--border)' }}>
+                    <React.Suspense
+                      fallback={
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '0.5rem 0' }}>
+                          Loading chart…
+                        </div>
+                      }
+                    >
+                      <CombustionChart
+                        csvUrl={entry.combustion_csv}
+                        tempUnit={tempUnit}
+                        recipeTitle={entry.recipe_title}
+                      />
+                    </React.Suspense>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+};

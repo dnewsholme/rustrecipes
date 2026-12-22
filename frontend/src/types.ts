@@ -408,6 +408,12 @@ export interface RecentCookLogEntry {
   rating?: number | null;
   note: string;
   made_at: number;
+  combustion_csv?: string | null;
+  cook_duration_sec?: number | null;
+  rest_duration_sec?: number | null;
+  pull_temp_c?: number | null;
+  peak_temp_c?: number | null;
+  carryover_c?: number | null;
 }
 
 export interface UserPreferences {

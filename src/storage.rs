@@ -4518,6 +4518,18 @@ pub struct RecentCookLogEntry {
     pub rating: Option<i32>,
     pub note: String,
     pub made_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combustion_csv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_duration_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_duration_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carryover_c: Option<f64>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -4748,7 +4760,9 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
     };
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let mut stmt = match conn.prepare(
-        "SELECT c.id, c.recipe_id, COALESCE(r.title, c.recipe_id), c.rating, c.note, c.made_at \
+        "SELECT c.id, c.recipe_id, COALESCE(r.title, c.recipe_id), c.rating, c.note, c.made_at, \
+                c.combustion_csv, c.cook_duration_sec, c.rest_duration_sec, \
+                c.pull_temp_c, c.peak_temp_c, c.carryover_c \
          FROM recipe_cook_log c \
          LEFT JOIN recipes r ON r.id = c.recipe_id \
          WHERE c.user_id = ?1 \
@@ -4766,6 +4780,12 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
             rating: row.get(3)?,
             note: row.get(4)?,
             made_at: row.get(5)?,
+            combustion_csv: row.get(6)?,
+            cook_duration_sec: row.get(7)?,
+            rest_duration_sec: row.get(8)?,
+            pull_temp_c: row.get(9)?,
+            peak_temp_c: row.get(10)?,
+            carryover_c: row.get(11)?,
         })
     })
     .map(|iter| iter.flatten().collect())
