@@ -36,7 +36,11 @@ jobs:
           DOCKER_BUILDKIT=1 docker build --target tester -t recipemanager-tester:test -f Dockerfile .
           trap 'docker rm -f recipemanager-test-run >/dev/null 2>&1 || true' EXIT
           docker rm -f recipemanager-test-run >/dev/null 2>&1 || true
-          docker create --name recipemanager-test-run recipemanager-tester:test \
+          docker create --name recipemanager-test-run \
+            -v recipemanager-cargo-registry:/usr/local/cargo/registry \
+            -v recipemanager-cargo-git:/usr/local/cargo/git \
+            -v recipemanager-tester-target:/app/target \
+            recipemanager-tester:test \
             sh -c 'mkdir -p /app/coverage && cargo llvm-cov --lcov --output-path /app/coverage/lcov.info && cargo llvm-cov report --html --output-dir /app/coverage/html && cargo llvm-cov report --summary-only > /app/coverage/summary.txt && cat /app/coverage/summary.txt'
           TEST_EXIT=0
           docker start -a recipemanager-test-run || TEST_EXIT=$?
@@ -85,21 +89,21 @@ jobs:
 
   ui-coverage:
     name: Playwright UI Tests & Coverage
-    needs: test
+    needs: [test, security]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ensure Rust toolchain is available
+      - name: Build or reuse recipemanager binary via cached Docker builder
         run: |
-          if ! command -v cc >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1; then
-            apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates
-          fi
-          if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
+          set -e
+          DOCKER_BUILDKIT=1 docker build --target builder -t recipemanager-builder:ci -f Dockerfile .
+          trap 'docker rm -f recipemanager-bin-extract >/dev/null 2>&1 || true' EXIT
+          docker rm -f recipemanager-bin-extract >/dev/null 2>&1 || true
+          docker create --name recipemanager-bin-extract recipemanager-builder:ci >/dev/null
+          docker cp recipemanager-bin-extract:/out/recipemanager ./recipemanager-bin
+          chmod +x ./recipemanager-bin
 
       - name: Run Playwright UI tests & generate V8 coverage report
         run: |
@@ -107,10 +111,9 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           (cd frontend && npm ci && npm run build)
-          cargo build --bin recipemanager
           mkdir -p data/recipes data/uploads
           PW_EXIT=0
-          CI=true PW_COVERAGE=1 USE_BINARY=1 BINARY_PATH=./target/debug/recipemanager COOKIE_SECURE=false ADMIN_EMAIL=admin@example.com \
+          CI=true PW_COVERAGE=1 USE_BINARY=1 BINARY_PATH=./recipemanager-bin COOKIE_SECURE=false ADMIN_EMAIL=admin@example.com \
             npx playwright test --project=chromium --workers=1 || PW_EXIT=$?
           node scripts/playwright-coverage-report.mjs || true
           exit "$PW_EXIT"
@@ -230,7 +233,7 @@ jobs:
 
   build-and-push:
     name: Build & Push Container to Forgejo Packages
-    needs: [test, security]
+    needs: [test, security, ui-coverage]
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request'
     steps:
@@ -299,7 +302,7 @@ jobs:
           BUILD_TAGS="-t ${IMAGE_BASE}:${DOCKER_SEMVER} -t ${IMAGE_BASE}:latest -t ${IMAGE_BASE}:${SHA_TAG}"
 
           echo "Building version ${SEMVER} with tags: ${BUILD_TAGS}"
-          docker build \
+          DOCKER_BUILDKIT=1 docker build \
             --build-arg "APP_VERSION=${SEMVER}" \
             -f Dockerfile \
             ${BUILD_TAGS} .
