@@ -484,7 +484,7 @@ async fn send_gemini_json(
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
-    for _attempt in 0..2 {
+    for attempt in 0..3 {
         let resp = client
             .post(&url)
             .header("x-goog-api-key", api_key)
@@ -509,6 +509,18 @@ async fn send_gemini_json(
             {
                 body = base_body.clone();
                 used_thinking = false;
+                continue;
+            }
+            if (status == StatusCode::SERVICE_UNAVAILABLE
+                || status == StatusCode::TOO_MANY_REQUESTS)
+                && attempt < 2
+            {
+                let delay_ms = 1000 * (1u64 << attempt);
+                warn!(
+                    "Gemini nutrition '{model}' returned HTTP {status} (attempt {}), retrying in {delay_ms}ms",
+                    attempt + 1
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 continue;
             }
             let preview: String = txt.chars().take(200).collect();
