@@ -245,6 +245,10 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const handleAssociateCook = async (entry: RecentCookLogEntry) => {
     const destRecipeId = reassignTargets[entry.id];
     if (!destRecipeId || !entry.combustion_csv) return;
+    if (destRecipeId === entry.recipe_id) {
+      showToast('This cook is already linked to that recipe.');
+      return;
+    }
     setLinkingId(entry.id);
     try {
       await api.addCookLog(destRecipeId, entry.rating ?? null, entry.note || 'Associated Combustion cook', {
@@ -255,10 +259,13 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         peak_temp_c: entry.peak_temp_c ?? null,
         carryover_c: entry.carryover_c ?? null,
       });
-      if (entry.recipe_id === 'unassigned') {
-        await api.deleteCookLog(entry.recipe_id, entry.id).catch(() => {});
-      }
-      showToast('Cook history linked to recipe!');
+      await api.deleteCookLog(entry.recipe_id, entry.id).catch(() => {});
+      setReassignTargets((prev) => {
+        const next = { ...prev };
+        delete next[entry.id];
+        return next;
+      });
+      showToast('Cook history moved to recipe!');
       await loadHistory();
     } catch (err: any) {
       showToast(err?.message || 'Failed to associate cook history', { kind: 'error' });

@@ -472,6 +472,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             : last?.prediction?.secondsRemaining != null
               ? last.prediction
               : decoded.prediction ?? last?.prediction ?? null,
+        foodSafe: decoded.foodSafe ?? last?.foodSafe ?? null,
       };
       return [...prev.slice(-3599), merged];
     });
@@ -1293,6 +1294,30 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       });
     }
 
+    // Mark the exact point on the curve where SafeCook reported "Safe" (state === 1)
+    const latestSafe = samples[samples.length - 1]?.foodSafe;
+    let safeIdx = -1;
+    if (latestSafe?.state === 1) {
+      if (latestSafe.safeSequenceNumber != null) {
+        safeIdx = samples.findIndex((s) => s.seq === latestSafe.safeSequenceNumber);
+      }
+      if (safeIdx === -1) {
+        safeIdx = samples.findIndex((s) => s.foodSafe?.state === 1);
+      }
+    }
+    if (safeIdx >= 0) {
+      datasets.push({
+        label: `SafeCook Reached (${labels[safeIdx]})`,
+        data: samples.map((s, idx) => (idx === safeIdx ? toUnit(s.coreC) : null)),
+        borderColor: '#10b981',
+        backgroundColor: '#10b981',
+        pointRadius: 7,
+        pointHoverRadius: 9,
+        pointStyle: 'star',
+        showLine: false,
+      } as any);
+    }
+
     const options: any = {
       responsive: true,
       maintainAspectRatio: false,
@@ -1732,6 +1757,60 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               <span style={{ color: '#10b981', fontWeight: 700 }}>
                 (+{(tempUnit === 'f' ? (carryover * 9) / 5 : carryover).toFixed(1)}°{tempUnit.toUpperCase()})
               </span>
+            </span>
+          </div>
+        );
+      })()}
+
+      {latest?.foodSafe && (() => {
+        const fs = latest.foodSafe;
+        const isSafe = fs.state === 1;
+        const isImpossible = fs.state === 2;
+        const accent = isSafe ? '#10b981' : isImpossible ? '#ef4444' : '#f59e0b';
+        const bg = isSafe
+          ? 'rgba(16, 185, 129, 0.12)'
+          : isImpossible
+            ? 'rgba(239, 68, 68, 0.12)'
+            : 'rgba(245, 158, 11, 0.10)';
+        const border = isSafe
+          ? 'rgba(16, 185, 129, 0.38)'
+          : isImpossible
+            ? 'rgba(239, 68, 68, 0.38)'
+            : 'rgba(245, 158, 11, 0.32)';
+        const safeSample =
+          isSafe && fs.safeSequenceNumber != null
+            ? samples.find((s) => s.seq === fs.safeSequenceNumber)
+            : isSafe
+              ? samples.find((s) => s.foodSafe?.state === 1)
+              : undefined;
+        return (
+          <div
+            id="live-probe-safecook-banner"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.45rem',
+              padding: '0.45rem 0.75rem',
+              borderRadius: 10,
+              background: bg,
+              border: `1px solid ${border}`,
+              fontSize: '0.8rem',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <span style={{ fontWeight: 700, color: accent }}>
+              SafeCook: {fs.stateLabel}
+            </span>
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {safeSample
+                ? `Reached at ${new Date(safeSample.timestampSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} (${formatTemp(safeSample.coreC, tempUnit)})`
+                : fs.logReduction > 0
+                  ? `${fs.logReduction.toFixed(1)} log reduction`
+                  : fs.secondsAboveThreshold > 0
+                    ? `${fs.secondsAboveThreshold}s above threshold`
+                    : 'Monitoring pasteurization…'}
             </span>
           </div>
         );

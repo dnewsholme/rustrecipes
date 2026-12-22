@@ -9,6 +9,14 @@ export interface CombustionPrediction {
   estimatedCoreC: number | null;
 }
 
+export interface CombustionFoodSafeStatus {
+  state: number;
+  stateLabel: string;
+  logReduction: number;
+  secondsAboveThreshold: number;
+  safeSequenceNumber: number | null;
+}
+
 export interface LiveProbeSample {
   timestampSec: number;
   coreC: number;
@@ -17,6 +25,7 @@ export interface LiveProbeSample {
   targetC?: number | null;
   probeId?: string;
   prediction?: CombustionPrediction | null;
+  foodSafe?: CombustionFoodSafeStatus | null;
   rawSensorsC?: number[] | null;
   seq?: number;
 }
@@ -305,6 +314,38 @@ export function decodePredictionStatus(
   };
 }
 
+const FOOD_SAFE_STATE_LABELS: Record<number, string> = {
+  0: 'Not Safe',
+  1: 'Safe',
+  2: 'Safety Impossible',
+};
+
+/**
+ * Decodes Combustion Inc.'s 8-byte (64-bit) packed Food Safe (SafeCook) Status block.
+ * Located at offset 40 in GATT Probe Status notifications.
+ */
+export function decodeFoodSafeStatus(
+  bytes: Uint8Array,
+  offset: number
+): CombustionFoodSafeStatus | null {
+  if (bytes.length < offset + 8) return null;
+  let val = 0n;
+  for (let i = 0; i < 8; i++) {
+    val |= BigInt(bytes[offset + i] ?? 0) << BigInt(i * 8);
+  }
+  const state = Number(val & 0x7n);
+  const logReductionRaw = Number((val >> 3n) & 0xffn);
+  const secondsAboveThreshold = Number((val >> 11n) & 0xffffn);
+  const seqNum = Number((val >> 27n) & 0xffffffffn);
+  return {
+    state,
+    stateLabel: FOOD_SAFE_STATE_LABELS[state] ?? `State ${state}`,
+    logReduction: Math.round(logReductionRaw) / 10,
+    secondsAboveThreshold,
+    safeSequenceNumber: state === 1 && seqNum > 0 ? seqNum : null,
+  };
+}
+
 export function formatPredictionDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   const hrs = Math.floor(s / 3600);
@@ -379,6 +420,7 @@ export function decodeCombustionStatusPayload(
     if (Number.isFinite(coreC) && coreC > -19 && coreC < 320) {
       const prediction = decodePredictionStatus(bytes, tempOffset + 15);
       const seq = tempOffset === 8 && bytes.length >= 8 ? view.getUint32(4, true) : undefined;
+      const foodSafe = tempOffset === 8 && bytes.length >= 48 ? decodeFoodSafeStatus(bytes, 40) : null;
       return {
         timestampSec: Date.now() / 1000,
         coreC,
@@ -386,6 +428,7 @@ export function decodeCombustionStatusPayload(
         ambientC: Number.isFinite(ambientC) && ambientC > -19 && ambientC < 400 ? ambientC : null,
         probeId,
         prediction,
+        ...(foodSafe ? { foodSafe } : {}),
         rawSensorsC: sensors,
         ...(seq != null ? { seq } : {}),
       };
