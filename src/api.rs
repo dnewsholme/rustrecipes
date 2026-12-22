@@ -1272,6 +1272,7 @@ async fn import_recipe(
             // Don't save it automatically, just return the parsed recipe
             // so the client can edit and then POST it.
             recipe.id.clear();
+            recipe.is_public = storage::get_user_preferences(&user.id).default_recipe_public;
             Ok(Json(recipe))
         }
         Err(e) => Err(bad_request(format!("Failed to import: {}", e))),

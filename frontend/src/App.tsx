@@ -1482,7 +1482,7 @@ export const App: React.FC = () => {
             setSharedImportUrl('');
           }}
           onImportSuccess={(recipe) => {
-            setEditingRecipe(recipe);
+            setEditingRecipe({ ...recipe, is_public: prefs.default_recipe_public });
             setSearchQuery('');
             setFilterTab('all');
             loadRecipes(true);

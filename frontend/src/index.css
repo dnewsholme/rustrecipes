@@ -1004,3 +1004,34 @@ body {
 .recipe-list-row:hover {
   border-color: var(--accent);
 }
+
+@keyframes rr-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes rr-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.rr-spinner {
+  animation: rr-spin 0.9s linear infinite;
+}
+
+.rr-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.rr-progress-bar {
+  width: 35%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: rr-indeterminate 1.4s ease-in-out infinite;
+}

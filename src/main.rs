@@ -498,6 +498,8 @@ async fn import_photo(jar: PrivateCookieJar, mut multipart: Multipart) -> impl I
                 Ok(mut recipe) => {
                     recipe.image = Some(format!("uploads/{}", new_filename));
                     recipe.owner_id = user_id.clone();
+                    recipe.is_public =
+                        storage::get_user_preferences(&user_id).default_recipe_public;
                     if let Err(e) = storage::save_recipe(&recipe) {
                         return (
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -533,6 +535,7 @@ async fn import_paprika(jar: PrivateCookieJar, mut multipart: Multipart) -> impl
             let recipes = importer::import_paprika_archive(&data).await;
             for mut recipe in recipes {
                 recipe.owner_id = user_id.clone();
+                recipe.is_public = storage::get_user_preferences(&user_id).default_recipe_public;
                 if storage::save_recipe(&recipe).is_ok() {
                     imported.push(recipe);
                 }
