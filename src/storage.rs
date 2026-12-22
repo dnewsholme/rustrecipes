@@ -345,7 +345,7 @@ pub fn db_init(
         [],
     );
 
-    // #4 Cooking history & personal ratings
+    // #4 Cooking history & personal ratings (recipe_id may be 'unassigned' for unlinked probe cooks)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS recipe_cook_log (
             id TEXT PRIMARY KEY,
@@ -360,7 +360,6 @@ pub fn db_init(
             pull_temp_c REAL,
             peak_temp_c REAL,
             carryover_c REAL,
-            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )",
         [],
@@ -374,6 +373,43 @@ pub fn db_init(
         "ALTER TABLE recipe_cook_log ADD COLUMN carryover_c REAL",
     ] {
         let _ = conn.execute(col_sql, []);
+    }
+    // Migrate existing tables that still have FOREIGN KEY(recipe_id) REFERENCES recipes(id)
+    let cook_log_sql: String = conn
+        .query_row(
+            "SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'recipe_cook_log'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if cook_log_sql.contains("FOREIGN KEY(recipe_id)") {
+        let _ = conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN;
+             CREATE TABLE recipe_cook_log_new (
+                 id TEXT PRIMARY KEY,
+                 recipe_id TEXT NOT NULL,
+                 user_id TEXT NOT NULL,
+                 rating INTEGER,
+                 note TEXT NOT NULL DEFAULT '',
+                 made_at INTEGER NOT NULL,
+                 combustion_csv TEXT,
+                 cook_duration_sec INTEGER,
+                 rest_duration_sec INTEGER,
+                 pull_temp_c REAL,
+                 peak_temp_c REAL,
+                 carryover_c REAL,
+                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+             );
+             INSERT INTO recipe_cook_log_new
+                 (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c)
+             SELECT id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c
+             FROM recipe_cook_log;
+             DROP TABLE recipe_cook_log;
+             ALTER TABLE recipe_cook_log_new RENAME TO recipe_cook_log;
+             COMMIT;
+             PRAGMA foreign_keys = ON;",
+        );
     }
 
     conn.execute(
@@ -4812,6 +4848,177 @@ pub fn update_cook_log(
         bump_recipes_version();
     }
     Ok(updated)
+}
+
+pub struct CookLogMergeSummary {
+    pub scanned: usize,
+    pub merged: usize,
+    pub details: Vec<String>,
+}
+
+/// Automatically links unassigned Combustion probe cooks with nearby non-probe
+/// cook logs (e.g. "Marked as made from meal plan") for the same user within `window_secs`.
+pub fn link_unassigned_probe_cooks(
+    window_secs: i64,
+) -> Result<CookLogMergeSummary, std::io::Error> {
+    let mut conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+
+    #[allow(clippy::type_complexity)]
+    let unassigned: Vec<(
+        String,
+        String,
+        i64,
+        Option<i32>,
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    )> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, made_at, rating, note, combustion_csv, \
+                        cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c \
+                 FROM recipe_cook_log \
+                 WHERE recipe_id = 'unassigned' \
+                   AND combustion_csv IS NOT NULL \
+                   AND TRIM(combustion_csv) != '' \
+                 ORDER BY made_at ASC",
+            )
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                ))
+            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        rows.flatten().collect()
+    };
+
+    let scanned = unassigned.len();
+    let mut merged = 0usize;
+    let mut details = Vec::new();
+    let tx = conn
+        .transaction()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    for (
+        u_id,
+        user_id,
+        u_made_at,
+        u_rating,
+        u_note,
+        csv,
+        cook_dur,
+        rest_dur,
+        pull_c,
+        peak_c,
+        carry_c,
+    ) in unassigned
+    {
+        let target: Option<(String, String, Option<i32>, String, i64)> = tx
+            .query_row(
+                "SELECT id, recipe_id, rating, note, made_at \
+                 FROM recipe_cook_log \
+                 WHERE user_id = ?1 \
+                   AND recipe_id != 'unassigned' \
+                   AND (combustion_csv IS NULL OR TRIM(combustion_csv) = '') \
+                   AND ABS(made_at - ?2) <= ?3 \
+                 ORDER BY ABS(made_at - ?2) ASC, \
+                          CASE WHEN note LIKE '%meal plan%' THEN 0 ELSE 1 END ASC \
+                 LIMIT 1",
+                rusqlite::params![user_id, u_made_at, window_secs],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .ok();
+
+        let Some((t_id, t_recipe_id, t_rating, t_note, t_made_at)) = target else {
+            continue;
+        };
+
+        let merged_rating = t_rating.or(u_rating);
+        let u_clean = u_note.trim();
+        let t_clean = t_note.trim();
+        let merged_note = if t_clean.is_empty()
+            || t_clean.eq_ignore_ascii_case("Marked as made from meal plan")
+        {
+            if !u_clean.is_empty() && !u_clean.eq_ignore_ascii_case("Live probe cook") {
+                u_clean.to_string()
+            } else {
+                t_clean.to_string()
+            }
+        } else if !u_clean.is_empty()
+            && !u_clean.eq_ignore_ascii_case("Live probe cook")
+            && u_clean != t_clean
+        {
+            format!("{t_clean} — {u_clean}")
+        } else {
+            t_clean.to_string()
+        };
+
+        tx.execute(
+            "UPDATE recipe_cook_log \
+             SET combustion_csv = ?1, \
+                 cook_duration_sec = COALESCE(cook_duration_sec, ?2), \
+                 rest_duration_sec = COALESCE(rest_duration_sec, ?3), \
+                 pull_temp_c = COALESCE(pull_temp_c, ?4), \
+                 peak_temp_c = COALESCE(peak_temp_c, ?5), \
+                 carryover_c = COALESCE(carryover_c, ?6), \
+                 rating = ?7, \
+                 note = ?8 \
+             WHERE id = ?9 AND user_id = ?10",
+            rusqlite::params![
+                csv,
+                cook_dur,
+                rest_dur,
+                pull_c,
+                peak_c,
+                carry_c,
+                merged_rating,
+                merged_note,
+                t_id,
+                user_id
+            ],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+        tx.execute(
+            "DELETE FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
+            rusqlite::params![u_id, user_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+        merged += 1;
+        let delta_min = (u_made_at - t_made_at).abs() / 60;
+        details.push(format!(
+            "Linked unassigned cook {u_id} → recipe {t_recipe_id} (Δ{delta_min}m)"
+        ));
+    }
+
+    tx.commit()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if merged > 0 {
+        bump_recipes_version();
+    }
+    Ok(CookLogMergeSummary {
+        scanned,
+        merged,
+        details,
+    })
 }
 
 pub fn delete_cook_log(log_id: &str, user_id: &str) -> Result<usize, std::io::Error> {

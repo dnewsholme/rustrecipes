@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowLeft, ExternalLink, Link2, Trash2, Upload } from 'lucide-react';
-import type { Recipe, RecentCookLogEntry } from '../types';
+import type { Recipe, RecentCookLogEntry, UserCookStats } from '../types';
 import { api, resolveMediaUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
 import { showToast } from './Toast';
@@ -146,7 +146,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
+  const [activeTab, setActiveTab] = useState<'live' | 'history' | 'insights'>('live');
+  const [cookStats, setCookStats] = useState<UserCookStats | null>(null);
   const [showAllUnassignedOnly, setShowAllUnassignedOnly] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
@@ -178,8 +179,12 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const loadHistory = async () => {
     setLoadingHistory(true);
     try {
-      const res = await api.getRecentCookLogs(100);
+      const [res, stats] = await Promise.all([
+        api.getRecentCookLogs(100),
+        api.getCookStats().catch(() => null),
+      ]);
       setHistory(res.entries || []);
+      if (stats) setCookStats(stats);
     } catch {
       setHistory([]);
     } finally {
@@ -407,7 +412,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
+          gridTemplateColumns: '1fr 1fr 1fr',
           gap: '0.35rem',
           padding: '0.25rem',
           marginBottom: '1rem',
@@ -432,7 +437,16 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
           style={{ minHeight: 40, justifyContent: 'center', fontWeight: 700 }}
           onClick={() => setActiveTab('history')}
         >
-          Cook Histories ({probeHistory.length})
+          Histories ({probeHistory.length})
+        </button>
+        <button
+          type="button"
+          id="combustion-tab-insights"
+          className={`btn btn-sm ${activeTab === 'insights' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ minHeight: 40, justifyContent: 'center', fontWeight: 700 }}
+          onClick={() => setActiveTab('insights')}
+        >
+          Insights
         </button>
       </div>
 
@@ -746,6 +760,175 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         )}
       </div>
       )}
+
+      {/* Cook Insights Tab */}
+      {activeTab === 'insights' && (() => {
+        const pullTemps = probeHistory
+          .map((h) => h.pull_temp_c)
+          .filter((v): v is number => v != null && Number.isFinite(v));
+        const peakTemps = probeHistory
+          .map((h) => h.peak_temp_c)
+          .filter((v): v is number => v != null && Number.isFinite(v));
+        const carryovers = probeHistory
+          .map((h) => h.carryover_c)
+          .filter((v): v is number => v != null && Number.isFinite(v));
+        const restSecs = probeHistory
+          .map((h) => h.rest_duration_sec)
+          .filter((v): v is number => v != null && v > 0);
+        const cookSecs = probeHistory
+          .map((h) => h.cook_duration_sec)
+          .filter((v): v is number => v != null && v > 0);
+        const avg = (arr: number[]) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+        const fmtT = (c: number | null) =>
+          c == null ? '—' : `${(tempUnit === 'f' ? (c * 9) / 5 + 32 : c).toFixed(1)}°${tempUnit.toUpperCase()}`;
+        const fmtD = (c: number | null) =>
+          c == null ? '—' : `+${(tempUnit === 'f' ? (c * 9) / 5 : c).toFixed(1)}°${tempUnit.toUpperCase()}`;
+        const avgCookMin = avg(cookSecs) != null ? `${Math.round(avg(cookSecs)! / 60)}m` : '—';
+        const longestCookMin = cookSecs.length ? `${Math.round(Math.max(...cookSecs) / 60)}m` : '—';
+        const avgRestMin = avg(restSecs) != null ? `${Math.round(avg(restSecs)! / 60)}m` : '—';
+        const months = cookStats?.monthly_counts || [];
+        const maxMonth = Math.max(1, ...months.map((m) => m.count));
+
+        return (
+          <div id="combustion-insights-panel" style={{ display: 'grid', gap: '1rem' }}>
+            {/* Top KPI grid */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.65rem' }}>
+              {[
+                { label: 'TOTAL COOKS', value: cookStats ? String(cookStats.total_cooks) : String(history.length), color: '#f59e0b' },
+                { label: 'UNIQUE RECIPES', value: cookStats ? String(cookStats.unique_recipes) : '—', color: '#60a5fa' },
+                { label: 'AVG RATING', value: cookStats?.avg_rating != null ? `${cookStats.avg_rating.toFixed(1)} ★` : '—', color: '#f59e0b' },
+                { label: 'PROBE COOKS', value: String(probeHistory.length), color: '#10b981' },
+                { label: 'AVG COOK TIME', value: avgCookMin, color: 'var(--text-primary)' },
+                { label: 'AVG CARRYOVER', value: fmtD(avg(carryovers)), color: '#10b981' },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="card"
+                  style={{ padding: '0.85rem 1rem', display: 'grid', gap: 4, fontVariantNumeric: 'tabular-nums' }}
+                >
+                  <div style={{ fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.07em', color: 'var(--text-muted)' }}>
+                    {kpi.label}
+                  </div>
+                  <div style={{ fontSize: '1.45rem', fontWeight: 800, color: kpi.color }}>
+                    {kpi.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Probe Telemetry Summary */}
+            <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.7rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem' }}>Combustion Telemetry Averages</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.6rem', fontVariantNumeric: 'tabular-nums' }}>
+                <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.85rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 700 }}>AVG PULL</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>{fmtT(avg(pullTemps))}</div>
+                </div>
+                <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.85rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 700 }}>AVG PEAK</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>{fmtT(avg(peakTemps))}</div>
+                </div>
+                <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.85rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 700 }}>AVG REST</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>{avgRestMin}</div>
+                </div>
+                <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.85rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 700 }}>LONGEST COOK</div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>{longestCookMin}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Monthly Activity Bar Chart */}
+            {months.length > 0 && (
+              <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Cooks by Month</h3>
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.5rem', height: 120, overflowX: 'auto', paddingBottom: 4 }}>
+                  {months.map((m) => (
+                    <div key={m.month} style={{ flex: '1 0 36px', display: 'grid', justifyItems: 'center', gap: 4 }}>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 700 }}>{m.count}</span>
+                      <div
+                        style={{
+                          width: '100%',
+                          maxWidth: 42,
+                          height: Math.max(8, Math.round((m.count / maxMonth) * 82)),
+                          borderRadius: '6px 6px 2px 2px',
+                          background: 'linear-gradient(180deg, #f59e0b 0%, rgba(245,158,11,0.45) 100%)',
+                        }}
+                      />
+                      <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{m.month.slice(5)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Top Recipes & Highest Rated */}
+            {cookStats && (cookStats.top_recipes.length > 0 || cookStats.highest_rated.length > 0) && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
+                {cookStats.top_recipes.length > 0 && (
+                  <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.55rem' }}>
+                    <h3 style={{ margin: 0, fontSize: '1rem' }}>Most Cooked</h3>
+                    <div style={{ display: 'grid', gap: '0.35rem' }}>
+                      {cookStats.top_recipes.map((r) => (
+                        <button
+                          key={r.recipe_id}
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ justifyContent: 'space-between', padding: '0.45rem 0.6rem' }}
+                          onClick={() => onSelectRecipe(r.recipe_id)}
+                        >
+                          <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {r.recipe_title}
+                          </span>
+                          <span className="badge">{r.cook_count}×</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {cookStats.highest_rated.length > 0 && (
+                  <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.55rem' }}>
+                    <h3 style={{ margin: 0, fontSize: '1rem' }}>Highest Rated</h3>
+                    <div style={{ display: 'grid', gap: '0.35rem' }}>
+                      {cookStats.highest_rated.map((r) => (
+                        <button
+                          key={r.recipe_id}
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ justifyContent: 'space-between', padding: '0.45rem 0.6rem' }}
+                          onClick={() => onSelectRecipe(r.recipe_id)}
+                        >
+                          <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {r.recipe_title}
+                          </span>
+                          <span style={{ color: '#f59e0b', fontWeight: 700, fontSize: '0.8rem' }}>
+                            {r.avg_rating != null ? `${r.avg_rating.toFixed(1)} ★` : '—'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Top Tags */}
+            {cookStats && cookStats.top_tags.length > 0 && (
+              <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.6rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Top Cooked Tags</h3>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                  {cookStats.top_tags.map((t) => (
+                    <span key={t.tag} className="badge" style={{ fontSize: '0.78rem' }}>
+                      {t.tag} · {t.count}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

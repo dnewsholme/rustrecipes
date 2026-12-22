@@ -13,6 +13,7 @@ pub const JOB_ORPHANED_UPLOAD_CLEANUP: &str = "orphaned_upload_cleanup";
 pub const JOB_SQLITE_OPTIMIZE: &str = "sqlite_optimize";
 pub const JOB_EXTERNAL_IMAGE_CACHE: &str = "external_image_cache";
 pub const JOB_AUDIT_LOG_PRUNE: &str = "audit_log_prune";
+pub const JOB_COOK_LOG_MERGE: &str = "cook_log_merge";
 
 const DEFAULT_BACKUP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_THUMBNAIL_INTERVAL_HOURS: u64 = 3;
@@ -24,9 +25,11 @@ const DEFAULT_ORPHAN_CLEANUP_INTERVAL_HOURS: u64 = 168;
 const DEFAULT_SQLITE_OPTIMIZE_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_EXTERNAL_IMAGE_INTERVAL_HOURS: u64 = 12;
 const DEFAULT_AUDIT_PRUNE_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_COOK_LOG_MERGE_INTERVAL_HOURS: u64 = 1;
+const DEFAULT_COOK_LOG_MERGE_WINDOW_SECS: i64 = 12 * 3600;
 const DEFAULT_AUDIT_LOG_KEEP_MAX: usize = 5000;
 
-const ALL_JOBS: [&str; 10] = [
+const ALL_JOBS: [&str; 11] = [
     JOB_SQLITE_BACKUP,
     JOB_THUMBNAIL_BACKFILL,
     JOB_RECIPE_ENTITY_CLEANUP,
@@ -37,6 +40,7 @@ const ALL_JOBS: [&str; 10] = [
     JOB_SQLITE_OPTIMIZE,
     JOB_EXTERNAL_IMAGE_CACHE,
     JOB_AUDIT_LOG_PRUNE,
+    JOB_COOK_LOG_MERGE,
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +125,12 @@ fn job_meta(id: &str) -> Option<JobMeta> {
             name: "Audit Log Retention Prune",
             description: "Prunes old rows from audit_log, keeping the most recent 5,000 entries.",
             default_interval_hours: DEFAULT_AUDIT_PRUNE_INTERVAL_HOURS,
+        }),
+        JOB_COOK_LOG_MERGE => Some(JobMeta {
+            id: JOB_COOK_LOG_MERGE,
+            name: "Auto-Link Probe Cooks",
+            description: "Matches unassigned Combustion probe cooks with nearby cook logs (e.g. from Meal Plan) within 12 hours by timestamp and merges their telemetry without creating duplicates.",
+            default_interval_hours: DEFAULT_COOK_LOG_MERGE_INTERVAL_HOURS,
         }),
         _ => None,
     }
@@ -378,6 +388,15 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                 (summary, None, 0)
             })
             .map_err(|e| format!("Audit log prune failed: {e}")),
+        JOB_COOK_LOG_MERGE => storage::link_unassigned_probe_cooks(DEFAULT_COOK_LOG_MERGE_WINDOW_SECS)
+            .map(|s| {
+                let summary = format!(
+                    "Scanned {} unassigned probe cook(s): linked {} to nearby cook log(s)",
+                    s.scanned, s.merged
+                );
+                (summary, format_details(s.details), 0)
+            })
+            .map_err(|e| format!("Auto-link probe cooks failed: {e}")),
         _ => Err(format!("Unknown job: {id}")),
     };
 
@@ -765,5 +784,56 @@ mod tests {
         let res2 = storage::backfill_unprocessed_recipe_nutrition().unwrap();
         assert_eq!(res2.already_present, 0);
         assert!(res2.scanned < res1.scanned);
+    }
+
+    #[test]
+    fn test_auto_link_unassigned_probe_cook_to_meal_plan_log() {
+        let _ = storage::db_init("", "admin@example.com");
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let recipe = crate::models::Recipe {
+            id: "auto-link-steak".to_string(),
+            title: "Auto Link Steak".to_string(),
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&recipe).unwrap();
+
+        let mp_entry =
+            storage::add_cook_log(&recipe.id, &admin.id, None, "Marked as made from meal plan")
+                .unwrap();
+        let probe_entry = storage::add_cook_log_with_meta(
+            "unassigned",
+            &admin.id,
+            Some(5),
+            "Great crust",
+            &storage::CookLogMeta {
+                combustion_csv: Some("/uploads/test-autolink.csv".to_string()),
+                cook_duration_sec: Some(1200),
+                peak_temp_c: Some(56.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let summary = storage::link_unassigned_probe_cooks(12 * 3600).unwrap();
+        assert!(summary.merged >= 1);
+
+        let logs = storage::list_cook_logs(&recipe.id, &admin.id);
+        let merged = logs.iter().find(|l| l.id == mp_entry.id).unwrap();
+        assert_eq!(
+            merged.combustion_csv.as_deref(),
+            Some("/uploads/test-autolink.csv")
+        );
+        assert_eq!(merged.rating, Some(5));
+        assert_eq!(merged.note, "Great crust");
+        assert_eq!(merged.peak_temp_c, Some(56.5));
+
+        let unassigned_left = storage::list_cook_logs("unassigned", &admin.id);
+        assert!(!unassigned_left.iter().any(|l| l.id == probe_entry.id));
+
+        // Cleanup
+        let _ = storage::delete_cook_log(&mp_entry.id, &admin.id);
     }
 }
