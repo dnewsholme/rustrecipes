@@ -690,14 +690,20 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "log_recipe_cooked",
-            "description": "Record that the user cooked a recipe today, with optional rating (1-5) and note.",
+            "description": "Record that the user cooked a recipe today, with optional rating (1-5), note, and Combustion probe telemetry/CSV.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "string" },
                     "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
-                    "note": { "type": "string" }
+                    "note": { "type": "string" },
+                    "combustion_csv": { "type": "string", "description": "Optional URL/path to an uploaded Combustion CSV file." },
+                    "cook_duration_sec": { "type": "integer", "minimum": 0 },
+                    "rest_duration_sec": { "type": "integer", "minimum": 0 },
+                    "pull_temp_c": { "type": "number" },
+                    "peak_temp_c": { "type": "number" },
+                    "carryover_c": { "type": "number" }
                 }
             }
         }),
@@ -708,6 +714,85 @@ pub fn tool_catalog() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_combustion_live",
+            "description": "Get current live Combustion probe snapshots (optional probe_id filter and optional long-poll wait).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "probe_id": { "type": "string" },
+                    "since": { "type": "integer", "minimum": 0 },
+                    "wait": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Optional long-poll wait seconds (max 15)." }
+                }
+            }
+        }),
+        json!({
+            "name": "push_combustion_reading",
+            "description": "Push a live Combustion probe temperature reading to the in-memory live hub.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["core_c"],
+                "properties": {
+                    "probe_id": { "type": "string" },
+                    "recipe_id": { "type": "string" },
+                    "core_c": { "type": "number", "minimum": -40, "maximum": 350 },
+                    "surface_c": { "type": "number" },
+                    "ambient_c": { "type": "number" },
+                    "target_c": { "type": "number" },
+                    "battery_ok": { "type": "boolean" },
+                    "prediction_seconds": { "type": "integer", "minimum": 0 },
+                    "prediction_state": { "type": "string" },
+                    "prediction_setpoint_c": { "type": "number" },
+                    "timestamp_sec": { "type": "number", "minimum": 0 }
+                }
+            }
+        }),
+        json!({
+            "name": "clear_combustion_live",
+            "description": "Clear buffered live readings for a probe_id (or '*' / omitted to clear all probes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "probe_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "archive_combustion_live",
+            "description": "Archive a live Combustion probe session into a CSV under data/uploads and attach it as a cook log entry on the specified recipe.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["recipe_id"],
+                "properties": {
+                    "probe_id": { "type": "string", "description": "Probe ID to archive (defaults to 'default')." },
+                    "recipe_id": { "type": "string", "description": "Target recipe ID to attach the cook log to." },
+                    "note": { "type": "string" },
+                    "rating": { "type": "integer", "minimum": 1, "maximum": 5 }
+                }
+            }
+        }),
+        json!({
+            "name": "get_combustion_history",
+            "description": "List recent cook log entries across all recipes, optionally filtered to only entries with Combustion CSV data.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "combustion_only": { "type": "boolean", "description": "If true, only return entries with a combustion_csv attachment." }
+                }
+            }
+        }),
+        json!({
+            "name": "delete_cook_log",
+            "description": "Delete a cook log / Combustion history entry owned by the authenticated user.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["log_id"],
+                "properties": {
+                    "log_id": { "type": "string" }
                 }
             }
         }),
@@ -1373,7 +1458,27 @@ async fn tools_call(
                 }
                 let rating = args.get("rating").and_then(Value::as_i64).map(|r| r as i32);
                 let note = args.get("note").and_then(Value::as_str).unwrap_or("");
-                match storage::add_cook_log(id, &c.id, rating, note) {
+                let meta = storage::CookLogMeta {
+                    combustion_csv: args
+                        .get("combustion_csv")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    cook_duration_sec: args.get("cook_duration_sec").and_then(Value::as_i64),
+                    rest_duration_sec: args.get("rest_duration_sec").and_then(Value::as_i64),
+                    pull_temp_c: args
+                        .get("pull_temp_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    peak_temp_c: args
+                        .get("peak_temp_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    carryover_c: args
+                        .get("carryover_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                };
+                match storage::add_cook_log_with_meta(id, &c.id, rating, note, &meta) {
                     Ok(entry) => tool_text(&serde_json::to_value(entry).unwrap_or(Value::Null)),
                     Err(e) => tool_error(format!("Failed to log cook event: {e}")),
                 }
@@ -1388,6 +1493,204 @@ async fn tools_call(
                 } else {
                     let summaries = storage::get_user_cook_summaries(&c.id);
                     tool_text(&json!({ "summaries": summaries }))
+                }
+            }
+        },
+        "get_combustion_live" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(_) => {
+                let hub = crate::live_probe::LiveProbeHub::global();
+                let probe_id = args.get("probe_id").and_then(Value::as_str);
+                let since = args.get("since").and_then(Value::as_u64);
+                let wait = args.get("wait").and_then(Value::as_u64);
+                let snap = if let (Some(s), Some(w)) = (since, wait)
+                    && w > 0
+                {
+                    hub.wait_for_update(s, w).await
+                } else {
+                    hub.snapshot(probe_id)
+                };
+                tool_text(&serde_json::to_value(snap).unwrap_or(Value::Null))
+            }
+        },
+        "push_combustion_reading" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(_) => {
+                let Some(core_c) = args.get("core_c").and_then(Value::as_f64) else {
+                    return Err(RpcError::params("Missing required argument: core_c"));
+                };
+                if !core_c.is_finite() || !(-40.0..=350.0).contains(&core_c) {
+                    return Ok(tool_error("core_c out of valid range (-40..=350)"));
+                }
+                let probe_id = args
+                    .get("probe_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default")
+                    .to_string();
+                let reading = crate::live_probe::LiveProbeReading {
+                    probe_id,
+                    recipe_id: args
+                        .get("recipe_id")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    core_c,
+                    surface_c: args
+                        .get("surface_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    ambient_c: args
+                        .get("ambient_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    target_c: args
+                        .get("target_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    battery_ok: args.get("battery_ok").and_then(Value::as_bool),
+                    prediction_seconds: args
+                        .get("prediction_seconds")
+                        .and_then(Value::as_u64)
+                        .map(|v| v.min(u32::MAX as u64) as u32),
+                    prediction_state: args
+                        .get("prediction_state")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    prediction_setpoint_c: args
+                        .get("prediction_setpoint_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite()),
+                    timestamp_sec: args
+                        .get("timestamp_sec")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0),
+                };
+                let seq = crate::live_probe::LiveProbeHub::global().push(reading);
+                tool_text(&json!({ "ok": true, "seq": seq }))
+            }
+        },
+        "clear_combustion_live" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(_) => {
+                let probe_id = args
+                    .get("probe_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("*");
+                let seq = crate::live_probe::LiveProbeHub::global().clear(probe_id);
+                tool_text(&json!({ "ok": true, "seq": seq, "action": "clear" }))
+            }
+        },
+        "archive_combustion_live" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(recipe_id) = args
+                    .get("recipe_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: recipe_id"));
+                };
+                if storage::read_recipe_for_user(recipe_id, Some(&c.id)).is_none() {
+                    return Ok(rpc_tool_not_found(recipe_id));
+                }
+                let probe_id = args
+                    .get("probe_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default");
+                let Some(snap) =
+                    crate::live_probe::LiveProbeHub::global().take_for_archive(probe_id)
+                else {
+                    return Ok(tool_error(format!(
+                        "No live probe session found for probe_id: {probe_id}"
+                    )));
+                };
+                let csv = crate::live_probe::readings_to_csv(&snap.readings);
+                let filename = format!("combustion-live-{}.csv", uuid::Uuid::new_v4());
+                let uploads_dir = std::path::Path::new("data/uploads");
+                let _ = std::fs::create_dir_all(uploads_dir);
+                let dest = uploads_dir.join(&filename);
+                if let Err(e) = std::fs::write(&dest, csv.as_bytes()) {
+                    return Ok(tool_error(format!("Failed to write CSV: {e}")));
+                }
+                let csv_url = format!("/uploads/{filename}");
+                let peak = snap
+                    .readings
+                    .iter()
+                    .map(|r| r.core_c)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let peak_temp_c = if peak.is_finite() { Some(peak) } else { None };
+                let cook_duration_sec =
+                    snap.readings
+                        .last()
+                        .zip(snap.readings.first())
+                        .map(|(last, first)| {
+                            (last.timestamp_sec - first.timestamp_sec).max(0.0).round() as i64
+                        });
+                let meta = storage::CookLogMeta {
+                    combustion_csv: Some(csv_url.clone()),
+                    cook_duration_sec,
+                    peak_temp_c,
+                    ..Default::default()
+                };
+                let rating = args.get("rating").and_then(Value::as_i64).map(|r| r as i32);
+                let note = args
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Live probe session");
+                match storage::add_cook_log_with_meta(recipe_id, &c.id, rating, note, &meta) {
+                    Ok(entry) => tool_text(&json!({
+                        "ok": true,
+                        "action": "archive",
+                        "csv_url": csv_url,
+                        "cook_log": entry,
+                    })),
+                    Err(e) => tool_error(format!("Failed to save cook log: {e}")),
+                }
+            }
+        },
+        "get_combustion_history" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(30)
+                    .clamp(1, 100) as usize;
+                let combustion_only = args
+                    .get("combustion_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut entries = storage::list_recent_cook_logs(&c.id, limit);
+                if combustion_only {
+                    entries.retain(|e| {
+                        e.combustion_csv
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                    });
+                }
+                tool_text(&json!({ "entries": entries, "count": entries.len() }))
+            }
+        },
+        "delete_cook_log" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(log_id) = args
+                    .get("log_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: log_id"));
+                };
+                match storage::delete_cook_log(log_id, &c.id) {
+                    Ok(0) => tool_error(format!("Cook log not found: {log_id}")),
+                    Ok(_) => tool_text(&json!({ "ok": true, "deleted": log_id })),
+                    Err(e) => tool_error(format!("Failed to delete cook log: {e}")),
                 }
             }
         },
@@ -1755,5 +2058,141 @@ mod tests {
         )
         .await;
         assert_eq!(unk_tool["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_combustion_controls() {
+        let state = mcp_test_state();
+        let app = Router::new()
+            .route("/mcp", post(handle_mcp))
+            .with_state(state);
+        let auth = Some("Bearer mcp-test-tok");
+
+        // Create a recipe to archive into
+        let (_, created) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "create_recipe",
+                    "arguments": {
+                        "title": "MCP Combustion Steak",
+                        "ingredients": ["1 ribeye"],
+                        "markdown": "## Steps\n1. Sear."
+                    }
+                }
+            }),
+        )
+        .await;
+        let payload: Value =
+            serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let rid = payload["id"].as_str().unwrap().to_string();
+
+        // Push a reading
+        let (_, pushed) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "push_combustion_reading",
+                    "arguments": {
+                        "probe_id": "mcp-probe-1",
+                        "recipe_id": rid,
+                        "core_c": 52.5,
+                        "surface_c": 71.0,
+                        "ambient_c": 125.0,
+                        "target_c": 54.0,
+                        "timestamp_sec": 120.0
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(pushed["result"]["isError"], false);
+
+        // Read live state
+        let (_, live) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "get_combustion_live", "arguments": { "probe_id": "mcp-probe-1" } }
+            }),
+        )
+        .await;
+        let live_json: Value =
+            serde_json::from_str(live["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(live_json["probes"].as_array().unwrap().len(), 1);
+        assert_eq!(live_json["probes"][0]["latest"]["core_c"], 52.5);
+
+        // Archive live session to recipe cook log
+        let (_, archived) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {
+                    "name": "archive_combustion_live",
+                    "arguments": { "probe_id": "mcp-probe-1", "recipe_id": rid, "note": "MCP test cook", "rating": 5 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(archived["result"]["isError"], false);
+        let arch_json: Value =
+            serde_json::from_str(archived["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let log_id = arch_json["cook_log"]["id"].as_str().unwrap().to_string();
+        if let Some(csv_url) = arch_json["csv_url"].as_str() {
+            let fname = csv_url.trim_start_matches("/uploads/");
+            let _ = std::fs::remove_file(std::path::Path::new("data/uploads").join(fname));
+        }
+
+        // List combustion history
+        let (_, hist) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": { "name": "get_combustion_history", "arguments": { "combustion_only": true } }
+            }),
+        )
+        .await;
+        let hist_json: Value =
+            serde_json::from_str(hist["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            hist_json["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == log_id)
+        );
+
+        // Delete cook log
+        let (_, del_log) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": { "name": "delete_cook_log", "arguments": { "log_id": log_id } }
+            }),
+        )
+        .await;
+        assert_eq!(del_log["result"]["isError"], false);
+
+        // Clear live hub
+        let (_, cleared) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": "clear_combustion_live", "arguments": { "probe_id": "mcp-probe-1" } }
+            }),
+        )
+        .await;
+        assert_eq!(cleared["result"]["isError"], false);
     }
 }

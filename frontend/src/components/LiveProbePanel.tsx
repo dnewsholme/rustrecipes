@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2, SlidersHorizontal, RotateCcw, Radar } from 'lucide-react';
+import { Bluetooth, Radio, Save, Trash2, Bell, Share2, SlidersHorizontal, RotateCcw, Radar } from 'lucide-react';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -57,19 +57,39 @@ interface ScannedMeatNetDevice {
 
 const LAST_PROBE_ID_KEY = 'combustion_last_probe_id';
 const LAST_PROBE_NAME_KEY = 'combustion_last_probe_name';
+const LIVE_SESSION_KEY = 'combustion_live_session_v1';
 
 type ProbeSource = 'idle' | 'ble' | 'ble-adv' | 'stream';
 
 export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   recipeId,
-  tempUnit = 'c',
+  tempUnit: tempUnitProp = 'c',
   showAllSensors = false,
   suggestedTargetC = null,
   onSaved,
 }) => {
   const [source, setSource] = useState<ProbeSource>('idle');
-  const [samples, setSamples] = useState<LiveProbeSample[]>([]);
-  const [targetInput, setTargetInput] = useState('');
+  const [tempUnit, setTempUnit] = useState<'c' | 'f'>(tempUnitProp);
+  const [samples, setSamples] = useState<LiveProbeSample[]>(() => {
+    try {
+      const raw = sessionStorage.getItem(LIVE_SESSION_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed.samples) ? parsed.samples.slice(-3600) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [targetInput, setTargetInput] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(LIVE_SESSION_KEY);
+      if (!raw) return '';
+      const parsed = JSON.parse(raw);
+      return typeof parsed.targetInput === 'string' ? parsed.targetInput : '';
+    } catch {
+      return '';
+    }
+  });
   const [alertFired, setAlertFired] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -79,8 +99,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [relayError, setRelayError] = useState<string | null>(null);
   const [packetCount, setPacketCount] = useState(0);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
-  const [showRelayHelp, setShowRelayHelp] = useState(false);
-  const [copiedRelay, setCopiedRelay] = useState(false);
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+  const [streamProbes, setStreamProbes] = useState<Array<{ probe_id: string; recipe_id?: string | null; count: number }>>([]);
+  const [selectedStreamProbeId, setSelectedStreamProbeId] = useState<string | null>(null);
+  const selectedStreamProbeIdRef = useRef<string | null>(null);
+  const wakeLockRef = useRef<any>(null);
   const [rememberedDevice, setRememberedDevice] = useState<any | null>(null);
   const [includeMeatNet, setIncludeMeatNet] = useState(false);
   const [lastRssi, setLastRssi] = useState<number | null>(null);
@@ -93,8 +116,26 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [scanListExpanded, setScanListExpanded] = useState(true);
   const [scannedDevices, setScannedDevices] = useState<ScannedMeatNetDevice[]>([]);
   const [selectedScanKey, setSelectedScanKey] = useState<string | null>(null);
-  const [pullTempC, setPullTempC] = useState<number | null>(null);
-  const [restStartedAt, setRestStartedAt] = useState<number | null>(null);
+  const [pullTempC, setPullTempC] = useState<number | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(LIVE_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return typeof parsed.pullTempC === 'number' ? parsed.pullTempC : null;
+    } catch {
+      return null;
+    }
+  });
+  const [restStartedAt, setRestStartedAt] = useState<number | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(LIVE_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return typeof parsed.restStartedAt === 'number' ? parsed.restStartedAt : null;
+    } catch {
+      return null;
+    }
+  });
   const [restElapsedSec, setRestElapsedSec] = useState(0);
   const scanStopRef = useRef<{ stop: () => void } | null>(null);
   const scanListenerRef = useRef<((ev: any) => void) | null>(null);
@@ -238,6 +279,76 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     };
   }, []);
 
+  // Sync local tempUnit when parent prop changes
+  useEffect(() => {
+    setTempUnit(tempUnitProp);
+  }, [tempUnitProp]);
+
+  // Keep selectedStreamProbeIdRef in sync
+  useEffect(() => {
+    selectedStreamProbeIdRef.current = selectedStreamProbeId;
+  }, [selectedStreamProbeId]);
+
+  // Keep screen awake while actively connected (prevents phone BLE relay from sleeping)
+  useEffect(() => {
+    if (source === 'idle') {
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release?.().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      return;
+    }
+    const acquire = async () => {
+      try {
+        const wl = (navigator as any).wakeLock;
+        if (wl && typeof wl.request === 'function' && document.visibilityState === 'visible') {
+          wakeLockRef.current = await wl.request('screen');
+        }
+      } catch {
+        // Ignore if unsupported or battery saver blocks Wake Lock
+      }
+    };
+    acquire();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        acquire();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release?.().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [source]);
+
+  // Tick every 2s when connected to power stale-reading warning
+  useEffect(() => {
+    if (source === 'idle' && !lastUpdatedAt) return;
+    const id = setInterval(() => setNowTs(Date.now()), 2000);
+    return () => clearInterval(id);
+  }, [source, lastUpdatedAt]);
+
+  // Persist active cook session to sessionStorage (survives accidental pull-to-refresh)
+  useEffect(() => {
+    if (samples.length === 0 && !pullTempC) return;
+    try {
+      sessionStorage.setItem(
+        LIVE_SESSION_KEY,
+        JSON.stringify({
+          samples: samples.slice(-1200),
+          targetInput,
+          pullTempC,
+          restStartedAt,
+        })
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [samples, targetInput, pullTempC, restStartedAt]);
+
   // Poll /api/v1/combustion/live with server-side Notify long-poll when in 'stream' mode
   useEffect(() => {
     if (source !== 'stream') return;
@@ -250,9 +361,22 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           const res = await api.getCombustionLive({ since: seq, wait: 12 });
           if (streamAbortRef.current) break;
           seq = res.seq;
+          setStreamProbes(
+            res.probes.map((p) => ({
+              probe_id: p.probe_id,
+              recipe_id: p.recipe_id ?? null,
+              count: p.readings.length,
+            }))
+          );
+          const wanted = selectedStreamProbeIdRef.current;
           const probe =
-            res.probes.find((p) => p.recipe_id === recipeId) || res.probes[0];
+            (wanted ? res.probes.find((p) => p.probe_id === wanted) : null) ||
+            res.probes.find((p) => p.recipe_id === recipeId) ||
+            res.probes[0];
           if (probe) {
+            if (!wanted && res.probes.length > 1) {
+              setSelectedStreamProbeId(probe.probe_id);
+            }
             setSamples(
               probe.readings.map((r) => ({
                 timestampSec: r.timestamp_sec,
@@ -300,7 +424,29 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (sessionStartRef.current == null) {
       sessionStartRef.current = decoded.timestampSec;
     }
-    setSamples((prev) => [...prev.slice(-3599), decoded]);
+    setSamples((prev) => {
+      const last = prev[prev.length - 1];
+      // Carry forward last known surface/ambient/raw sensors/prediction so interleaved
+      // Instant Read or minimal BLE packets never make readout cards flash blank.
+      const merged: LiveProbeSample = {
+        ...decoded,
+        surfaceC: decoded.surfaceC != null ? decoded.surfaceC : last?.surfaceC ?? null,
+        ambientC: decoded.ambientC != null ? decoded.ambientC : last?.ambientC ?? null,
+        rawSensorsC:
+          decoded.rawSensorsC && decoded.rawSensorsC.length >= 8
+            ? decoded.rawSensorsC
+            : last?.rawSensorsC && last.rawSensorsC.length >= 8
+              ? last.rawSensorsC
+              : decoded.rawSensorsC ?? null,
+        prediction:
+          decoded.prediction && decoded.prediction.secondsRemaining != null
+            ? decoded.prediction
+            : last?.prediction?.secondsRemaining != null
+              ? last.prediction
+              : decoded.prediction ?? last?.prediction ?? null,
+      };
+      return [...prev.slice(-3599), merged];
+    });
     setLastUpdatedAt(Date.now());
     setPacketCount((c) => c + 1);
 
@@ -346,7 +492,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       if (typeof event.rssi === 'number') setLastRssi(event.rssi);
       if (!payload) return;
       const info = identifyCombustionDevice(payload);
-      if (info.type !== 'probe') return;
+      // Accept both direct Probe (0x01) and MeatNet Repeater (0x02) repeated probe packets.
+      // Skip Display (0x04), Booster (0x05), and Grill Gauge (0x03) node metadata packets.
+      if (info.type !== 'probe' && info.type !== 'repeater') return;
       const label = info.serial ? `${info.label} ${info.serial}` : `${info.label} (${deviceName})`;
       const decoded = decodeCombustionStatusPayload(payload, label, true);
       if (decoded) {
@@ -698,7 +846,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         const info = identifyCombustionDevice(payload);
         const key = info.serial || event.device?.id || event.device?.name || 'unknown';
         const decoded =
-          info.type === 'probe'
+          info.type === 'probe' || info.type === 'repeater'
             ? decodeCombustionStatusPayload(
                 payload,
                 info.serial ? `${info.label} ${info.serial}` : info.label,
@@ -828,6 +976,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       cleanupBle();
       setSource('idle');
       setSamples([]);
+      try { sessionStorage.removeItem(LIVE_SESSION_KEY); } catch {}
       setAlertFired(false);
       setPacketCount(0);
       setLastUpdatedAt(null);
@@ -954,13 +1103,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     return { data: { labels, datasets }, options };
   }, [samples, targetC, tempUnit, showAllSensors]);
 
-  const relayBaseUrl = `${window.location.origin}${document.querySelector('meta[name="app-base"]')?.getAttribute('content') || ''}`;
-  const relaySnippet = [
-    `POST ${relayBaseUrl}/api/v1/combustion/live`,
-    'Headers: Content-Type: application/json, Authorization: Bearer <api-token>',
-    `Body: {"probe_id":"meatnet-1","recipe_id":"${recipeId}","core_c":51.2,"surface_c":72.4,"ambient_c":125.0}`,
-  ].join('\n');
-
   const isBleMode = source === 'ble' || source === 'ble-adv';
 
   return (
@@ -975,32 +1117,70 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         border: source !== 'idle' ? '1px solid var(--accent)' : undefined,
       }}
     >
-      <div style={{ display: 'grid', gap: '0.6rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.94rem', flexWrap: 'wrap' }}>
-          <Radio size={16} style={{ color: source !== 'idle' ? 'var(--accent)' : 'var(--text-muted)' }} />
-          <span>Live Combustion Probe</span>
-          {status && <span style={{ fontSize: '0.78rem', fontWeight: 400, color: 'var(--text-secondary)' }}>· {status}</span>}
+      <div style={{ display: 'grid', gap: '0.65rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.96rem', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 8,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: source !== 'idle' ? 'rgba(245, 158, 11, 0.16)' : 'var(--bg-input)',
+                border: `1px solid ${source !== 'idle' ? 'rgba(245, 158, 11, 0.35)' : 'var(--border)'}`,
+                color: source !== 'idle' ? '#f59e0b' : 'var(--text-muted)',
+              }}
+            >
+              <Radio size={15} />
+            </span>
+            <span>Live Combustion Probe</span>
+            {status && (
+              <span style={{ fontSize: '0.76rem', fontWeight: 500, color: 'var(--text-secondary)' }}>
+                · {status}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="probe-unit-toggle-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const next = tempUnit === 'c' ? 'f' : 'c';
+                const parsed = parseFloat(targetInput);
+                if (Number.isFinite(parsed)) {
+                  const converted = next === 'f' ? (parsed * 9) / 5 + 32 : ((parsed - 32) * 5) / 9;
+                  setTargetInput(String(Math.round(converted * 10) / 10));
+                }
+                setTempUnit(next);
+              }}
+              title="Toggle display temperature unit between Celsius and Fahrenheit"
+              style={{ fontSize: '0.76rem', fontWeight: 700, minHeight: 32, padding: '0 0.6rem' }}
+            >
+              °{tempUnit.toUpperCase()}
+            </button>
+            <button
+              type="button"
+              id="probe-settings-toggle-btn"
+              className={`btn btn-sm ${showProbeSettings ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setShowProbeSettings((v) => !v)}
+              title="Configure target temperature, prediction mode, SafeCook, and GATT options"
+              style={{ fontSize: '0.78rem', minHeight: 32, padding: '0 0.7rem' }}
+            >
+              <SlidersHorizontal size={14} /> Settings
+            </button>
+          </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '0.45rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '0.5rem' }}>
           {source === 'idle' ? (
             <>
-              {rememberedDevice && (
-                <button
-                  type="button"
-                  id="probe-reconnect-ble-btn"
-                  className="btn btn-primary btn-sm"
-                  style={{ minHeight: 40, justifyContent: 'center' }}
-                  onClick={handleReconnectBle}
-                  title="Reconnect without the picker. On Chrome, enable chrome://flags/#enable-web-bluetooth-new-permissions-backend to remember devices across reloads."
-                >
-                  <Bluetooth size={15} /> Reconnect{rememberedDevice.name ? `: ${rememberedDevice.name}` : ''}
-                </button>
-              )}
               <button
                 type="button"
                 id="probe-connect-ble-btn"
                 className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
-                style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
+                style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600, ...(!bleSupported ? { opacity: 0.7 } : {}) }}
                 onClick={() => handleConnectBle(true)}
                 title="Pair directly with your probe and listen passively to live broadcasts (works alongside the Combustion app with no lock). Uses GATT automatically only when writing settings."
               >
@@ -1010,7 +1190,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 type="button"
                 id="probe-scan-nearby-btn"
                 className={`btn btn-sm ${scanning ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
+                style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600, ...(!bleSupported ? { opacity: 0.7 } : {}) }}
                 onClick={() => {
                   if (scanning) {
                     stopLeScan();
@@ -1027,7 +1207,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 type="button"
                 id="probe-connect-stream-btn"
                 className="btn btn-secondary btn-sm"
-                style={{ minHeight: 40, justifyContent: 'center' }}
+                style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }}
                 onClick={() => {
                   requestTimerNotificationPermission();
                   setSource('stream');
@@ -1044,64 +1224,18 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   type="button"
                   id="probe-relay-toggle-btn"
                   className={`btn btn-sm ${relayEnabled ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{ minHeight: 40, justifyContent: 'center' }}
+                  style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }}
                   onClick={() => setRelayEnabled((v) => !v)}
                   title="Use this phone as a proxy to stream probe readings to your other devices"
                 >
                   <Share2 size={15} /> {relayEnabled ? `Relaying${relayCount > 0 ? ` (${relayCount})` : ''}` : 'Relay Off'}
                 </button>
               )}
-              <button type="button" className="btn btn-secondary btn-sm" style={{ minHeight: 40, justifyContent: 'center' }} onClick={handleDisconnect}>
+              <button type="button" className="btn btn-secondary btn-sm" style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }} onClick={handleDisconnect}>
                 Disconnect
               </button>
             </>
           )}
-        </div>
-        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          {source === 'idle' && (
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                fontSize: '0.8rem',
-                color: 'var(--text-secondary)',
-                cursor: 'pointer',
-                userSelect: 'none',
-                padding: '0.35rem 0.65rem',
-                borderRadius: 999,
-                border: '1px solid var(--border)',
-                background: includeMeatNet ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
-              }}
-              title="Include Combustion Display and Booster (MeatNet) nodes in the Bluetooth picker. Note: Chrome's native picker does not let web pages sort by signal strength."
-            >
-              <input
-                id="probe-meatnet-toggle"
-                type="checkbox"
-                checked={includeMeatNet}
-                onChange={(e) => setIncludeMeatNet(e.target.checked)}
-              />
-              Include Display / Booster (MeatNet)
-            </label>
-          )}
-          <button
-            type="button"
-            id="probe-settings-toggle-btn"
-            className={`btn btn-sm ${showProbeSettings ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setShowProbeSettings((v) => !v)}
-            title="Configure target temperature, prediction mode, and SafeCook on the probe"
-            style={{ fontSize: '0.8rem', minHeight: 34 }}
-          >
-            <SlidersHorizontal size={14} /> Probe Settings
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setShowRelayHelp((v) => !v)}
-            style={{ fontSize: '0.8rem', minHeight: 34 }}
-          >
-            API
-          </button>
         </div>
       </div>
 
@@ -1229,20 +1363,68 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         <div style={{ fontSize: '0.76rem', color: '#f59e0b' }}>Relay warning: {relayError}</div>
       )}
 
-      {(latest || source !== 'idle') && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+      {source === 'stream' && streamProbes.length > 1 && (
+        <div
+          id="live-probe-stream-picker"
+          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', fontSize: '0.76rem' }}
+        >
+          <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>Probe:</span>
+          {streamProbes.map((p) => {
+            const active = selectedStreamProbeId === p.probe_id;
+            return (
+              <button
+                key={p.probe_id}
+                type="button"
+                className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ minHeight: 28, padding: '0 0.55rem', fontSize: '0.72rem', fontWeight: 600 }}
+                onClick={() => setSelectedStreamProbeId(p.probe_id)}
+              >
+                {p.probe_id} ({p.count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {(latest || source !== 'idle') && (() => {
+        const staleSec = lastUpdatedAt ? Math.floor((nowTs - lastUpdatedAt) / 1000) : 0;
+        const isStale = Boolean(latest && lastUpdatedAt && staleSec >= 20);
+        const dotColor = !latest ? '#f59e0b' : isStale ? '#f59e0b' : '#10b981';
+        const dotGlow = !latest || isStale ? '0 0 0 3px rgba(245,158,11,0.2)' : '0 0 0 3px rgba(16,185,129,0.2)';
+        return (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            fontSize: '0.74rem',
+            color: 'var(--text-secondary)',
+            flexWrap: 'wrap',
+            background: 'var(--bg-input)',
+            border: `1px solid ${isStale ? 'rgba(245,158,11,0.45)' : 'var(--border)'}`,
+            borderRadius: 999,
+            padding: '0.32rem 0.7rem',
+            width: 'fit-content',
+            maxWidth: '100%',
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
           <span
             style={{
               width: 8,
               height: 8,
               borderRadius: '50%',
               display: 'inline-block',
-              background: latest ? '#10b981' : '#f59e0b',
-              boxShadow: latest ? '0 0 0 3px rgba(16,185,129,0.2)' : '0 0 0 3px rgba(245,158,11,0.2)',
+              background: dotColor,
+              boxShadow: dotGlow,
             }}
           />
-          <span style={{ fontWeight: 600, color: latest ? '#10b981' : '#f59e0b' }}>
-            {latest ? `Live (${packetCount} readings)` : 'Connected — waiting for reading…'}
+          <span style={{ fontWeight: 600, color: dotColor }}>
+            {!latest
+              ? 'Connected — waiting for reading…'
+              : isStale
+                ? `Stale · ${staleSec}s ago`
+                : `Live (${packetCount} readings)`}
           </span>
           {source !== 'idle' && (
             <span
@@ -1292,7 +1474,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {pullTempC != null && latest && (() => {
         const peakSincePull = Math.max(pullTempC, latest.coreC, ...samples.map((s) => s.coreC));
@@ -1358,54 +1541,54 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         >
           <div
             style={{
-              background: 'linear-gradient(135deg, rgba(245,158,11,0.16) 0%, var(--bg-input) 70%)',
-              padding: '0.75rem 0.9rem',
+              background: 'linear-gradient(135deg, rgba(245,158,11,0.18) 0%, var(--bg-input) 75%)',
+              padding: '0.8rem 0.95rem',
               borderRadius: 12,
-              border: '1px solid rgba(245,158,11,0.42)',
-              boxShadow: '0 2px 10px rgba(245,158,11,0.08)',
+              border: `1px solid ${alertFired ? 'rgba(16,185,129,0.55)' : 'rgba(245,158,11,0.45)'}`,
+              boxShadow: alertFired ? '0 2px 12px rgba(16,185,129,0.14)' : '0 2px 10px rgba(245,158,11,0.09)',
               display: 'grid',
               gap: '0.2rem',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#f59e0b', letterSpacing: '0.06em' }}>CORE</span>
+              <span style={{ fontSize: '0.67rem', fontWeight: 700, color: alertFired ? '#10b981' : '#f59e0b', letterSpacing: '0.07em' }}>CORE</span>
               {rateLabel && (
-                <span style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', fontWeight: 600 }}>{rateLabel}</span>
+                <span style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{rateLabel}</span>
               )}
             </div>
-            <div id="live-probe-core-temp" style={{ fontSize: '1.6rem', fontWeight: 800, color: alertFired ? 'var(--success)' : '#f59e0b', lineHeight: 1.15 }}>
+            <div id="live-probe-core-temp" style={{ fontSize: '1.7rem', fontWeight: 800, color: alertFired ? 'var(--success)' : '#f59e0b', lineHeight: 1.15, fontVariantNumeric: 'tabular-nums' }}>
               {formatTemp(latest?.coreC, tempUnit)}
             </div>
             {progressPct != null && (
-              <div style={{ height: 4, borderRadius: 999, background: 'rgba(245,158,11,0.18)', overflow: 'hidden', marginTop: 2 }}>
+              <div style={{ height: 4, borderRadius: 999, background: 'rgba(245,158,11,0.18)', overflow: 'hidden', marginTop: 3 }}>
                 <div style={{ width: `${progressPct}%`, height: '100%', background: progressPct >= 100 ? '#10b981' : '#f59e0b', transition: 'width 0.3s ease' }} />
               </div>
             )}
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid rgba(239,68,68,0.28)' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#ef4444', letterSpacing: '0.06em' }}>SURFACE</div>
-            <div style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 2, lineHeight: 1.2 }}>{formatTemp(latest?.surfaceC, tempUnit)}</div>
+          <div style={{ background: 'linear-gradient(135deg, rgba(239,68,68,0.08) 0%, var(--bg-input) 75%)', padding: '0.8rem 0.95rem', borderRadius: 12, border: '1px solid rgba(239,68,68,0.28)' }}>
+            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#ef4444', letterSpacing: '0.07em' }}>SURFACE</div>
+            <div style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3, lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}>{formatTemp(latest?.surfaceC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid rgba(59,130,246,0.28)' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#60a5fa', letterSpacing: '0.06em' }}>AMBIENT</div>
-            <div style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 2, lineHeight: 1.2 }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
+          <div style={{ background: 'linear-gradient(135deg, rgba(59,130,246,0.08) 0%, var(--bg-input) 75%)', padding: '0.8rem 0.95rem', borderRadius: 12, border: '1px solid rgba(59,130,246,0.28)' }}>
+            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#60a5fa', letterSpacing: '0.07em' }}>AMBIENT</div>
+            <div style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3, lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid rgba(16,185,129,0.28)' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#10b981', letterSpacing: '0.06em' }}>ETA (PROBE)</div>
-            <div id="live-probe-prediction" style={{ fontSize: '1.08rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4 }}>
+          <div style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.09) 0%, var(--bg-input) 75%)', padding: '0.8rem 0.95rem', borderRadius: 12, border: '1px solid rgba(16,185,129,0.28)' }}>
+            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#10b981', letterSpacing: '0.07em' }}>ETA (PROBE)</div>
+            <div id="live-probe-prediction" style={{ fontSize: '1.1rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
               {latest?.prediction?.secondsRemaining != null
                 ? formatPredictionDuration(latest.prediction.secondsRemaining)
                 : latest?.prediction?.stateLabel || '—'}
             </div>
             {latest?.prediction?.secondsRemaining != null && (
-              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 2 }}>
+              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
                 {new Date(Date.now() + latest.prediction.secondsRemaining * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 {latest.prediction.setpointC != null ? ` · ${formatTemp(latest.prediction.setpointC, tempUnit)}` : ''}
               </div>
             )}
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid var(--border)' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.06em' }}>
+          <div style={{ background: 'var(--bg-input)', padding: '0.8rem 0.95rem', borderRadius: 12, border: `1px solid ${targetC != null ? 'rgba(245,158,11,0.38)' : 'var(--border)'}` }}>
+            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: targetC != null ? '#f59e0b' : 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.07em' }}>
               <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
             </div>
             <input
@@ -1417,7 +1600,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 setTargetInput(e.target.value);
                 setAlertFired(false);
               }}
-              style={{ padding: '0.3rem 0.5rem', fontSize: '1rem', fontWeight: 700, width: '100%', marginTop: 4 }}
+              style={{ padding: '0.3rem 0.5rem', fontSize: '1rem', fontWeight: 700, width: '100%', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}
             />
           </div>
         </div>
@@ -1427,21 +1610,37 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       {source === 'idle' && !scanning && samples.length === 0 && (
         <div
           style={{
-            padding: '1.35rem 1rem',
+            padding: '1.5rem 1.1rem',
             borderRadius: 12,
             border: '1px dashed var(--border)',
-            background: 'var(--bg-input)',
+            background: 'radial-gradient(circle at top, rgba(245,158,11,0.08), transparent 65%), var(--bg-input)',
             textAlign: 'center',
             color: 'var(--text-secondary)',
             fontSize: '0.84rem',
             display: 'grid',
-            gap: '0.25rem',
+            justifyItems: 'center',
+            gap: '0.4rem',
           }}
         >
-          <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.9rem' }}>
+          <span
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: '50%',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'rgba(245,158,11,0.14)',
+              color: '#f59e0b',
+              border: '1px solid rgba(245,158,11,0.28)',
+            }}
+          >
+            <Bluetooth size={18} />
+          </span>
+          <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.94rem' }}>
             No probe connected
           </div>
-          <div>
+          <div style={{ maxWidth: 460, lineHeight: 1.45 }}>
             Tap <strong>Bluetooth</strong> for passive live readings, <strong>Scan Nearby</strong> to pick from MeatNet devices, or <strong>Live Stream</strong> to watch remotely.
           </div>
         </div>
@@ -1515,6 +1714,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             onClick={() => {
               handleDisconnect();
               setSamples([]);
+              try { sessionStorage.removeItem(LIVE_SESSION_KEY); } catch {}
               setAlertFired(false);
               setPacketCount(0);
               setLastUpdatedAt(null);
@@ -1541,20 +1741,64 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             fontSize: '0.84rem',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
-            <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-              Probe Device Configuration (Bluetooth UART)
+          <div
+            style={{
+              display: 'grid',
+              gap: '0.55rem',
+              paddingBottom: '0.75rem',
+              borderBottom: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+                Probe Device Configuration (Bluetooth UART)
+              </div>
+              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                {rememberedDevice && (
+                  <button
+                    type="button"
+                    id="probe-reconnect-ble-btn"
+                    className="btn btn-primary btn-sm"
+                    style={{ fontSize: '0.74rem', minHeight: 32 }}
+                    onClick={handleReconnectBle}
+                    title="Reconnect via GATT without the picker. On Chrome, enable chrome://flags/#enable-web-bluetooth-new-permissions-backend to remember devices across reloads."
+                  >
+                    <Bluetooth size={13} /> Reconnect (GATT){rememberedDevice.name ? `: ${rememberedDevice.name}` : ''}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  id="probe-connect-gatt-btn"
+                  className="btn btn-secondary btn-sm"
+                  style={{ fontSize: '0.74rem', minHeight: 32 }}
+                  onClick={() => handleConnectBle(false)}
+                  title="Open a direct GATT connection for writing settings to the probe"
+                >
+                  <Bluetooth size={13} /> Connect via Bluetooth (GATT)
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              id="probe-connect-gatt-btn"
-              className="btn btn-secondary btn-sm"
-              style={{ fontSize: '0.74rem', minHeight: 32 }}
-              onClick={() => handleConnectBle(false)}
-              title="Open a direct GATT connection for writing settings to the probe"
+
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                fontSize: '0.8rem',
+                color: 'var(--text-secondary)',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+              title="Include Combustion Display and Booster (MeatNet) nodes in the Bluetooth picker. Note: Chrome's native picker does not let web pages sort by signal strength."
             >
-              <Bluetooth size={13} /> Pair for Settings (GATT)
-            </button>
+              <input
+                id="probe-meatnet-toggle"
+                type="checkbox"
+                checked={includeMeatNet}
+                onChange={(e) => setIncludeMeatNet(e.target.checked)}
+              />
+              Include Display / Booster (MeatNet) in Bluetooth picker
+            </label>
           </div>
 
           {/* Quick pull temperature presets for one-tap mobile setup */}
@@ -1678,27 +1922,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           {configStatus && (
             <div style={{ color: '#10b981', fontWeight: 600, fontSize: '0.82rem' }}>{configStatus}</div>
           )}
-        </div>
-      )}
-
-      {showRelayHelp && (
-        <div style={{ background: 'var(--bg-input)', padding: '0.55rem', borderRadius: 8, fontSize: '0.74rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-            <span style={{ fontWeight: 600 }}>POST readings from any device / script:</span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              style={{ padding: '0.1rem 0.35rem', fontSize: '0.72rem' }}
-              onClick={() => {
-                navigator.clipboard.writeText(relaySnippet).catch(() => {});
-                setCopiedRelay(true);
-                setTimeout(() => setCopiedRelay(false), 1500);
-              }}
-            >
-              {copiedRelay ? <Check size={12} /> : <Copy size={12} />} {copiedRelay ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', opacity: 0.9 }}>{relaySnippet}</pre>
         </div>
       )}
     </div>

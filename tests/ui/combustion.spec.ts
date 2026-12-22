@@ -98,4 +98,65 @@ test.describe('Combustion Data', () => {
     yAxisTitle = await page.evaluate(() => (window as any).combustionChart.options.scales.y.title.text);
     expect(yAxisTitle).toBe('Temperature (°C)');
   });
+
+  test('combustion page settings drawer, unit toggle, multi-probe picker, and session persistence', async ({ page }) => {
+    await page.goto('/combustion');
+    await expect(page.locator('#live-probe-panel')).toBeVisible();
+
+    // API button should no longer be on the main probe panel
+    await expect(page.locator('#live-probe-panel').getByRole('button', { name: 'API', exact: true })).toHaveCount(0);
+
+    // Open Settings drawer and verify GATT + MeatNet controls live inside it
+    await page.click('#probe-settings-toggle-btn');
+    await expect(page.locator('#probe-settings-panel')).toBeVisible();
+    await expect(page.locator('#probe-settings-panel #probe-connect-gatt-btn')).toBeVisible();
+    await expect(page.locator('#probe-settings-panel #probe-meatnet-toggle')).toBeVisible();
+
+    // Push two live probes via API to verify multi-probe picker and session persistence
+    await page.evaluate(async () => {
+      await fetch('/api/v1/combustion/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ probe_id: 'ui-probe-a', core_c: 48.0, surface_c: 65.0, ambient_c: 120.0 }),
+      });
+      await fetch('/api/v1/combustion/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ probe_id: 'ui-probe-b', core_c: 61.5, surface_c: 78.0, ambient_c: 135.0 }),
+      });
+    });
+
+    await page.click('#probe-connect-stream-btn');
+    await expect(page.locator('#live-probe-stream-picker')).toBeVisible({ timeout: 10000 });
+    await page.locator('#live-probe-stream-picker button', { hasText: 'ui-probe-b' }).click();
+    await page.evaluate(async () => {
+      await fetch('/api/v1/combustion/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ probe_id: 'ui-probe-b', core_c: 61.5, surface_c: 78.0, ambient_c: 135.0 }),
+      });
+    });
+    await expect(page.locator('#live-probe-core-temp')).toContainText('61.5', { timeout: 10000 });
+
+    // Unit toggle flips °C -> °F and converts pull target input
+    const pullInput = page.locator('#live-probe-panel input[type="number"]').first();
+    await pullInput.fill('55');
+    await page.click('#probe-unit-toggle-btn');
+    await expect(page.locator('#probe-unit-toggle-btn')).toContainText('°F');
+    await expect(pullInput).toHaveValue('131');
+
+    // Session persistence across reload
+    await page.reload();
+    await expect(page.locator('#live-probe-panel')).toBeVisible();
+    await expect(page.locator('#live-probe-core-temp')).toContainText('61.5', { timeout: 10000 });
+
+    // Clean up test live probes
+    await page.evaluate(async () => {
+      await fetch('/api/v1/combustion/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ probe_id: '*', action: 'clear' }),
+      });
+    });
+  });
 });
