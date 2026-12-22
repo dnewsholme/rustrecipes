@@ -1,6 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2 } from 'lucide-react';
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  PointElement,
+  LineElement,
+  Tooltip,
+  Legend,
+} from 'chart.js';
+import { Line } from 'react-chartjs-2';
 import { api } from '../api';
+
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 import {
   COMBUSTION_COMPANY_ID,
   COMBUSTION_PRODUCT_PROBE,
@@ -21,6 +33,7 @@ import { extractCombustionMetricsFromCsv } from './CombustionChart';
 interface LiveProbePanelProps {
   recipeId: string;
   tempUnit?: 'c' | 'f';
+  showAllSensors?: boolean;
   onSaved?: () => void;
 }
 
@@ -32,6 +45,7 @@ type ProbeSource = 'idle' | 'ble' | 'ble-adv' | 'stream';
 export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   recipeId,
   tempUnit = 'c',
+  showAllSensors = false,
   onSaved,
 }) => {
   const [source, setSource] = useState<ProbeSource>('idle');
@@ -49,12 +63,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [showRelayHelp, setShowRelayHelp] = useState(false);
   const [copiedRelay, setCopiedRelay] = useState(false);
   const [rememberedDevice, setRememberedDevice] = useState<any | null>(null);
+  const [includeMeatNet, setIncludeMeatNet] = useState(false);
+  const [lastRssi, setLastRssi] = useState<number | null>(null);
 
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
   const blePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastNotifyAtRef = useRef<number>(0);
   const advAbortRef = useRef<AbortController | null>(null);
+  const manualDisconnectRef = useRef(false);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptsRef = useRef(0);
   const streamAbortRef = useRef(false);
   const lastRelayAtRef = useRef(0);
   const sessionStartRef = useRef<number | null>(null);
@@ -97,6 +116,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   }, [latest, targetC, alertFired, tempUnit]);
 
   const cleanupBle = () => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
     if (blePollRef.current) {
       clearInterval(blePollRef.current);
       blePollRef.current = null;
@@ -137,6 +160,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   // Disconnect cleanly on unmount
   useEffect(() => {
     return () => {
+      manualDisconnectRef.current = true;
+      manualDisconnectRef.current = true;
       streamAbortRef.current = true;
       cleanupBle();
     };
@@ -247,6 +272,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     device.addEventListener('advertisementreceived', (event: any) => {
       const mfgData: Map<number, DataView> | undefined = event.manufacturerData;
       const payload = mfgData?.get(COMBUSTION_COMPANY_ID);
+      if (typeof event.rssi === 'number') setLastRssi(event.rssi);
       if (!payload) return;
       const info = identifyCombustionDevice(payload);
       const label = info.serial ? `${info.label} ${info.serial}` : `${info.label} (${deviceName})`;
@@ -275,17 +301,62 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     } catch {}
 
     device.addEventListener('gattserverdisconnected', () => {
-      setStatus(`Disconnected from ${deviceName}`);
+      if (blePollRef.current) {
+        clearInterval(blePollRef.current);
+        blePollRef.current = null;
+      }
+      if (manualDisconnectRef.current) {
+        setStatus(`Disconnected from ${deviceName}`);
+        return;
+      }
+      const attempt = reconnectAttemptsRef.current + 1;
+      if (attempt > 5) {
+        setStatus(`Disconnected from ${deviceName} (auto-reconnect stopped after 5 tries)`);
+        return;
+      }
+      reconnectAttemptsRef.current = attempt;
+      const delayMs = Math.min(10000, attempt * 2000);
+      setStatus(`Connection dropped — reconnecting to ${deviceName} (${attempt}/5) in ${delayMs / 1000}s…`);
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = setTimeout(() => {
+        if (manualDisconnectRef.current) return;
+        connectToDevice(device).catch(() => {
+          // Next retry or final state handled on disconnect
+        });
+      }, delayMs);
     });
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, step: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${step} timed out after ${ms / 1000}s`)), ms);
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
 
     // Try GATT connection first for reliable probe status notifications
     try {
       setStatus(`Connecting to ${deviceName}…`);
-      const server = await device.gatt.connect();
+      const server = await withTimeout<any>(device.gatt.connect(), 8000, 'GATT connect');
       setStatus(`Discovering Combustion service on ${deviceName}…`);
-      const service = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
-      setStatus(`Subscribing to probe readings…`);
-      const characteristic = await service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
+      const service = await withTimeout<any>(
+        server.getPrimaryService(COMBUSTION_SERVICE_UUID),
+        8000,
+        'Service discovery'
+      );
+      setStatus(`Getting probe characteristic…`);
+      const characteristic = await withTimeout<any>(
+        service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID),
+        8000,
+        'Get characteristic'
+      );
       bleCharRef.current = characteristic;
 
       const handleValue = (value: DataView | undefined, fromNotify: boolean) => {
@@ -307,18 +378,32 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
       // Read initial value BEFORE startNotifications to avoid GATT "operation in progress" errors
       let readErrMsg: string | null = null;
+      setStatus(`Reading initial temps from ${deviceName}…`);
       try {
-        const initial: DataView = await characteristic.readValue();
+        const initial: DataView = await withTimeout<DataView>(
+          characteristic.readValue(),
+          5000,
+          'Initial read'
+        );
         handleValue(initial, false);
       } catch (e: any) {
         readErrMsg = e?.message || String(e);
       }
 
       lastNotifyAtRef.current = 0;
-      await characteristic.startNotifications();
+      setStatus(`Enabling live notifications…`);
+      let notifyErrMsg: string | null = null;
+      try {
+        await withTimeout(characteristic.startNotifications(), 5000, 'Start notifications');
+      } catch (ne: any) {
+        notifyErrMsg = ne?.message || String(ne);
+      }
+      reconnectAttemptsRef.current = 0;
       setSource('ble');
 
-      if (readErrMsg) {
+      if (notifyErrMsg) {
+        setStatus(`Connected: ${deviceName} — polling (${notifyErrMsg})`);
+      } else if (readErrMsg) {
         setStatus(`Connected: ${deviceName} — waiting for notify (read: ${readErrMsg})`);
       }
 
@@ -326,7 +411,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       blePollRef.current = setInterval(async () => {
         if (Date.now() - lastNotifyAtRef.current < 4000) return;
         try {
-          const val: DataView = await characteristic.readValue();
+          const val: DataView = await withTimeout<DataView>(
+            characteristic.readValue(),
+            4000,
+            'Poll read'
+          );
           handleValue(val, false);
         } catch (pollErr: any) {
           setStatus(`Connected: ${deviceName} — waiting for probe (${pollErr?.message || 'busy'})`);
@@ -345,6 +434,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const handleReconnectBle = async () => {
     if (!rememberedDevice) return;
+    manualDisconnectRef.current = false;
+    reconnectAttemptsRef.current = 0;
     setError(null);
     setRelayError(null);
     requestTimerNotificationPermission();
@@ -364,6 +455,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   };
 
   const handleConnectBle = async () => {
+    manualDisconnectRef.current = false;
+    reconnectAttemptsRef.current = 0;
     setError(null);
     setRelayError(null);
     if (!bleSupported) {
@@ -378,32 +471,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setRelayCount(0);
     setPacketCount(0);
     setLastUpdatedAt(null);
+    setLastRssi(null);
 
     try {
-      setStatus('Scanning for Combustion Probes (hiding Display/Booster)…');
+      setStatus(
+        includeMeatNet
+          ? 'Scanning all MeatNet devices (Probe / Display / Booster)…'
+          : 'Scanning for Combustion Probes (hiding Display/Booster)…'
+      );
       const nav = navigator as any;
       let device: any;
-      try {
-        // Filter strictly to Product Type 0x01 (Predictive Probe) so Display (0x02) and Booster (0x03) are excluded.
-        device = await nav.bluetooth.requestDevice({
-          filters: [
-            {
-              manufacturerData: [
-                {
-                  companyIdentifier: COMBUSTION_COMPANY_ID,
-                  dataPrefix: new Uint8Array([COMBUSTION_PRODUCT_PROBE]),
-                },
-              ],
-            },
-          ],
-          optionalServices: [COMBUSTION_SERVICE_UUID],
-        });
-      } catch (filterErr: any) {
-        // If user cancelled or browser rejected dataPrefix filter, surface cancel or fall back gracefully
-        if (filterErr?.name === 'NotFoundError') {
-          throw filterErr;
-        }
-        setStatus('Opening Bluetooth picker (all Combustion devices)…');
+      if (includeMeatNet) {
         device = await nav.bluetooth.requestDevice({
           filters: [
             { services: [COMBUSTION_SERVICE_UUID] },
@@ -411,6 +489,36 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           ],
           optionalServices: [COMBUSTION_SERVICE_UUID],
         });
+      } else {
+        try {
+          // Filter strictly to Product Type 0x01 (Predictive Probe) so Display (0x02) and Booster (0x03) are excluded.
+          device = await nav.bluetooth.requestDevice({
+            filters: [
+              {
+                manufacturerData: [
+                  {
+                    companyIdentifier: COMBUSTION_COMPANY_ID,
+                    dataPrefix: new Uint8Array([COMBUSTION_PRODUCT_PROBE]),
+                  },
+                ],
+              },
+            ],
+            optionalServices: [COMBUSTION_SERVICE_UUID],
+          });
+        } catch (filterErr: any) {
+          // If user cancelled or browser rejected dataPrefix filter, surface cancel or fall back gracefully
+          if (filterErr?.name === 'NotFoundError') {
+            throw filterErr;
+          }
+          setStatus('Opening Bluetooth picker (all Combustion devices)…');
+          device = await nav.bluetooth.requestDevice({
+            filters: [
+              { services: [COMBUSTION_SERVICE_UUID] },
+              { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
+            ],
+            optionalServices: [COMBUSTION_SERVICE_UUID],
+          });
+        }
       }
 
       await connectToDevice(device);
@@ -427,6 +535,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   };
 
   const handleDisconnect = () => {
+    manualDisconnectRef.current = true;
     streamAbortRef.current = true;
     cleanupBle();
     setSource('idle');
@@ -455,6 +564,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       if (wasRelaying && probeIdToClear) {
         api.ingestCombustionLive({ probe_id: probeIdToClear, action: 'clear' }).catch(() => {});
       }
+      manualDisconnectRef.current = true;
       streamAbortRef.current = true;
       cleanupBle();
       setSource('idle');
@@ -471,24 +581,116 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   };
 
-  const sparkline = useMemo(() => {
+  const liveChart = useMemo(() => {
     if (samples.length < 2) return null;
-    const w = 260;
-    const h = 54;
-    const cores = samples.map((s) => s.coreC);
-    const min = Math.min(...cores) - 2;
-    const max = Math.max(...cores, targetC ?? -Infinity) + 2;
-    const range = Math.max(1, max - min);
-    const pts = samples
-      .map((s, i) => {
-        const x = (i / (samples.length - 1)) * w;
-        const y = h - ((s.coreC - min) / range) * h;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-    const targetY = targetC != null ? h - ((targetC - min) / range) * h : null;
-    return { w, h, pts, targetY };
-  }, [samples, targetC]);
+    const baseTs = samples[0].timestampSec;
+    const toUnit = (c: number | null | undefined) =>
+      c == null || !Number.isFinite(c)
+        ? null
+        : Math.round((tempUnit === 'f' ? (c * 9) / 5 + 32 : c) * 10) / 10;
+
+    const labels = samples.map((s) => {
+      const elapsed = Math.max(0, Math.round(s.timestampSec - baseTs));
+      const m = Math.floor(elapsed / 60);
+      const sec = elapsed % 60;
+      return `${m}:${sec.toString().padStart(2, '0')}`;
+    });
+
+    const datasets: any[] = [
+      {
+        label: `Core (°${tempUnit.toUpperCase()})`,
+        data: samples.map((s) => toUnit(s.coreC)),
+        borderColor: '#f59e0b',
+        backgroundColor: 'rgba(245, 158, 11, 0.12)',
+        borderWidth: 2.5,
+        pointRadius: 0,
+        tension: 0.25,
+      },
+      {
+        label: `Surface (°${tempUnit.toUpperCase()})`,
+        data: samples.map((s) => toUnit(s.surfaceC)),
+        borderColor: '#ef4444',
+        backgroundColor: 'rgba(239, 68, 68, 0.08)',
+        borderWidth: 1.8,
+        borderDash: [4, 3],
+        pointRadius: 0,
+        tension: 0.25,
+      },
+      {
+        label: `Ambient (°${tempUnit.toUpperCase()})`,
+        data: samples.map((s) => toUnit(s.ambientC)),
+        borderColor: '#3b82f6',
+        backgroundColor: 'rgba(59, 130, 246, 0.08)',
+        borderWidth: 1.8,
+        pointRadius: 0,
+        tension: 0.25,
+      },
+    ];
+
+    if (showAllSensors) {
+      const sensorColors = ['#f97316', '#fb923c', '#eab308', '#a3e635', '#22c55e', '#14b8a6', '#06b6d4', '#818cf8'];
+      for (let i = 0; i < 8; i++) {
+        const series = samples.map((s) => toUnit(s.rawSensorsC?.[i] ?? null));
+        if (series.some((v) => v != null)) {
+          datasets.push({
+            label: `T${i + 1}`,
+            data: series,
+            borderColor: sensorColors[i],
+            backgroundColor: 'transparent',
+            borderWidth: 1.1,
+            borderDash: [2, 2],
+            pointRadius: 0,
+            tension: 0.25,
+          });
+        }
+      }
+    }
+
+    if (targetC != null) {
+      const targetVal = toUnit(targetC);
+      datasets.push({
+        label: `Pull Target (${targetVal}°${tempUnit.toUpperCase()})`,
+        data: samples.map(() => targetVal),
+        borderColor: '#10b981',
+        borderWidth: 1.5,
+        borderDash: [6, 4],
+        pointRadius: 0,
+        tension: 0,
+      });
+    }
+
+    const options: any = {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: {
+          position: 'top',
+          labels: { color: '#94a3b8', boxWidth: 12, font: { size: 11 } },
+        },
+        tooltip: {
+          backgroundColor: 'rgba(15, 23, 42, 0.92)',
+          titleColor: '#f8fafc',
+          bodyColor: '#e2e8f0',
+          borderColor: 'rgba(148, 163, 184, 0.2)',
+          borderWidth: 1,
+        },
+      },
+      scales: {
+        x: {
+          ticks: { color: '#94a3b8', maxTicksLimit: 8, font: { size: 10 } },
+          grid: { color: 'rgba(148, 163, 184, 0.08)' },
+        },
+        y: {
+          ticks: { color: '#94a3b8', font: { size: 10 } },
+          grid: { color: 'rgba(148, 163, 184, 0.1)' },
+        },
+      },
+    };
+
+    return { data: { labels, datasets }, options };
+  }, [samples, targetC, tempUnit, showAllSensors]);
 
   const relaySnippet = `curl -X POST "${window.location.origin}${document.querySelector('meta[name="app-base"]')?.getAttribute('content') || ''}/api/v1/combustion/live" \\
   -H "Authorization: Bearer YOUR_API_TOKEN" \\
@@ -543,6 +745,26 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               >
                 <Bluetooth size={14} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  fontSize: '0.74rem',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+                title="Include Combustion Display and Booster (MeatNet) nodes in the Bluetooth picker. Note: Chrome's native picker does not let web pages sort by signal strength."
+              >
+                <input
+                  id="probe-meatnet-toggle"
+                  type="checkbox"
+                  checked={includeMeatNet}
+                  onChange={(e) => setIncludeMeatNet(e.target.checked)}
+                />
+                MeatNet
+              </label>
               <button
                 type="button"
                 id="probe-connect-stream-btn"
@@ -610,28 +832,45 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           {lastUpdatedAt && (
             <span>· Last update {new Date(lastUpdatedAt).toLocaleTimeString()}</span>
           )}
+          {lastRssi != null && (() => {
+            const label =
+              lastRssi >= -60
+                ? 'Excellent'
+                : lastRssi >= -70
+                  ? 'Good'
+                  : lastRssi >= -80
+                    ? 'Fair'
+                    : 'Weak';
+            const color =
+              lastRssi >= -70 ? '#10b981' : lastRssi >= -80 ? '#f59e0b' : '#ef4444';
+            return (
+              <span title={`${lastRssi} dBm`} style={{ color }}>
+                · Signal: {label}
+              </span>
+            );
+          })()}
         </div>
       )}
 
       {(latest || source !== 'idle') && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(95px, 1fr))', gap: '0.5rem' }}>
-          <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>CORE</div>
-            <div id="live-probe-core-temp" style={{ fontSize: '1.15rem', fontWeight: 800, color: alertFired ? 'var(--success)' : 'var(--accent)' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.6rem' }}>
+          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10, border: '1px solid rgba(245,158,11,0.35)' }}>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>CORE</div>
+            <div id="live-probe-core-temp" style={{ fontSize: '1.45rem', fontWeight: 800, color: alertFired ? 'var(--success)' : '#f59e0b', marginTop: 2 }}>
               {formatTemp(latest?.coreC, tempUnit)}
             </div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>SURFACE</div>
-            <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>{formatTemp(latest?.surfaceC, tempUnit)}</div>
+          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>SURFACE</div>
+            <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#ef4444', marginTop: 2 }}>{formatTemp(latest?.surfaceC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>AMBIENT</div>
-            <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
+          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>AMBIENT</div>
+            <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#3b82f6', marginTop: 2 }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>ETA (PROBE)</div>
-            <div id="live-probe-prediction" style={{ fontSize: '0.98rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)' }}>
+          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>ETA (PROBE)</div>
+            <div id="live-probe-prediction" style={{ fontSize: '1.05rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4 }}>
               {latest?.prediction?.secondsRemaining != null
                 ? formatPredictionDuration(latest.prediction.secondsRemaining)
                 : latest?.prediction?.stateLabel || '—'}
@@ -643,8 +882,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               </div>
             )}
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3 }}>
+          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.04em' }}>
               <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
             </div>
             <input
@@ -656,32 +895,43 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 setTargetInput(e.target.value);
                 setAlertFired(false);
               }}
-              style={{ padding: '0.15rem 0.35rem', fontSize: '0.88rem', width: '100%', marginTop: 2 }}
+              style={{ padding: '0.25rem 0.45rem', fontSize: '0.95rem', width: '100%', marginTop: 4 }}
             />
           </div>
         </div>
       )}
 
-      {sparkline && (
-        <svg viewBox={`0 0 ${sparkline.w} ${sparkline.h}`} style={{ width: '100%', height: 56, overflow: 'visible' }}>
-          {sparkline.targetY != null && (
-            <line
-              x1={0}
-              x2={sparkline.w}
-              y1={sparkline.targetY}
-              y2={sparkline.targetY}
-              stroke="#10b981"
-              strokeDasharray="4 3"
-              strokeWidth={1.2}
-            />
-          )}
-          <polyline
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth={2}
-            points={sparkline.pts}
-          />
-        </svg>
+      {showAllSensors && latest?.rawSensorsC && latest.rawSensorsC.length > 0 && (
+        <div
+          id="live-probe-all-sensors"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(72px, 1fr))',
+            gap: '0.35rem',
+          }}
+        >
+          {latest.rawSensorsC.map((val, i) => (
+            <div
+              key={i}
+              style={{
+                background: 'var(--bg-input)',
+                padding: '0.3rem 0.45rem',
+                borderRadius: 6,
+                textAlign: 'center',
+                fontSize: '0.75rem',
+              }}
+            >
+              <div style={{ fontSize: '0.64rem', color: 'var(--text-muted)' }}>T{i + 1}</div>
+              <div style={{ fontWeight: 700 }}>{formatTemp(val, tempUnit)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {liveChart && (
+        <div style={{ height: 240, background: 'var(--bg-input)', borderRadius: 10, padding: '0.6rem 0.75rem' }}>
+          <Line data={liveChart.data} options={liveChart.options} />
+        </div>
       )}
 
       {(samples.length > 0 || source !== 'idle') && (

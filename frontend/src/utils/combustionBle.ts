@@ -17,6 +17,7 @@ export interface LiveProbeSample {
   targetC?: number | null;
   probeId?: string;
   prediction?: CombustionPrediction | null;
+  rawSensorsC?: number[] | null;
 }
 
 export const COMBUSTION_COMPANY_ID = 0x09c7;
@@ -178,6 +179,7 @@ export function decodeCombustionStatusPayload(
         ambientC: Number.isFinite(ambientC) && ambientC > -19 && ambientC < 400 ? ambientC : null,
         probeId,
         prediction,
+        rawSensorsC: sensors,
       };
     }
   }
@@ -189,19 +191,23 @@ export function isWebBluetoothSupported(): boolean {
 }
 
 export function readingsToCombustionCsv(samples: LiveProbeSample[]): string {
+  const header =
+    'Timestamp,SessionID,SequenceNumber,T1,T2,T3,T4,T5,T6,T7,T8,VirtualCoreTemperature,VirtualSurfaceTemperature,VirtualAmbientTemperature';
   if (samples.length === 0) {
-    return 'Timestamp,SessionID,SequenceNumber,VirtualCoreTemperature,VirtualSurfaceTemperature,VirtualAmbientTemperature\n';
+    return `${header}\n`;
   }
   const baseTs = samples[0].timestampSec;
-  const lines = [
-    'Timestamp,SessionID,SequenceNumber,VirtualCoreTemperature,VirtualSurfaceTemperature,VirtualAmbientTemperature',
-  ];
+  const lines = [header];
   samples.forEach((s, idx) => {
     const rel = Math.max(0, s.timestampSec - baseTs).toFixed(1);
+    const rawCols = Array.from({ length: 8 }, (_, i) => {
+      const v = s.rawSensorsC?.[i];
+      return v != null && Number.isFinite(v) ? v.toFixed(2) : '';
+    });
     const core = s.coreC.toFixed(2);
     const surface = s.surfaceC != null ? s.surfaceC.toFixed(2) : '';
     const ambient = s.ambientC != null ? s.ambientC.toFixed(2) : '';
-    lines.push(`${rel},live,${idx},${core},${surface},${ambient}`);
+    lines.push(`${rel},live,${idx},${rawCols.join(',')},${core},${surface},${ambient}`);
   });
   return `${lines.join('\n')}\n`;
 }

@@ -24,7 +24,6 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
   const [autoMatchReason, setAutoMatchReason] = useState<string | null>(null);
   const [mealPlanItems, setMealPlanItems] = useState<MealPlanItem[]>([]);
   const [userPickedRecipe, setUserPickedRecipe] = useState(false);
-  const [mode, setMode] = useState<'both' | 'cook_log' | 'recipe'>('both');
   const [rating, setRating] = useState<number | null>(5);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -107,16 +106,10 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
       const file = new File([csvText], filename || 'combustion.csv', { type: 'text/csv' });
       const uploadedUrl = await api.uploadFile(file);
 
-      if (mode === 'both' || mode === 'recipe') {
-        const full = await api.getRecipe(selectedRecipeId);
-        await api.updateRecipe(selectedRecipeId, { ...full, combustion_csv: uploadedUrl });
-      }
-      if (mode === 'both' || mode === 'cook_log') {
-        await api.addCookLog(selectedRecipeId, rating, note, {
-          combustion_csv: uploadedUrl,
-          ...(metrics || {}),
-        });
-      }
+      await api.addCookLog(selectedRecipeId, rating, note, {
+        combustion_csv: uploadedUrl,
+        ...(metrics || {}),
+      });
       onAttached(selectedRecipeId);
     } catch (err: any) {
       setError(err.message || 'Failed to attach CSV');
@@ -219,51 +212,30 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
           </select>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-          {(
-            [
-              ['both', 'Recipe + Cook Log'],
-              ['cook_log', 'Cook Log Only'],
-              ['recipe', 'Recipe Chart Only'],
-            ] as const
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              className={`btn btn-sm ${mode === val ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setMode(val)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {(mode === 'both' || mode === 'cook_log') && (
-          <div style={{ display: 'grid', gap: '0.45rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginRight: '0.35rem' }}>Rating:</span>
-              {[1, 2, 3, 4, 5].map((star) => (
-                <button
-                  key={star}
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ padding: '0.15rem', color: (rating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)' }}
-                  onClick={() => setRating(star)}
-                >
-                  <Star size={16} fill={(rating ?? 0) >= star ? '#f59e0b' : 'transparent'} />
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              className="input"
-              placeholder="Optional cook note (e.g. pulled at 49°C, rested 10m)"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              style={{ fontSize: '0.85rem' }}
-            />
+        <div style={{ display: 'grid', gap: '0.45rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginRight: '0.35rem' }}>Rating:</span>
+            {[1, 2, 3, 4, 5].map((star) => (
+              <button
+                key={star}
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '0.15rem', color: (rating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)' }}
+                onClick={() => setRating(star)}
+              >
+                <Star size={16} fill={(rating ?? 0) >= star ? '#f59e0b' : 'transparent'} />
+              </button>
+            ))}
           </div>
-        )}
+          <input
+            type="text"
+            className="input"
+            placeholder="Optional cook note (e.g. pulled at 49°C, rested 10m)"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            style={{ fontSize: '0.85rem' }}
+          />
+        </div>
 
         {error && (
           <div style={{ fontSize: '0.82rem', color: 'var(--danger)' }}>{error}</div>

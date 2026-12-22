@@ -32,6 +32,7 @@ interface CombustionChartProps {
   previousCsvUrl?: string | null;
   cookLogs?: CookLogEntry[];
   onApplyCookTime?: (cookTimeText: string) => void | Promise<void>;
+  showAllSensors?: boolean;
 }
 
 export interface ExtractedCookMetrics {
@@ -71,6 +72,7 @@ interface ParsedCombustionData {
   coreC: (number | null)[];
   surfaceC: (number | null)[];
   ambientC: (number | null)[];
+  rawSensorsC: (number | null)[][];
 }
 
 interface CombustionPhaseSummary {
@@ -136,11 +138,17 @@ function parseCombustionCsv(csvText: string): ParsedCombustionData {
   const toNum = (val: any): number | null =>
     val === undefined || val === null || val === '' || isNaN(Number(val)) ? null : Number(val);
 
+  const rawSensorsC: (number | null)[][] = Array.from({ length: 8 }, (_, idx) => {
+    const col = `T${idx + 1}`;
+    return rows.map((r) => toNum(r[col]));
+  });
+
   return {
     timestampsSec: rows.map((r) => parseFloat(r['Timestamp']) || 0),
     coreC: rows.map((r) => toNum(r['VirtualCoreTemperature'])),
     surfaceC: rows.map((r) => toNum(r['VirtualSurfaceTemperature'])),
     ambientC: rows.map((r) => toNum(r['VirtualAmbientTemperature'])),
+    rawSensorsC,
   };
 }
 
@@ -392,6 +400,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
   previousCsvUrl,
   cookLogs,
   onApplyCookTime,
+  showAllSensors = false,
 }) => {
   const [rawData, setRawData] = useState<ParsedCombustionData | null>(null);
   const [compareData, setCompareData] = useState<{ name: string; data: ParsedCombustionData } | null>(null);
@@ -525,6 +534,26 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         yAxisID: 'y',
       },
     ];
+
+    if (showAllSensors && rawData.rawSensorsC) {
+      const sensorColors = ['#f97316', '#fb923c', '#eab308', '#a3e635', '#22c55e', '#14b8a6', '#06b6d4', '#818cf8'];
+      rawData.rawSensorsC.forEach((series, i) => {
+        const sliced = series.slice(sliceStart, endExcl);
+        if (sliced.some((v) => v != null)) {
+          datasets.push({
+            label: `T${i + 1}`,
+            data: sliced.map(convertTemp),
+            borderColor: sensorColors[i],
+            backgroundColor: 'transparent',
+            tension: 0.2,
+            pointRadius: 0,
+            borderWidth: 1.1,
+            borderDash: [2, 2],
+            yAxisID: 'y',
+          });
+        }
+      });
+    }
 
     if (showRateOfRise) {
       const rates = computeRatePerMin(tsSlice, coreCSlice, tempUnit);

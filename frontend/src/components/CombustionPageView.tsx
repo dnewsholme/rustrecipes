@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowLeft, ExternalLink, Link2, Upload } from 'lucide-react';
+import { Activity, ArrowLeft, ExternalLink, Link2, Trash2, Upload } from 'lucide-react';
 import type { Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveMediaUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
@@ -8,6 +8,72 @@ import { showToast } from './Toast';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
 );
+
+interface RecipePickerProps {
+  id?: string;
+  recipes: Recipe[];
+  value: string;
+  onChange: (id: string) => void;
+  placeholder?: string;
+  maxWidth?: number;
+}
+
+const RecipePicker: React.FC<RecipePickerProps> = ({
+  id,
+  recipes,
+  value,
+  onChange,
+  placeholder = 'Search recipes…',
+  maxWidth = 280,
+}) => {
+  const [query, setQuery] = useState('');
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return recipes;
+    return recipes.filter((r) => r.title.toLowerCase().includes(q));
+  }, [recipes, query]);
+
+  return (
+    <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+      <input
+        type="search"
+        className="input"
+        placeholder={placeholder}
+        value={query}
+        onChange={(e) => {
+          const next = e.target.value;
+          setQuery(next);
+          const q = next.trim().toLowerCase();
+          if (q) {
+            const firstMatch = recipes.find((r) => r.title.toLowerCase().includes(q));
+            if (firstMatch) onChange(firstMatch.id);
+          }
+        }}
+        style={{ width: 150, fontSize: '0.8rem', padding: '0.22rem 0.45rem' }}
+      />
+      <select
+        id={id}
+        className="input"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ maxWidth, fontSize: '0.82rem', padding: '0.22rem 0.45rem' }}
+      >
+        {!value && <option value="">Choose recipe…</option>}
+        {filtered.length === 0 ? (
+          <option value="" disabled>
+            No matching recipes
+          </option>
+        ) : (
+          filtered.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.title}
+            </option>
+          ))
+        )}
+      </select>
+    </div>
+  );
+};
 
 interface CombustionPageViewProps {
   recipes: Recipe[];
@@ -25,10 +91,14 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
   );
+  const [showAllSensors, setShowAllSensors] = useState<boolean>(() =>
+    typeof localStorage !== 'undefined' && localStorage.getItem('combustion_advanced_sensors') === 'true'
+  );
   const [targetRecipeId, setTargetRecipeId] = useState<string>(recipes[0]?.id || '');
   const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -89,6 +159,20 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
     }
   };
 
+  const handleDeleteCook = async (entry: RecentCookLogEntry) => {
+    if (!window.confirm(`Delete this cook history entry from "${entry.recipe_title}"?`)) {
+      return;
+    }
+    try {
+      await api.deleteCookLog(entry.recipe_id, entry.id);
+      setHistory((prev) => prev.filter((x) => x.id !== entry.id));
+      if (expandedChartId === entry.id) setExpandedChartId(null);
+      showToast('Cook history deleted.');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to delete cook history', { kind: 'error' });
+    }
+  };
+
   return (
     <div id="combustion-page-view" className="container" style={{ maxWidth: 960, padding: '1rem 1rem 3rem' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
@@ -103,6 +187,36 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.3rem',
+              fontSize: '0.78rem',
+              color: 'var(--text-secondary)',
+              cursor: 'pointer',
+              userSelect: 'none',
+              padding: '0.2rem 0.45rem',
+              borderRadius: 6,
+              border: '1px solid var(--border)',
+              background: showAllSensors ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+            }}
+            title="Show all 8 individual probe sensors (T1–T8) in live view and cook history charts"
+          >
+            <input
+              id="combustion-advanced-toggle"
+              type="checkbox"
+              checked={showAllSensors}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setShowAllSensors(next);
+                try {
+                  localStorage.setItem('combustion_advanced_sensors', String(next));
+                } catch {}
+              }}
+            />
+            Advanced (All Sensors)
+          </label>
           <div style={{ display: 'inline-flex', borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)' }}>
             {(['c', 'f'] as const).map((u) => (
               <button
@@ -139,7 +253,28 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         </div>
       </div>
 
+      {/* Tabs */}
+      <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.6rem' }}>
+        <button
+          type="button"
+          id="combustion-tab-live"
+          className={`btn btn-sm ${activeTab === 'live' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setActiveTab('live')}
+        >
+          Live Probe
+        </button>
+        <button
+          type="button"
+          id="combustion-tab-history"
+          className={`btn btn-sm ${activeTab === 'history' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setActiveTab('history')}
+        >
+          Cook Histories ({probeHistory.length})
+        </button>
+      </div>
+
       {/* Live Probe & Relay Config */}
+      {activeTab === 'live' && (
       <div className="card" style={{ padding: '1rem 1.25rem', marginBottom: '1.25rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.75rem' }}>
           <div>
@@ -148,32 +283,30 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
               Connect via Bluetooth (and optionally relay to other devices) or watch a live stream.
             </div>
           </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem', flexWrap: 'wrap' }}>
             <span style={{ color: 'var(--text-secondary)' }}>Save cooks to:</span>
-            <select
+            <RecipePicker
               id="combustion-target-recipe-select"
-              className="input"
+              recipes={recipes}
               value={targetRecipeId}
-              onChange={(e) => setTargetRecipeId(e.target.value)}
-              style={{ maxWidth: 260, fontSize: '0.84rem', padding: '0.25rem 0.5rem' }}
-            >
-              {recipes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.title}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setTargetRecipeId}
+              placeholder="Filter recipes…"
+              maxWidth={260}
+            />
+          </div>
         </div>
 
         <LiveProbePanel
           recipeId={targetRecipeId}
           tempUnit={tempUnit}
+          showAllSensors={showAllSensors}
           onSaved={loadHistory}
         />
       </div>
+      )}
 
       {/* Combustion Cook Histories */}
+      {activeTab === 'history' && (
       <div className="card" style={{ padding: '1rem 1.25rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
           <h3 style={{ margin: 0, fontSize: '1.02rem' }}>
@@ -254,27 +387,31 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                         CSV
                       </a>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      title="Delete cook history entry"
+                      aria-label="Delete cook history entry"
+                      style={{ color: 'var(--danger, #ef4444)', padding: '0.25rem 0.4rem' }}
+                      onClick={() => handleDeleteCook(entry)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
                 </div>
 
                 {/* Associate / copy cook history to another recipe */}
                 <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap', fontSize: '0.78rem' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Associate with recipe:</span>
-                  <select
-                    className="input"
+                  <RecipePicker
+                    recipes={recipes}
                     value={reassignTargets[entry.id] || ''}
-                    onChange={(e) =>
-                      setReassignTargets((prev) => ({ ...prev, [entry.id]: e.target.value }))
+                    onChange={(id) =>
+                      setReassignTargets((prev) => ({ ...prev, [entry.id]: id }))
                     }
-                    style={{ maxWidth: 240, fontSize: '0.78rem', padding: '0.2rem 0.45rem' }}
-                  >
-                    <option value="">Choose recipe…</option>
-                    {recipes.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.title}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Search recipe…"
+                    maxWidth={240}
+                  />
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -298,6 +435,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                         csvUrl={entry.combustion_csv}
                         tempUnit={tempUnit}
                         recipeTitle={entry.recipe_title}
+                        showAllSensors={showAllSensors}
                       />
                     </React.Suspense>
                   </div>
@@ -307,6 +445,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
           </ul>
         )}
       </div>
+      )}
     </div>
   );
 };
