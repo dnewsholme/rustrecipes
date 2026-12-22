@@ -1212,7 +1212,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         Some(_) => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?1 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email 
+                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?1 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.is_public = 1 OR r.owner_id = ?1 OR EXISTS (SELECT 1 FROM recipe_user_shares WHERE recipe_id = r.id AND shared_with_user_id = ?1)",
@@ -1220,7 +1220,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         None => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email 
+                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.is_public = 1",
@@ -1240,6 +1240,10 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         let is_public_int: i32 = row.get(15)?;
         let favorite_int: i32 = row.get(13)?;
         let owner_email: Option<String> = row.get(16)?;
+        let nutrition_json: Option<String> = row.get(17).unwrap_or(None);
+        let nutrition = nutrition_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<crate::models::NutritionInfo>(s).ok());
 
         let recipe = Recipe {
             id: row.get(0)?,
@@ -1260,6 +1264,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
             owner_id: row.get(14)?,
             is_public: is_public_int != 0,
             owner_email,
+            nutrition,
             ..Default::default()
         };
 

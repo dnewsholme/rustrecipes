@@ -613,7 +613,7 @@ async fn list_recipes(
     let user_id = user.map(|u| u.id);
     let ver = storage::recipes_version();
     let etag_raw = format!(
-        "W/\"rv{ver}-u{}-q{}-t{}-f{:?}-o{:?}-l{:?}\"",
+        "W/\"rv{ver}-n1-u{}-q{}-t{}-f{:?}-o{:?}-l{:?}\"",
         user_id.as_deref().unwrap_or("anon"),
         query.q.as_deref().unwrap_or(""),
         query.tag.as_deref().unwrap_or(""),
