@@ -4,9 +4,16 @@
 |---|---:|---:|---:|---:|---:|
 | **Gitleaks** (Secrets) | 0 | 0 | 0 | 0 | 0 |
 | **Semgrep CE** (SAST) | 0 | 0 | 0 | 0 | 0 |
-| **Trivy** (Dependencies) | 0 | 0 | 0 | 0 | 0 |
+| **Trivy** (Dependencies) | 0 | 1 | 0 | 0 | 1 |
 | **Trivy** (Misconfigurations) | 0 | 0 | 0 | 0 | 0 |
 | **cargo-audit** (RustSec) | 0 | 0 | 0 | 0 | 0 |
-| **Total** | 0 | 0 | 0 | 0 | 0 |
+| **Total** | 0 | 1 | 0 | 0 | 1 |
 
-No security findings or vulnerabilities detected across all scanners.
+<details open>
+<summary><strong>Trivy Dependency Vulnerabilities (CVEs)</strong> (1)</summary>
+
+| Severity | Target | CVE / ID | Package | Installed | Fixed |
+| --- | --- | --- | --- | --- | --- |
+| **HIGH** | `frontend/package-lock.json` | `CVE-2026-127056` | `papaparse` | `5.7.0` | `5.7.1` |
+
+</details>
