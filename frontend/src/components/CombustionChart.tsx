@@ -475,9 +475,14 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
     ];
 
     if (showRateOfRise) {
+      const rates = computeRatePerMin(tsSlice, coreCSlice, tempUnit);
+      const cookStartOrig = annotations?.cookStartIdx ?? 0;
+      const maskedRates = rates.map((val, idx) =>
+        sliceStart + idx < cookStartOrig ? null : val
+      );
       datasets.push({
         label: `Rate (°${tempUnit.toUpperCase()}/min)`,
-        data: computeRatePerMin(tsSlice, coreCSlice, tempUnit),
+        data: maskedRates,
         borderColor: '#10b981',
         backgroundColor: 'transparent',
         borderDash: [4, 3],
