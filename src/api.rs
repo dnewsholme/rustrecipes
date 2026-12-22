@@ -153,6 +153,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
             axum::routing::put(admin_update_job).post(admin_update_job),
         )
         .route("/admin/jobs/{id}/run", post(admin_run_job))
+        .route("/admin/jobs/{id}/logs", get(admin_get_job_logs))
         .route("/admin/oauth/clients", get(admin_list_oauth_clients))
         .route(
             "/admin/oauth/clients/{id}",
@@ -2511,6 +2512,27 @@ pub async fn admin_run_job(
         .await?
         .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!(updated)))
+}
+
+#[derive(Deserialize)]
+pub struct JobLogsQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_get_job_logs(
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Query(query): Query<JobLogsQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let job_id = id.clone();
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let logs = blocking(move || crate::jobs::list_job_logs(&job_id, limit))
+        .await?
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "job_id": id, "logs": logs })))
 }
 
 #[derive(Deserialize)]
@@ -6515,6 +6537,27 @@ mod tests {
         assert_eq!(run_res.status(), StatusCode::OK);
         let run_body = json_body(run_res).await;
         assert_eq!(run_body["last_status"], "ok");
+
+        // Fetch logs for the job run
+        let logs_req = Request::builder()
+            .method("GET")
+            .uri("/admin/jobs/sqlite_backup/logs?limit=10")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let logs_res = app.clone().oneshot(logs_req).await.unwrap();
+        assert_eq!(logs_res.status(), StatusCode::OK);
+        let logs_body = json_body(logs_res).await;
+        assert_eq!(logs_body["job_id"], "sqlite_backup");
+        let logs = logs_body["logs"].as_array().expect("logs array");
+        assert!(!logs.is_empty());
+        assert_eq!(logs[0]["status"], "ok");
+        assert!(
+            logs[0]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Created backup")
+        );
 
         // Restore default 24h enabled state
         let reset_req = Request::builder()

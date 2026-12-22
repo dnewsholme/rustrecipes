@@ -34,6 +34,7 @@ import type {
   BackupFileInfo,
   LogEntry,
   ScheduledJob,
+  ScheduledJobLogEntry,
   User,
 } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -148,6 +149,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [savingJobId, setSavingJobId] = useState<string | null>(null);
   const [jobSearch, setJobSearch] = useState('');
   const [jobDurations, setJobDurations] = useState<Record<string, number>>({});
+  const [expandedJobLogs, setExpandedJobLogs] = useState<Record<string, boolean>>({});
+  const [jobLogs, setJobLogs] = useState<Record<string, ScheduledJobLogEntry[]>>({});
+  const [loadingJobLogs, setLoadingJobLogs] = useState<Record<string, boolean>>({});
+
+  const loadJobLogs = useCallback(async (jobId: string) => {
+    setLoadingJobLogs((prev) => ({ ...prev, [jobId]: true }));
+    try {
+      const entries = await api.getAdminJobLogs(jobId, 50);
+      setJobLogs((prev) => ({ ...prev, [jobId]: entries }));
+    } catch (e: any) {
+      showNotice('err', e.message || `Failed to load logs for ${jobId}`);
+    } finally {
+      setLoadingJobLogs((prev) => ({ ...prev, [jobId]: false }));
+    }
+  }, []);
 
   const showNotice = (type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
@@ -2416,30 +2432,53 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         {job.description}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      id={`run-job-${job.id}-btn`}
-                      className="btn btn-primary btn-sm"
-                      style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-                      disabled={runningJobId === job.id}
-                      onClick={async () => {
-                        setRunningJobId(job.id);
-                        const started = performance.now();
-                        try {
-                          await api.runAdminJob(job.id);
-                          const elapsedMs = Math.round(performance.now() - started);
-                          setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
-                          showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
-                          loadJobs();
-                        } catch (e: any) {
-                          showNotice('err', e.message || 'Job failed');
-                        } finally {
-                          setRunningJobId(null);
-                        }
-                      }}
-                    >
-                      <Play size={14} /> {runningJobId === job.id ? 'Running...' : 'Run Now'}
-                    </button>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        id={`logs-job-${job.id}-btn`}
+                        className="btn btn-secondary btn-sm"
+                        style={{ whiteSpace: 'nowrap' }}
+                        onClick={() => {
+                          const nextOpen = !expandedJobLogs[job.id];
+                          setExpandedJobLogs((prev) => ({ ...prev, [job.id]: nextOpen }));
+                          if (nextOpen) {
+                            loadJobLogs(job.id);
+                          }
+                        }}
+                      >
+                        <ScrollText size={14} /> {expandedJobLogs[job.id] ? 'Hide Logs' : 'Logs'}
+                      </button>
+                      <button
+                        type="button"
+                        id={`run-job-${job.id}-btn`}
+                        className="btn btn-primary btn-sm"
+                        style={{ whiteSpace: 'nowrap' }}
+                        disabled={runningJobId === job.id}
+                        onClick={async () => {
+                          setRunningJobId(job.id);
+                          const started = performance.now();
+                          try {
+                            await api.runAdminJob(job.id);
+                            const elapsedMs = Math.round(performance.now() - started);
+                            setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
+                            showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
+                            loadJobs();
+                            if (expandedJobLogs[job.id]) {
+                              loadJobLogs(job.id);
+                            }
+                          } catch (e: any) {
+                            showNotice('err', e.message || 'Job failed');
+                            if (expandedJobLogs[job.id]) {
+                              loadJobLogs(job.id);
+                            }
+                          } finally {
+                            setRunningJobId(null);
+                          }
+                        }}
+                      >
+                        <Play size={14} /> {runningJobId === job.id ? 'Running...' : 'Run Now'}
+                      </button>
+                    </div>
                   </div>
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
@@ -2528,6 +2567,101 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <Save size={14} /> Save Interval
                     </button>
                   </div>
+
+                  {expandedJobLogs[job.id] && (
+                    <div
+                      id={`job-logs-panel-${job.id}`}
+                      style={{
+                        borderTop: '1px solid var(--border-color)',
+                        paddingTop: '0.75rem',
+                        display: 'grid',
+                        gap: '0.5rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '0.86rem', color: 'var(--text-primary)' }}>
+                          Run History Logs ({(jobLogs[job.id] || []).length})
+                        </strong>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={!!loadingJobLogs[job.id]}
+                          onClick={() => loadJobLogs(job.id)}
+                          style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem' }}
+                        >
+                          <RefreshCw size={12} /> {loadingJobLogs[job.id] ? 'Loading...' : 'Refresh'}
+                        </button>
+                      </div>
+
+                      {loadingJobLogs[job.id] && !(jobLogs[job.id] || []).length ? (
+                        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>Loading logs...</div>
+                      ) : (jobLogs[job.id] || []).length === 0 ? (
+                        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          No run logs recorded yet. Run the job to capture execution logs.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'grid', gap: '0.45rem', maxHeight: '320px', overflowY: 'auto' }}>
+                          {(jobLogs[job.id] || []).map((entry) => (
+                            <div
+                              key={entry.id}
+                              style={{
+                                background: 'var(--bg-primary)',
+                                border: '1px solid var(--border-color)',
+                                borderRadius: '8px',
+                                padding: '0.55rem 0.75rem',
+                                fontSize: '0.8rem',
+                                display: 'grid',
+                                gap: '0.3rem',
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                                <span
+                                  className={`badge ${entry.status === 'ok' ? 'badge-success' : ''}`}
+                                  style={{
+                                    fontSize: '0.68rem',
+                                    color: entry.status === 'ok' ? undefined : 'var(--danger)',
+                                  }}
+                                >
+                                  {entry.status.toUpperCase()}
+                                </span>
+                                <span style={{ color: 'var(--text-secondary)' }}>
+                                  {formatUnixTimestamp(String(entry.started_at))}
+                                </span>
+                                <span style={{ color: 'var(--text-secondary)' }}>
+                                  {entry.duration_ms}ms
+                                </span>
+                                <span style={{ color: 'var(--text-secondary)' }}>
+                                  trigger: <code style={{ fontSize: '0.75rem' }}>{entry.trigger}</code>
+                                </span>
+                              </div>
+                              <div style={{ color: entry.status === 'ok' ? 'var(--text-primary)' : 'var(--danger)' }}>
+                                {entry.summary}
+                              </div>
+                              {entry.details && (
+                                <pre
+                                  style={{
+                                    margin: '0.2rem 0 0',
+                                    padding: '0.45rem 0.6rem',
+                                    background: 'rgba(0,0,0,0.2)',
+                                    borderRadius: '6px',
+                                    fontSize: '0.74rem',
+                                    lineHeight: 1.45,
+                                    whiteSpace: 'pre-wrap',
+                                    wordBreak: 'break-word',
+                                    color: 'var(--text-secondary)',
+                                    maxHeight: '180px',
+                                    overflowY: 'auto',
+                                  }}
+                                >
+                                  {entry.details}
+                                </pre>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))
             )}

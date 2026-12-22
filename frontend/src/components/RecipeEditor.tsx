@@ -492,36 +492,75 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
                 <Wand2 size={14} /> {estimatingNutrition ? 'Estimating...' : 'Estimate Nutrition'}
               </button>
             </div>
-            {nutrition && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: '0.6rem',
-                  alignItems: 'center',
-                  marginBottom: '0.5rem',
-                  padding: '0.45rem 0.7rem',
-                  borderRadius: '8px',
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border)',
-                  fontSize: '0.82rem',
-                }}
-              >
-                <span><strong>Cal:</strong> {Math.round(nutrition.calories ?? 0)}</span>
-                <span><strong>P:</strong> {Math.round(nutrition.protein_g ?? 0)}g</span>
-                <span><strong>C:</strong> {Math.round(nutrition.carbs_g ?? 0)}g</span>
-                <span><strong>F:</strong> {Math.round(nutrition.fat_g ?? 0)}g</span>
-                {nutrition.fiber_g != null && <span><strong>Fiber:</strong> {Math.round(nutrition.fiber_g)}g</span>}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ marginLeft: 'auto', padding: '0.15rem 0.4rem', fontSize: '0.75rem' }}
-                  onClick={() => setNutrition(null)}
-                >
-                  Clear
-                </button>
+            {/* Nutritional Information Fields (per serving) */}
+            <div
+              id="recipe-nutrition-editor"
+              style={{
+                marginBottom: '0.65rem',
+                padding: '0.65rem 0.75rem',
+                borderRadius: '8px',
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border)',
+                display: 'grid',
+                gap: '0.5rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                  Nutrition (per serving, optional)
+                </span>
+                {nutrition && (
+                  <button
+                    type="button"
+                    id="clear-nutrition-btn"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0.1rem 0.4rem', fontSize: '0.75rem' }}
+                    onClick={() => setNutrition(null)}
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
-            )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(105px, 1fr))', gap: '0.45rem' }}>
+                {(
+                  [
+                    ['calories', 'Calories', 'kcal'],
+                    ['protein_g', 'Protein', 'g'],
+                    ['carbs_g', 'Carbs', 'g'],
+                    ['fat_g', 'Fat', 'g'],
+                    ['fiber_g', 'Fiber', 'g'],
+                    ['sugar_g', 'Sugar', 'g'],
+                    ['sodium_mg', 'Sodium', 'mg'],
+                  ] as const
+                ).map(([key, label, unit]) => (
+                  <label key={key} style={{ display: 'grid', gap: '0.2rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                    <span>
+                      {label} ({unit})
+                    </span>
+                    <input
+                      id={`nutrition-${key}`}
+                      type="number"
+                      min={0}
+                      step="any"
+                      className="input"
+                      placeholder="—"
+                      value={nutrition?.[key] ?? ''}
+                      style={{ padding: '0.3rem 0.45rem', fontSize: '0.82rem' }}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed = raw === '' ? null : Number(raw);
+                        if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) return;
+                        setNutrition((prev) => {
+                          const next: NutritionInfo = { ...(prev || {}), [key]: parsed };
+                          const hasAny = Object.values(next).some((v) => v != null);
+                          return hasAny ? next : null;
+                        });
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
             <textarea
               id="ingredients"
               rows={8}

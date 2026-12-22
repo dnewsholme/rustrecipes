@@ -31,7 +31,7 @@ pub struct RecipeStep {
     pub section: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 pub struct NutritionInfo {
     #[serde(default)]
     pub calories: Option<f64>,
@@ -47,6 +47,18 @@ pub struct NutritionInfo {
     pub sugar_g: Option<f64>,
     #[serde(default)]
     pub sodium_mg: Option<f64>,
+}
+
+impl NutritionInfo {
+    pub fn is_empty(&self) -> bool {
+        self.calories.is_none()
+            && self.protein_g.is_none()
+            && self.carbs_g.is_none()
+            && self.fat_g.is_none()
+            && self.fiber_g.is_none()
+            && self.sugar_g.is_none()
+            && self.sodium_mg.is_none()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -220,6 +232,8 @@ pub struct LdRecipe {
     pub prep_time: Option<String>,
     #[serde(alias = "cookTime")]
     pub cook_time: Option<String>,
+    #[serde(default)]
+    pub nutrition: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -238,6 +252,8 @@ pub struct PaprikaRecipe {
     pub categories: Vec<String>,
     pub prep_time: Option<String>,
     pub cook_time: Option<String>,
+    #[serde(default)]
+    pub nutritional_info: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

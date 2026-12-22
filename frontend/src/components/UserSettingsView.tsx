@@ -54,6 +54,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   });
   const [savingPref, setSavingPref] = useState(false);
   const [pantryInput, setPantryInput] = useState(prefs.excluded_pantry || '');
+  const [allergensInput, setAllergensInput] = useState(prefs.allergens || '');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Household state
@@ -115,6 +116,10 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   useEffect(() => {
     setPantryInput(prefs.excluded_pantry || '');
   }, [prefs.excluded_pantry]);
+
+  useEffect(() => {
+    setAllergensInput(prefs.allergens || '');
+  }, [prefs.allergens]);
 
   const showNotice = (kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -638,6 +643,41 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               className="btn btn-secondary btn-sm"
               disabled={savingPref}
               onClick={() => updatePrefs({ excluded_pantry: pantryInput }, 'Pantry staples saved.')}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gap: '0.4rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.85rem' }}>
+          <label htmlFor="pref-allergens" style={{ fontWeight: 600, fontSize: '0.94rem' }}>
+            Allergens
+          </label>
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            Comma-separated allergens to watch for (e.g. <code>peanut, tree nut, dairy, egg, gluten, soy, shellfish</code>). Recipes containing them will show a warning banner at the top of the page.
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <input
+              id="pref-allergens"
+              type="text"
+              className="input"
+              value={allergensInput}
+              onChange={(e) => setAllergensInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  updatePrefs({ allergens: allergensInput }, 'Allergens saved.');
+                }
+              }}
+              placeholder="peanut, dairy, egg, gluten"
+              style={{ flex: '1 1 200px', minWidth: 0 }}
+            />
+            <button
+              type="button"
+              id="save-allergens-btn"
+              className="btn btn-secondary btn-sm"
+              disabled={savingPref}
+              onClick={() => updatePrefs({ allergens: allergensInput }, 'Allergens saved.')}
             >
               Save
             </button>

@@ -1205,6 +1205,7 @@ export const App: React.FC = () => {
             defaultUnit={defaultUnit}
             defaultTemp={prefs.default_temp}
             autoBakersMode={prefs.auto_bakers_mode}
+            allergens={prefs.allergens}
             onBack={() => {
               if (window.history.length > 1) {
                 window.history.back();

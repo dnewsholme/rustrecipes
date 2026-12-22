@@ -1,11 +1,13 @@
 use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tracing::{error, info};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tracing::{error, info, warn};
 
 pub const JOB_SQLITE_BACKUP: &str = "sqlite_backup";
 pub const JOB_THUMBNAIL_BACKFILL: &str = "thumbnail_backfill";
 pub const JOB_RECIPE_ENTITY_CLEANUP: &str = "recipe_entity_cleanup";
+pub const JOB_RECIPE_INTRO_CLEANUP: &str = "recipe_intro_cleanup";
+pub const JOB_RECIPE_NUTRITION_BACKFILL: &str = "recipe_nutrition_backfill";
 pub const JOB_EXPIRED_TOKEN_CLEANUP: &str = "expired_token_cleanup";
 pub const JOB_ORPHANED_UPLOAD_CLEANUP: &str = "orphaned_upload_cleanup";
 pub const JOB_SQLITE_OPTIMIZE: &str = "sqlite_optimize";
@@ -15,6 +17,8 @@ pub const JOB_AUDIT_LOG_PRUNE: &str = "audit_log_prune";
 const DEFAULT_BACKUP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_THUMBNAIL_INTERVAL_HOURS: u64 = 3;
 const DEFAULT_ENTITY_CLEANUP_INTERVAL_HOURS: u64 = 6;
+const DEFAULT_INTRO_CLEANUP_INTERVAL_HOURS: u64 = 6;
+const DEFAULT_NUTRITION_BACKFILL_INTERVAL_HOURS: u64 = 12;
 const DEFAULT_EXPIRED_CLEANUP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_ORPHAN_CLEANUP_INTERVAL_HOURS: u64 = 168;
 const DEFAULT_SQLITE_OPTIMIZE_INTERVAL_HOURS: u64 = 24;
@@ -22,10 +26,12 @@ const DEFAULT_EXTERNAL_IMAGE_INTERVAL_HOURS: u64 = 12;
 const DEFAULT_AUDIT_PRUNE_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_AUDIT_LOG_KEEP_MAX: usize = 5000;
 
-const ALL_JOBS: [&str; 8] = [
+const ALL_JOBS: [&str; 10] = [
     JOB_SQLITE_BACKUP,
     JOB_THUMBNAIL_BACKFILL,
     JOB_RECIPE_ENTITY_CLEANUP,
+    JOB_RECIPE_INTRO_CLEANUP,
+    JOB_RECIPE_NUTRITION_BACKFILL,
     JOB_EXPIRED_TOKEN_CLEANUP,
     JOB_ORPHANED_UPLOAD_CLEANUP,
     JOB_SQLITE_OPTIMIZE,
@@ -72,6 +78,18 @@ fn job_meta(id: &str) -> Option<JobMeta> {
             name: "Recipe Encoding Cleanup",
             description: "Decodes stray HTML entities (e.g. &nbsp;, &nsbp, &#39;) in recipe titles, descriptions, ingredients, and instructions. Marks each processed recipe so it is not re-scanned.",
             default_interval_hours: DEFAULT_ENTITY_CLEANUP_INTERVAL_HOURS,
+        }),
+        JOB_RECIPE_INTRO_CLEANUP => Some(JobMeta {
+            id: JOB_RECIPE_INTRO_CLEANUP,
+            name: "Recipe Intro Cleanup",
+            description: "Strips introductory prose before the Instructions/Directions heading from recipe directions (moving it to description if empty). Marks each processed recipe so it is not re-scanned.",
+            default_interval_hours: DEFAULT_INTRO_CLEANUP_INTERVAL_HOURS,
+        }),
+        JOB_RECIPE_NUTRITION_BACKFILL => Some(JobMeta {
+            id: JOB_RECIPE_NUTRITION_BACKFILL,
+            name: "Recipe Nutrition Backfill",
+            description: "Estimates per-serving nutritional info via Gemini for recipes missing nutrition data. Marks processed recipes and skips any that already have nutrition info.",
+            default_interval_hours: DEFAULT_NUTRITION_BACKFILL_INTERVAL_HOURS,
         }),
         JOB_EXPIRED_TOKEN_CLEANUP => Some(JobMeta {
             id: JOB_EXPIRED_TOKEN_CLEANUP,
@@ -184,15 +202,36 @@ pub fn update_job(
     get_job_view(id).ok_or_else(|| "Job not found".to_string())
 }
 
+fn format_details(lines: Vec<String>) -> Option<String> {
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
+pub fn list_job_logs(id: &str, limit: usize) -> Result<Vec<storage::ScheduledJobLogEntry>, String> {
+    if job_meta(id).is_none() {
+        return Err(format!("Unknown job: {id}"));
+    }
+    Ok(storage::list_job_logs(id, limit))
+}
+
 pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
     if job_meta(id).is_none() {
         return Err(format!("Unknown job: {id}"));
     }
 
-    let ts = now_epoch();
-    let _ = storage::set_setting(&format!("job_{id}_last_run"), &ts.to_string());
+    let started_at = now_epoch();
+    let timer = Instant::now();
+    let _ = storage::set_setting(&format!("job_{id}_last_run"), &started_at.to_string());
+    info!(
+        job_id = id,
+        trigger = actor,
+        "Starting scheduled job '{id}'"
+    );
 
-    let outcome: Result<String, String> = match id {
+    let outcome: Result<(String, Option<String>, usize), String> = match id {
         JOB_SQLITE_BACKUP => storage::create_db_backup()
             .map(|info| {
                 let keep = storage::get_setting("job_sqlite_backup_retention")
@@ -200,7 +239,7 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                     .map(|k| k.clamp(1, 365))
                     .unwrap_or(14);
                 let pruned = storage::prune_old_backups(keep);
-                if pruned > 0 {
+                let summary = if pruned > 0 {
                     format!(
                         "Created backup {} ({} bytes), pruned {} old backup(s) (retention={})",
                         info.filename, info.size_bytes, pruned, keep
@@ -210,85 +249,164 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                         "Created backup {} ({} bytes, retention={})",
                         info.filename, info.size_bytes, keep
                     )
-                }
+                };
+                let details = format!(
+                    "Backup file: {}\nSize: {} bytes\nRetention: keep latest {}\nPruned: {} old backup(s)",
+                    info.filename, info.size_bytes, keep, pruned
+                );
+                (summary, Some(details), 0)
             })
             .map_err(|e| format!("Backup job failed: {e}")),
         JOB_THUMBNAIL_BACKFILL => storage::backfill_thumbnails()
             .map(|s| {
-                format!(
+                let summary = format!(
                     "Scanned {} images: created {}, skipped {}, failed {}",
                     s.scanned, s.created, s.skipped, s.failed
-                )
+                );
+                (summary, format_details(s.details), s.failed)
             })
             .map_err(|e| format!("Thumbnail backfill failed: {e}")),
         JOB_RECIPE_ENTITY_CLEANUP => storage::cleanup_unprocessed_recipe_entities()
             .map(|s| {
-                format!(
+                let summary = format!(
                     "Scanned {} unprocessed recipe(s): updated {}, unchanged {}, failed {}",
                     s.scanned, s.updated, s.unchanged, s.failed
-                )
+                );
+                (summary, format_details(s.details), s.failed)
             })
             .map_err(|e| format!("Recipe entity cleanup failed: {e}")),
+        JOB_RECIPE_INTRO_CLEANUP => storage::cleanup_unprocessed_recipe_intros()
+            .map(|s| {
+                let summary = format!(
+                    "Scanned {} unprocessed recipe(s): updated {}, unchanged {}, failed {}",
+                    s.scanned, s.updated, s.unchanged, s.failed
+                );
+                (summary, format_details(s.details), s.failed)
+            })
+            .map_err(|e| format!("Recipe intro cleanup failed: {e}")),
+        JOB_RECIPE_NUTRITION_BACKFILL => storage::backfill_unprocessed_recipe_nutrition()
+            .map(|s| {
+                let summary = if s.skipped_no_api_key {
+                    format!(
+                        "Scanned {} unprocessed recipe(s): marked {} with existing nutrition (Gemini API key not configured)",
+                        s.scanned, s.already_present
+                    )
+                } else {
+                    format!(
+                        "Scanned {} unprocessed recipe(s): estimated {}, already present {}, no ingredients {}, failed {}",
+                        s.scanned, s.estimated, s.already_present, s.skipped_no_ingredients, s.failed
+                    )
+                };
+                (summary, format_details(s.details), s.failed)
+            })
+            .map_err(|e| format!("Recipe nutrition backfill failed: {e}")),
         JOB_EXPIRED_TOKEN_CLEANUP => storage::cleanup_expired_tokens_and_shares()
             .map(|s| {
-                format!(
+                let summary = format!(
                     "Removed {} expired oauth token(s), {} auth code(s), {} share link(s)",
                     s.oauth_tokens, s.oauth_codes, s.recipe_shares
-                )
+                );
+                (summary, None, 0)
             })
             .map_err(|e| format!("Expired token cleanup failed: {e}")),
         JOB_ORPHANED_UPLOAD_CLEANUP => storage::cleanup_orphaned_uploads()
             .map(|s| {
-                format!(
+                let summary = format!(
                     "Scanned {} file(s): removed {} orphaned upload(s) and {} thumbnail(s)",
                     s.scanned, s.removed_uploads, s.removed_thumbs
-                )
+                );
+                (summary, format_details(s.details), 0)
             })
             .map_err(|e| format!("Orphaned upload cleanup failed: {e}")),
-        JOB_SQLITE_OPTIMIZE => {
-            storage::optimize_sqlite_db().map_err(|e| format!("SQLite optimize failed: {e}"))
-        }
+        JOB_SQLITE_OPTIMIZE => storage::optimize_sqlite_db()
+            .map(|msg| (msg, None, 0))
+            .map_err(|e| format!("SQLite optimize failed: {e}")),
         JOB_EXTERNAL_IMAGE_CACHE => storage::backfill_external_recipe_images()
             .map(|s| {
-                format!(
+                let summary = format!(
                     "Scanned {} external image(s): cached {}, failed {}",
                     s.scanned, s.cached, s.failed
-                )
+                );
+                (summary, format_details(s.details), s.failed)
             })
             .map_err(|e| format!("External image cache backfill failed: {e}")),
         JOB_AUDIT_LOG_PRUNE => storage::prune_audit_logs(DEFAULT_AUDIT_LOG_KEEP_MAX)
             .map(|removed| {
-                format!(
+                let summary = format!(
                     "Pruned {removed} old audit log row(s) (keep max={DEFAULT_AUDIT_LOG_KEEP_MAX})"
-                )
+                );
+                (summary, None, 0)
             })
             .map_err(|e| format!("Audit log prune failed: {e}")),
         _ => Err(format!("Unknown job: {id}")),
     };
 
+    let finished_at = now_epoch();
+    let duration_ms = timer.elapsed().as_millis() as u64;
+
     match outcome {
-        Ok(detail) => {
+        Ok((detail, extra_details, failed_count)) => {
             let _ = storage::set_setting(&format!("job_{id}_last_status"), "ok");
             let _ = storage::delete_setting(&format!("job_{id}_last_error"));
+            let _ = storage::append_job_log(&storage::NewJobLog {
+                job_id: id,
+                started_at,
+                finished_at,
+                duration_ms,
+                status: "ok",
+                trigger: actor,
+                summary: &detail,
+                details: extra_details.as_deref(),
+            });
             let _ = storage::append_audit_log(
                 Some(actor),
                 None,
                 &format!("job.{id}.run"),
                 Some(&detail),
             );
-            info!("Scheduled job {} succeeded: {}", id, detail);
+            if failed_count > 0 {
+                warn!(
+                    job_id = id,
+                    trigger = actor,
+                    duration_ms = duration_ms,
+                    failed = failed_count,
+                    "Scheduled job '{id}' finished with {failed_count} item failure(s): {detail}"
+                );
+            } else {
+                info!(
+                    job_id = id,
+                    trigger = actor,
+                    duration_ms = duration_ms,
+                    "Scheduled job '{id}' succeeded in {duration_ms}ms: {detail}"
+                );
+            }
             get_job_view(id).ok_or_else(|| "Job not found".to_string())
         }
         Err(msg) => {
             let _ = storage::set_setting(&format!("job_{id}_last_status"), "error");
             let _ = storage::set_setting(&format!("job_{id}_last_error"), &msg);
+            let _ = storage::append_job_log(&storage::NewJobLog {
+                job_id: id,
+                started_at,
+                finished_at,
+                duration_ms,
+                status: "error",
+                trigger: actor,
+                summary: &msg,
+                details: None,
+            });
             let _ = storage::append_audit_log(
                 Some(actor),
                 None,
                 &format!("job.{id}.error"),
                 Some(&msg),
             );
-            error!("Scheduled job {} failed: {}", id, msg);
+            error!(
+                job_id = id,
+                trigger = actor,
+                duration_ms = duration_ms,
+                "Scheduled job '{id}' failed after {duration_ms}ms: {msg}"
+            );
             Err(msg)
         }
     }
@@ -391,6 +509,14 @@ mod tests {
             jobs.iter()
                 .any(|j| j.id == JOB_RECIPE_ENTITY_CLEANUP && j.interval_hours == 6)
         );
+        assert!(
+            jobs.iter()
+                .any(|j| j.id == JOB_RECIPE_INTRO_CLEANUP && j.interval_hours == 6)
+        );
+        assert!(
+            jobs.iter()
+                .any(|j| j.id == JOB_RECIPE_NUTRITION_BACKFILL && j.interval_hours == 12)
+        );
 
         // Disable and clamp interval high/low
         let updated = update_job(JOB_SQLITE_BACKUP, Some(false), Some(9999)).unwrap();
@@ -417,6 +543,8 @@ mod tests {
         assert!(cleanup_ran.last_run_epoch.is_some());
 
         for job_id in [
+            JOB_RECIPE_INTRO_CLEANUP,
+            JOB_RECIPE_NUTRITION_BACKFILL,
             JOB_EXPIRED_TOKEN_CLEANUP,
             JOB_ORPHANED_UPLOAD_CLEANUP,
             JOB_SQLITE_OPTIMIZE,
@@ -470,5 +598,121 @@ mod tests {
         let s2 = storage::cleanup_unprocessed_recipe_entities().unwrap();
         assert_eq!(s2.scanned, 0);
         assert_eq!(s2.updated, 0);
+    }
+
+    #[test]
+    fn test_recipe_intro_cleanup_strips_intro_and_skips_repeat_runs() {
+        storage::db_init("", "admin@example.com").unwrap();
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let intro = "With its bubbly, bronzed top, crisp edges, and tender, airy interior, our 2025 Recipe of the Year is the focaccia of the moment: It’s lofty but light, strikingly tall, and the perfect size for the dinner table. Inspired by Martin Philip's focaccia in our Big Book of Bread, this recipe relies on a largely hands-off folding method and all-purpose flour to provide the dough with the strength it needs to rise high while maintaining a tender interior. Removing the finished bread from the pan and briefly returning it to the oven after the bake ensures that every side is golden brown and perfectly crisp.Once you've made this classic version, try the sourdough edition, our stuffing-inspired herb focaccia, or our cinnamon roll focaccia. You'll return to these recipes again and again!";
+
+        let focaccia = crate::models::Recipe {
+            id: "focaccia-intro-recipe".to_string(),
+            title: "2025 Recipe of the Year Focaccia".to_string(),
+            description: None,
+            ingredients: vec!["500g bread flour".to_string()],
+            markdown: format!("{intro}\n\n## Instructions\n\n1. Mix dough.\n2. Bake until golden."),
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&focaccia).unwrap();
+
+        // Recipe with existing description should keep its description when intro is stripped
+        let with_desc = crate::models::Recipe {
+            id: "with-desc-intro-recipe".to_string(),
+            title: "Toast".to_string(),
+            description: Some("Existing description".to_string()),
+            ingredients: vec!["2 slices bread".to_string()],
+            markdown:
+                "This is the best toast you will ever eat.\n\n## Directions:\n1. Toast bread."
+                    .to_string(),
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&with_desc).unwrap();
+
+        // Recipe with an earlier Ingredients heading should not be stripped
+        let with_ingredients_heading = crate::models::Recipe {
+            id: "with-ing-heading-recipe".to_string(),
+            title: "Salad".to_string(),
+            description: None,
+            ingredients: vec!["Lettuce".to_string()],
+            markdown: "## Ingredients\n- Lettuce\n\n## Instructions\n1. Toss.".to_string(),
+            owner_id: admin.id,
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&with_ingredients_heading).unwrap();
+
+        let job = run_job_now(JOB_RECIPE_INTRO_CLEANUP, "test").unwrap();
+        assert_eq!(job.last_status.as_deref(), Some("ok"));
+
+        let cleaned_focaccia = storage::read_recipe("focaccia-intro-recipe").unwrap();
+        assert!(
+            cleaned_focaccia.markdown.starts_with("## Instructions"),
+            "expected markdown to start with ## Instructions, got: {}",
+            cleaned_focaccia.markdown
+        );
+        assert_eq!(cleaned_focaccia.description.as_deref(), Some(intro));
+
+        let logs = list_job_logs(JOB_RECIPE_INTRO_CLEANUP, 10).unwrap();
+        assert!(!logs.is_empty());
+        assert_eq!(logs[0].status, "ok");
+        assert_eq!(logs[0].trigger, "test");
+        assert!(
+            logs[0]
+                .details
+                .as_deref()
+                .unwrap_or("")
+                .contains("focaccia-intro-recipe")
+        );
+
+        let cleaned_with_desc = storage::read_recipe("with-desc-intro-recipe").unwrap();
+        assert!(cleaned_with_desc.markdown.starts_with("## Directions:"));
+        assert_eq!(
+            cleaned_with_desc.description.as_deref(),
+            Some("Existing description")
+        );
+
+        let untouched = storage::read_recipe("with-ing-heading-recipe").unwrap();
+        assert!(untouched.markdown.starts_with("## Ingredients"));
+
+        // Second run skips already-processed recipes
+        let s2 = storage::cleanup_unprocessed_recipe_intros().unwrap();
+        assert_eq!(s2.scanned, 0);
+        assert_eq!(s2.updated, 0);
+    }
+
+    #[test]
+    fn test_recipe_nutrition_backfill_skips_existing_and_marks_processed() {
+        storage::db_init("", "admin@example.com").unwrap();
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let with_nut = crate::models::Recipe {
+            id: "nutrition-already-set".to_string(),
+            title: "Oatmeal".to_string(),
+            ingredients: vec!["1 cup oats".to_string()],
+            markdown: "1. Cook oats.".to_string(),
+            owner_id: admin.id,
+            is_public: true,
+            nutrition: Some(crate::models::NutritionInfo {
+                calories: Some(300.0),
+                protein_g: Some(10.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        storage::save_recipe(&with_nut).unwrap();
+
+        let res1 = storage::backfill_unprocessed_recipe_nutrition().unwrap();
+        assert!(res1.already_present >= 1);
+
+        // Verify recipe with existing nutrition was marked processed and skipped on repeat run
+        let res2 = storage::backfill_unprocessed_recipe_nutrition().unwrap();
+        assert_eq!(res2.already_present, 0);
+        assert!(res2.scanned < res1.scanned);
     }
 }

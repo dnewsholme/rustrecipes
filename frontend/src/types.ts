@@ -178,6 +178,18 @@ export interface ScheduledJob {
   last_error?: string | null;
 }
 
+export interface ScheduledJobLogEntry {
+  id: number;
+  job_id: string;
+  started_at: number;
+  finished_at: number;
+  duration_ms: number;
+  status: string;
+  trigger: string;
+  summary: string;
+  details?: string | null;
+}
+
 export interface AdminSettings {
   oidc_enabled: boolean;
   oidc_provider_name: string;
@@ -371,6 +383,7 @@ export interface UserPreferences {
   timer_sound: boolean;
   shopping_group_by_aisle: boolean;
   excluded_pantry: string;
+  allergens: string;
   week_starts_on: 'monday' | 'sunday';
   default_sort: 'default' | 'recent' | 'least-recent' | 'rating';
   default_filter_tab: 'all' | 'favorites' | 'shared';
@@ -387,6 +400,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   timer_sound: true,
   shopping_group_by_aisle: true,
   excluded_pantry: '',
+  allergens: '',
   week_starts_on: 'monday',
   default_sort: 'default',
   default_filter_tab: 'all',

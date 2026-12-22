@@ -473,6 +473,10 @@ pub async fn estimate_nutrition_with_gemini(
         .map_err(|e| format!("Failed to parse nutrition JSON: {e}"))
 }
 
+pub fn has_gemini_api_key() -> bool {
+    get_gemini_api_key().is_some()
+}
+
 fn get_gemini_api_key() -> Option<String> {
     crate::storage::get_setting("gemini_api_key")
         .filter(|s| !s.trim().is_empty())
@@ -495,7 +499,8 @@ pub async fn import_recipe_from_text(text: &str) -> Result<Recipe, ImportError> 
                   The JSON should match this schema: \
                   {{ \"title\": \"string\", \"description\": \"string or null\", \"servings\": number or null, \
                   \"prep_time\": \"string or null\", \"cook_time\": \"string or null\", \
-                  \"ingredients\": [\"string\"], \"markdown\": \"string (use markdown for instructions)\", \"tags\": [\"string\"] }}",
+                  \"ingredients\": [\"string\"], \"markdown\": \"string (use markdown for instructions)\", \"tags\": [\"string\"], \
+                  \"nutrition\": {{ \"calories\": number or null, \"protein_g\": number or null, \"carbs_g\": number or null, \"fat_g\": number or null, \"fiber_g\": number or null, \"sugar_g\": number or null, \"sodium_mg\": number or null }} or null }}",
         text
     );
 
@@ -539,6 +544,96 @@ fn is_recipe(val: &Value) -> bool {
         }
     }
     false
+}
+
+fn parse_nutrition_number(val: &Value) -> Option<f64> {
+    match val {
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite() && *v >= 0.0),
+        Value::String(s) => extract_first_number(s),
+        _ => None,
+    }
+}
+
+fn extract_first_number(raw: &str) -> Option<f64> {
+    let decoded = decode_html(raw).replace(',', "");
+    let mut num = String::new();
+    let mut seen_digit = false;
+    let mut seen_dot = false;
+    for ch in decoded.chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+            seen_digit = true;
+        } else if ch == '.' && !seen_dot && seen_digit {
+            num.push(ch);
+            seen_dot = true;
+        } else if seen_digit {
+            break;
+        }
+    }
+    if !seen_digit {
+        return None;
+    }
+    num.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+fn parse_ld_nutrition(val: &Value) -> Option<crate::models::NutritionInfo> {
+    let obj = val.as_object()?;
+    let info = crate::models::NutritionInfo {
+        calories: obj.get("calories").and_then(parse_nutrition_number),
+        protein_g: obj.get("proteinContent").and_then(parse_nutrition_number),
+        carbs_g: obj
+            .get("carbohydrateContent")
+            .and_then(parse_nutrition_number),
+        fat_g: obj.get("fatContent").and_then(parse_nutrition_number),
+        fiber_g: obj.get("fiberContent").and_then(parse_nutrition_number),
+        sugar_g: obj.get("sugarContent").and_then(parse_nutrition_number),
+        sodium_mg: obj.get("sodiumContent").and_then(parse_nutrition_number),
+    };
+    if info.is_empty() { None } else { Some(info) }
+}
+
+fn parse_paprika_nutrition(raw: &str) -> Option<crate::models::NutritionInfo> {
+    let mut info = crate::models::NutritionInfo::default();
+    let decoded = decode_html(raw);
+    for line in decoded.split(['\n', ';', '|']) {
+        let lower = line.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+        let num = extract_first_number(&lower);
+        if lower.contains("calor") || lower.contains("kcal") {
+            if info.calories.is_none() {
+                info.calories = num;
+            }
+        } else if lower.contains("protein") {
+            if info.protein_g.is_none() {
+                info.protein_g = num;
+            }
+        } else if lower.contains("carb") {
+            if info.carbs_g.is_none() {
+                info.carbs_g = num;
+            }
+        } else if lower.contains("saturated") || lower.contains("trans fat") {
+            // Skip sub-fat rows so total fat is not overwritten
+        } else if lower.contains("fat") {
+            if info.fat_g.is_none() {
+                info.fat_g = num;
+            }
+        } else if lower.contains("fiber") || lower.contains("fibre") {
+            if info.fiber_g.is_none() {
+                info.fiber_g = num;
+            }
+        } else if lower.contains("sugar") {
+            if info.sugar_g.is_none() {
+                info.sugar_g = num;
+            }
+        } else if lower.contains("sodium") && info.sodium_mg.is_none() {
+            info.sodium_mg = num;
+        }
+    }
+    if info.is_empty() { None } else { Some(info) }
 }
 
 fn convert_ld_to_recipe(ld: LdRecipe, url: &str) -> Recipe {
@@ -621,6 +716,7 @@ fn convert_ld_to_recipe(ld: LdRecipe, url: &str) -> Recipe {
         owner_id: "admin".to_string(),
         is_public: true,
         owner_email: None,
+        nutrition: ld.nutrition.as_ref().and_then(parse_ld_nutrition),
         ..Default::default()
     }
 }
@@ -814,6 +910,10 @@ pub async fn import_paprika_archive(bytes: &[u8]) -> Vec<Recipe> {
                             owner_id: "admin".to_string(),
                             is_public: true,
                             owner_email: None,
+                            nutrition: paprika
+                                .nutritional_info
+                                .as_deref()
+                                .and_then(parse_paprika_nutrition),
                             ..Default::default()
                         };
                         imported.push(recipe);
@@ -838,6 +938,8 @@ struct GeminiRecipe {
     tags: Option<Vec<String>>,
     prep_time: Option<String>,
     cook_time: Option<String>,
+    #[serde(default)]
+    nutrition: Option<crate::models::NutritionInfo>,
 }
 
 fn deserialize_optional_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
@@ -878,6 +980,7 @@ fn gemini_recipe_to_recipe(gemini: GeminiRecipe) -> Recipe {
         owner_id: "admin".to_string(),
         is_public: true,
         owner_email: None,
+        nutrition: gemini.nutrition.filter(|n| !n.is_empty()),
         ..Default::default()
     }
 }
@@ -1073,7 +1176,8 @@ pub async fn import_recipe_from_photo(
                   The JSON should match this schema: \
                   { \"title\": \"string\", \"description\": \"string or null\", \"servings\": number or null, \
                   \"prep_time\": \"string or null\", \"cook_time\": \"string or null\", \
-                  \"ingredients\": [\"string\"], \"markdown\": \"string (use markdown for instructions)\", \"tags\": [\"string\"] }";
+                  \"ingredients\": [\"string\"], \"markdown\": \"string (use markdown for instructions)\", \"tags\": [\"string\"], \
+                  \"nutrition\": { \"calories\": number or null, \"protein_g\": number or null, \"carbs_g\": number or null, \"fat_g\": number or null, \"fiber_g\": number or null, \"sugar_g\": number or null, \"sodium_mg\": number or null } or null }";
 
     let parts = vec![
         serde_json::json!({ "text": prompt }),
@@ -1551,5 +1655,37 @@ mod tests {
         assert!(supports_thinking_level("gemini-helium"));
         assert!(!supports_thinking_level("gemini-2.5-flash"));
         assert!(!supports_thinking_level("gemini-flash-latest"));
+    }
+
+    #[test]
+    fn test_parse_ld_and_paprika_nutrition() {
+        let ld_val = serde_json::json!({
+            "@type": "NutritionInformation",
+            "calories": "364 kcal",
+            "proteinContent": "12.5 g",
+            "carbohydrateContent": "45g",
+            "fatContent": 14,
+            "fiberContent": "3 g",
+            "sugarContent": "6 g",
+            "sodiumContent": "1,200 mg"
+        });
+        let ld_nut = parse_ld_nutrition(&ld_val).expect("ld nutrition");
+        assert_eq!(ld_nut.calories, Some(364.0));
+        assert_eq!(ld_nut.protein_g, Some(12.5));
+        assert_eq!(ld_nut.carbs_g, Some(45.0));
+        assert_eq!(ld_nut.fat_g, Some(14.0));
+        assert_eq!(ld_nut.fiber_g, Some(3.0));
+        assert_eq!(ld_nut.sugar_g, Some(6.0));
+        assert_eq!(ld_nut.sodium_mg, Some(1200.0));
+
+        let paprika_text = "Calories: 410 kcal\nProtein: 18g\nCarbohydrates: 35g\nFat: 22g\nSaturated Fat: 7g\nFiber: 4g\nSugar: 5g\nSodium: 520 mg";
+        let p_nut = parse_paprika_nutrition(paprika_text).expect("paprika nutrition");
+        assert_eq!(p_nut.calories, Some(410.0));
+        assert_eq!(p_nut.protein_g, Some(18.0));
+        assert_eq!(p_nut.carbs_g, Some(35.0));
+        assert_eq!(p_nut.fat_g, Some(22.0));
+        assert_eq!(p_nut.fiber_g, Some(4.0));
+        assert_eq!(p_nut.sugar_g, Some(5.0));
+        assert_eq!(p_nut.sodium_mg, Some(520.0));
     }
 }

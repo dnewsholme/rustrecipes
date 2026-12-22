@@ -16,6 +16,7 @@ import {
   Video,
   Printer,
   Share2,
+  AlertTriangle,
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -43,6 +44,7 @@ interface RecipeDetailProps {
   defaultUnit?: 'original' | 'metric' | 'imperial';
   defaultTemp?: 'original' | 'c' | 'f';
   autoBakersMode?: boolean;
+  allergens?: string;
   onBack: () => void;
   onEdit: (recipe: Recipe) => void;
   onDelete: (id: string) => void;
@@ -59,6 +61,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   defaultUnit = 'original',
   defaultTemp = 'original',
   autoBakersMode = false,
+  allergens = '',
   onBack,
   onEdit,
   onDelete,
@@ -488,8 +491,65 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       ? recipe.youtube_id
       : null);
 
+  const allergenMatches = (() => {
+    const terms = (allergens || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (terms.length === 0) return [] as { allergen: string; ingredients: string[] }[];
+
+    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const results: { allergen: string; ingredients: string[] }[] = [];
+
+    for (const term of terms) {
+      const re = new RegExp(`\\b${escapeRegex(term)}(?:s|es)?\\b`, 'i');
+      const matchedIngredients = (recipe.ingredients || []).filter((ing) => re.test(ing));
+      const inMeta =
+        re.test(recipe.title || '') ||
+        re.test(recipe.description || '') ||
+        (recipe.tags || []).some((t) => re.test(t));
+      if (matchedIngredients.length > 0 || inMeta) {
+        results.push({ allergen: term, ingredients: matchedIngredients });
+      }
+    }
+    return results;
+  })();
+
   return (
     <div className="recipe-content" style={{ display: 'flex', flexDirection: 'column', gap: '2rem', animation: 'fadeIn 0.2s ease-out' }}>
+      {allergenMatches.length > 0 && (
+        <div
+          id="recipe-allergen-warning"
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '0.75rem',
+            padding: '0.85rem 1rem',
+            borderRadius: '10px',
+            border: '1px solid rgba(239, 68, 68, 0.45)',
+            background: 'rgba(239, 68, 68, 0.12)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <AlertTriangle size={20} style={{ color: 'var(--danger, #ef4444)', flexShrink: 0, marginTop: '0.1rem' }} />
+          <div style={{ display: 'grid', gap: '0.25rem', fontSize: '0.9rem' }}>
+            <strong style={{ color: 'var(--danger, #ef4444)' }}>
+              Allergen Warning: Contains {allergenMatches.map((m) => m.allergen).join(', ')}
+            </strong>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              {allergenMatches
+                .map((m) =>
+                  m.ingredients.length > 0
+                    ? `${m.allergen}: ${m.ingredients.slice(0, 3).join('; ')}${m.ingredients.length > 3 ? ` (+${m.ingredients.length - 3} more)` : ''}`
+                    : `${m.allergen} (mentioned in recipe title, description, or tags)`
+                )
+                .join(' • ')}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Top back & actions bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
         <button onClick={onBack} className="btn btn-secondary btn-sm">

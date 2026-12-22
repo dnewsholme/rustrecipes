@@ -232,6 +232,48 @@ pub fn db_init(
         [],
     )?;
 
+    // Track recipes already processed by the recipe introduction / description cleanup job
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_intro_cleanup_processed (
+            recipe_id TEXT PRIMARY KEY,
+            processed_at INTEGER NOT NULL,
+            changed INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    // Persistent execution logs for scheduled jobs
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS scheduled_job_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            details TEXT
+        )",
+        [],
+    )?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_scheduled_job_logs_job_id ON scheduled_job_logs(job_id, id DESC)",
+        [],
+    )?;
+
+    // Track recipes already processed by the nutritional info backfill job
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_nutrition_processed (
+            recipe_id TEXT PRIMARY KEY,
+            processed_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ok',
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS oauth_auth_codes (
             code_hash TEXT PRIMARY KEY,
@@ -324,6 +366,7 @@ pub fn db_init(
             timer_sound INTEGER NOT NULL DEFAULT 1,
             shopping_group_by_aisle INTEGER NOT NULL DEFAULT 1,
             excluded_pantry TEXT NOT NULL DEFAULT '',
+            allergens TEXT NOT NULL DEFAULT '',
             week_starts_on TEXT NOT NULL DEFAULT 'monday',
             default_sort TEXT NOT NULL DEFAULT 'default',
             default_filter_tab TEXT NOT NULL DEFAULT 'all',
@@ -341,6 +384,7 @@ pub fn db_init(
         "ALTER TABLE user_preferences ADD COLUMN timer_sound INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE user_preferences ADD COLUMN shopping_group_by_aisle INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE user_preferences ADD COLUMN excluded_pantry TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_preferences ADD COLUMN allergens TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE user_preferences ADD COLUMN week_starts_on TEXT NOT NULL DEFAULT 'monday'",
         "ALTER TABLE user_preferences ADD COLUMN default_sort TEXT NOT NULL DEFAULT 'default'",
         "ALTER TABLE user_preferences ADD COLUMN default_filter_tab TEXT NOT NULL DEFAULT 'all'",
@@ -1658,12 +1702,24 @@ pub fn has_recent_auto_cook_log(recipe_id: &str, user_id: &str, within_secs: i64
     .unwrap_or(false)
 }
 
+const MAX_JOB_LOG_DETAIL_LINES: usize = 100;
+const MAX_JOB_LOGS_PER_JOB: i64 = 100;
+
+fn push_detail_line(lines: &mut Vec<String>, line: String) {
+    if lines.len() < MAX_JOB_LOG_DETAIL_LINES {
+        lines.push(line);
+    } else if lines.len() == MAX_JOB_LOG_DETAIL_LINES {
+        lines.push("... (additional entries truncated)".to_string());
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EntityCleanupSummary {
     pub scanned: usize,
     pub updated: usize,
     pub unchanged: usize,
     pub failed: usize,
+    pub details: Vec<String>,
 }
 
 /// Decodes HTML entities (including double-encoded entities, `&nbsp`, and common `&nsbp` typos)
@@ -1735,22 +1791,25 @@ pub fn cleanup_unprocessed_recipe_entities() -> Result<EntityCleanupSummary, std
     for id in ids {
         let Some(mut recipe) = read_recipe(&id) else {
             summary.failed += 1;
+            let msg = format!("Failed to read recipe {id}");
+            tracing::warn!(recipe_id = %id, "Entity cleanup: {msg}");
+            push_detail_line(&mut summary.details, msg);
             continue;
         };
 
-        let mut changed = false;
+        let mut changed_fields: Vec<&str> = Vec::new();
 
         let new_title = clean_html_entities(&recipe.title);
         if new_title != recipe.title {
             recipe.title = new_title;
-            changed = true;
+            changed_fields.push("title");
         }
 
         if let Some(ref desc) = recipe.description {
             let new_desc = clean_html_entities(desc);
             if new_desc != *desc {
                 recipe.description = Some(new_desc);
-                changed = true;
+                changed_fields.push("description");
             }
         }
 
@@ -1761,24 +1820,36 @@ pub fn cleanup_unprocessed_recipe_entities() -> Result<EntityCleanupSummary, std
             .collect();
         if new_ingredients != recipe.ingredients {
             recipe.ingredients = new_ingredients;
-            changed = true;
+            changed_fields.push("ingredients");
         }
 
         let new_markdown = clean_html_entities(&recipe.markdown);
         if new_markdown != recipe.markdown {
             recipe.markdown = new_markdown;
-            changed = true;
+            changed_fields.push("markdown");
         }
 
+        let changed = !changed_fields.is_empty();
         if changed {
             // Clear cached normalized vectors so save_recipe re-parses from the cleaned fields.
             recipe.structured_ingredients.clear();
             recipe.steps.clear();
-            if save_recipe(&recipe).is_err() {
+            if let Err(e) = save_recipe(&recipe) {
                 summary.failed += 1;
+                let msg = format!("Failed to save recipe \"{}\" ({}): {e}", recipe.title, id);
+                tracing::warn!(recipe_id = %id, "Entity cleanup: {msg}");
+                push_detail_line(&mut summary.details, msg);
                 continue;
             }
             summary.updated += 1;
+            let msg = format!(
+                "Cleaned \"{}\" ({}): {}",
+                recipe.title,
+                id,
+                changed_fields.join(", ")
+            );
+            tracing::info!(recipe_id = %id, fields = %changed_fields.join(","), "Entity cleanup: {msg}");
+            push_detail_line(&mut summary.details, msg);
         } else {
             summary.unchanged += 1;
         }
@@ -1787,6 +1858,159 @@ pub fn cleanup_unprocessed_recipe_entities() -> Result<EntityCleanupSummary, std
             let now = unix_now_secs();
             let _ = conn.execute(
                 "INSERT OR REPLACE INTO recipe_cleanup_processed (recipe_id, processed_at, changed) VALUES (?1, ?2, ?3)",
+                rusqlite::params![&id, now, if changed { 1 } else { 0 }],
+            );
+        }
+    }
+
+    Ok(summary)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IntroCleanupSummary {
+    pub scanned: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub failed: usize,
+    pub details: Vec<String>,
+}
+
+fn is_instructions_heading(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let hash_count = trimmed.bytes().take_while(|b| *b == b'#').count();
+    if hash_count == 0 || hash_count > 6 {
+        return false;
+    }
+    let after_hashes = &trimmed[hash_count..];
+    if !after_hashes.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let heading_text = after_hashes
+        .trim()
+        .trim_end_matches('#')
+        .trim()
+        .to_ascii_lowercase();
+    for keyword in [
+        "instructions",
+        "directions",
+        "method",
+        "preparation",
+        "steps",
+    ] {
+        if let Some(rest) = heading_text.strip_prefix(keyword) {
+            if rest.is_empty()
+                || !rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Strips introductory prose/blurbs appearing before the first instructions heading
+/// (`## Instructions`, `## Directions`, `## Method`, `## Preparation`, `## Steps`) in a recipe's
+/// markdown body. Leaves content untouched if another Markdown heading precedes the instructions
+/// heading (e.g. `## Ingredients`).
+pub fn strip_recipe_intro_from_markdown(md: &str) -> (String, Option<String>) {
+    let mut offset = 0usize;
+    for segment in md.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            if is_instructions_heading(line) {
+                let before = &md[..offset];
+                let intro = before.trim();
+                if !intro.is_empty() {
+                    return (md[offset..].to_string(), Some(intro.to_string()));
+                }
+            }
+            // Stop at the first Markdown heading so earlier sections (e.g. Ingredients) are never stripped.
+            break;
+        }
+        offset += segment.len();
+    }
+    (md.to_string(), None)
+}
+
+/// Scans unprocessed recipes, strips introductory prose before the Instructions/Directions heading
+/// from `recipe.markdown` (preserving it in `recipe.description` if empty), saves only modified
+/// recipes, and marks every scanned recipe in `recipe_intro_cleanup_processed` so it is not
+/// re-processed on future runs.
+pub fn cleanup_unprocessed_recipe_intros() -> Result<IntroCleanupSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM recipes WHERE id NOT IN (SELECT recipe_id FROM recipe_intro_cleanup_processed)",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let ids: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = IntroCleanupSummary {
+        scanned: ids.len(),
+        ..Default::default()
+    };
+
+    for id in ids {
+        let Some(mut recipe) = read_recipe(&id) else {
+            summary.failed += 1;
+            let msg = format!("Failed to read recipe {id}");
+            tracing::warn!(recipe_id = %id, "Intro cleanup: {msg}");
+            push_detail_line(&mut summary.details, msg);
+            continue;
+        };
+
+        let (new_markdown, stripped_intro) = strip_recipe_intro_from_markdown(&recipe.markdown);
+        let changed = stripped_intro.is_some();
+
+        if let Some(intro) = stripped_intro {
+            let intro_chars = intro.chars().count();
+            recipe.markdown = new_markdown;
+            let desc_is_empty = recipe
+                .description
+                .as_deref()
+                .map(|d| d.trim().is_empty())
+                .unwrap_or(true);
+            if desc_is_empty {
+                recipe.description = Some(intro);
+            }
+            recipe.steps.clear();
+            if let Err(e) = save_recipe(&recipe) {
+                summary.failed += 1;
+                let msg = format!("Failed to save recipe \"{}\" ({}): {e}", recipe.title, id);
+                tracing::warn!(recipe_id = %id, "Intro cleanup: {msg}");
+                push_detail_line(&mut summary.details, msg);
+                continue;
+            }
+            summary.updated += 1;
+            let note = if desc_is_empty {
+                "copied to description"
+            } else {
+                "kept existing description"
+            };
+            let msg = format!(
+                "Stripped intro ({intro_chars} chars) from \"{}\" ({id}) [{note}]",
+                recipe.title
+            );
+            tracing::info!(recipe_id = %id, intro_chars = intro_chars, copied_to_description = desc_is_empty, "Intro cleanup: {msg}");
+            push_detail_line(&mut summary.details, msg);
+        } else {
+            summary.unchanged += 1;
+        }
+
+        if let Ok(conn) = open_db() {
+            let now = unix_now_secs();
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO recipe_intro_cleanup_processed (recipe_id, processed_at, changed) VALUES (?1, ?2, ?3)",
                 rusqlite::params![&id, now, if changed { 1 } else { 0 }],
             );
         }
@@ -1804,6 +2028,180 @@ pub struct ExpiredCleanupSummary {
     pub oauth_tokens: usize,
     pub oauth_codes: usize,
     pub recipe_shares: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NutritionBackfillSummary {
+    pub scanned: usize,
+    pub estimated: usize,
+    pub already_present: usize,
+    pub skipped_no_ingredients: usize,
+    pub skipped_no_api_key: bool,
+    pub failed: usize,
+    pub details: Vec<String>,
+}
+
+/// Scans unprocessed recipes without nutritional info, marks recipes that already have
+/// `nutrition_json` as processed (never re-processing them), and calls Gemini to estimate
+/// per-serving nutrition for the remaining recipes when a Gemini API key is configured.
+pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummary, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, nutrition_json FROM recipes WHERE id NOT IN (SELECT recipe_id FROM recipe_nutrition_processed)",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let rows: Vec<(String, Option<String>)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = NutritionBackfillSummary {
+        scanned: rows.len(),
+        ..Default::default()
+    };
+
+    let has_key = crate::importer::has_gemini_api_key();
+    if !has_key {
+        summary.skipped_no_api_key = true;
+    }
+
+    let rt = if has_key && !rows.is_empty() {
+        Some(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?,
+        )
+    } else {
+        None
+    };
+
+    let mark_processed = |recipe_id: &str, status: &str| {
+        if let Ok(conn) = open_db() {
+            let now = unix_now_secs();
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO recipe_nutrition_processed (recipe_id, processed_at, status) VALUES (?1, ?2, ?3)",
+                rusqlite::params![recipe_id, now, status],
+            );
+        }
+    };
+
+    for (id, nutrition_json) in rows {
+        let has_existing_nutrition = nutrition_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<crate::models::NutritionInfo>(s).ok())
+            .is_some_and(|n| !n.is_empty());
+
+        if has_existing_nutrition {
+            mark_processed(&id, "existing");
+            summary.already_present += 1;
+            let msg =
+                format!("Skipped recipe {id}: nutritional info already present (marked processed)");
+            tracing::debug!("{msg}");
+            push_detail_line(&mut summary.details, msg);
+            continue;
+        }
+
+        if !has_key {
+            continue;
+        }
+
+        let Some(mut recipe) = read_recipe(&id) else {
+            summary.failed += 1;
+            let msg = format!("Failed to read recipe {id}");
+            tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
+            push_detail_line(&mut summary.details, msg);
+            continue;
+        };
+
+        if recipe.ingredients.is_empty() {
+            mark_processed(&id, "no_ingredients");
+            summary.skipped_no_ingredients += 1;
+            let msg = format!("Skipped \"{}\" ({id}): no ingredients listed", recipe.title);
+            push_detail_line(&mut summary.details, msg);
+            continue;
+        }
+
+        let Some(ref runtime) = rt else {
+            continue;
+        };
+
+        match runtime.block_on(crate::importer::estimate_nutrition_with_gemini(
+            &recipe.title,
+            recipe.servings,
+            &recipe.ingredients,
+        )) {
+            Ok(info) if !info.is_empty() => {
+                let cal = info
+                    .calories
+                    .map(|v| format!("{:.0} kcal", v))
+                    .unwrap_or_else(|| "?".into());
+                let p = info
+                    .protein_g
+                    .map(|v| format!("{:.0}g", v))
+                    .unwrap_or_else(|| "?".into());
+                let c = info
+                    .carbs_g
+                    .map(|v| format!("{:.0}g", v))
+                    .unwrap_or_else(|| "?".into());
+                let f = info
+                    .fat_g
+                    .map(|v| format!("{:.0}g", v))
+                    .unwrap_or_else(|| "?".into());
+                recipe.nutrition = Some(info);
+                if let Err(e) = save_recipe(&recipe) {
+                    summary.failed += 1;
+                    let msg = format!(
+                        "Failed to save nutrition for \"{}\" ({id}): {e}",
+                        recipe.title
+                    );
+                    tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
+                    push_detail_line(&mut summary.details, msg);
+                    continue;
+                }
+                mark_processed(&id, "estimated");
+                summary.estimated += 1;
+                let msg = format!(
+                    "Estimated nutrition for \"{}\" ({id}): {cal}, P {p}, C {c}, F {f}",
+                    recipe.title
+                );
+                tracing::info!(recipe_id = %id, "Nutrition backfill: {msg}");
+                push_detail_line(&mut summary.details, msg);
+            }
+            Ok(_) => {
+                mark_processed(&id, "empty");
+                let msg = format!(
+                    "Gemini returned empty nutrition for \"{}\" ({id})",
+                    recipe.title
+                );
+                tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
+                push_detail_line(&mut summary.details, msg);
+            }
+            Err(e) => {
+                // Do not mark as processed so transient API errors can be retried next run.
+                summary.failed += 1;
+                let msg = format!(
+                    "Failed to estimate nutrition for \"{}\" ({id}): {e}",
+                    recipe.title
+                );
+                tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
+                push_detail_line(&mut summary.details, msg);
+            }
+        }
+    }
+
+    if !has_key {
+        push_detail_line(
+            &mut summary.details,
+            "Gemini API key not configured; remaining recipes without nutrition were not estimated.".to_string(),
+        );
+    }
+
+    Ok(summary)
 }
 
 pub fn cleanup_expired_tokens_and_shares() -> Result<ExpiredCleanupSummary, std::io::Error> {
@@ -1836,6 +2234,7 @@ pub struct OrphanCleanupSummary {
     pub scanned: usize,
     pub removed_uploads: usize,
     pub removed_thumbs: usize,
+    pub details: Vec<String>,
 }
 
 pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error> {
@@ -1887,6 +2286,9 @@ pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error
             summary.scanned += 1;
             if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
                 summary.removed_uploads += 1;
+                let msg = format!("Removed orphaned upload: {name}");
+                tracing::info!("{msg}");
+                push_detail_line(&mut summary.details, msg);
             }
         }
     }
@@ -1907,6 +2309,9 @@ pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error
             summary.scanned += 1;
             if !referenced.contains(&name.to_lowercase()) && std::fs::remove_file(&path).is_ok() {
                 summary.removed_thumbs += 1;
+                let msg = format!("Removed orphaned thumbnail: {name}");
+                tracing::info!("{msg}");
+                push_detail_line(&mut summary.details, msg);
             }
         }
     }
@@ -1943,6 +2348,7 @@ pub struct ImageCacheBackfillSummary {
     pub scanned: usize,
     pub cached: usize,
     pub failed: usize,
+    pub details: Vec<String>,
 }
 
 pub fn backfill_external_recipe_images() -> Result<ImageCacheBackfillSummary, std::io::Error> {
@@ -1986,12 +2392,22 @@ pub fn backfill_external_recipe_images() -> Result<ImageCacheBackfillSummary, st
                 {
                     bump_recipes_version();
                     summary.cached += 1;
+                    let msg =
+                        format!("Cached external image for recipe {id}: {url} -> {local_path}");
+                    tracing::info!("{msg}");
+                    push_detail_line(&mut summary.details, msg);
                 } else {
                     summary.failed += 1;
+                    let msg = format!("Failed to update recipe {id} image path after download");
+                    tracing::warn!("{msg}");
+                    push_detail_line(&mut summary.details, msg);
                 }
             }
             None => {
                 summary.failed += 1;
+                let msg = format!("Failed to download external image for recipe {id}: {url}");
+                tracing::warn!("{msg}");
+                push_detail_line(&mut summary.details, msg);
             }
         }
     }
@@ -4241,6 +4657,8 @@ pub struct UserPreferences {
     pub shopping_group_by_aisle: bool,
     #[serde(default)]
     pub excluded_pantry: String,
+    #[serde(default)]
+    pub allergens: String,
     #[serde(default = "pref_week_default")]
     pub week_starts_on: String,
     #[serde(default = "pref_sort_default")]
@@ -4264,6 +4682,7 @@ impl Default for UserPreferences {
             timer_sound: true,
             shopping_group_by_aisle: true,
             excluded_pantry: String::new(),
+            allergens: String::new(),
             week_starts_on: "monday".to_string(),
             default_sort: "default".to_string(),
             default_filter_tab: "all".to_string(),
@@ -4282,7 +4701,7 @@ pub fn get_user_preferences(user_id: &str) -> UserPreferences {
         "SELECT default_unit, default_temp, default_recipe_public, auto_wakelock_cook, \
                 auto_bakers_mode, timer_sound, shopping_group_by_aisle, excluded_pantry, \
                 week_starts_on, default_sort, default_filter_tab, show_featured_hero, \
-                email_notifications \
+                email_notifications, allergens \
          FROM user_preferences WHERE user_id = ?1",
         [user_id],
         |row| {
@@ -4300,6 +4719,7 @@ pub fn get_user_preferences(user_id: &str) -> UserPreferences {
                 default_filter_tab: row.get(10)?,
                 show_featured_hero: row.get::<_, i64>(11)? != 0,
                 email_notifications: row.get::<_, i64>(12)? != 0,
+                allergens: row.get::<_, String>(13).unwrap_or_default(),
             })
         },
     )
@@ -4329,6 +4749,7 @@ pub fn save_user_preferences(
         timer_sound: prefs.timer_sound,
         shopping_group_by_aisle: prefs.shopping_group_by_aisle,
         excluded_pantry: prefs.excluded_pantry.trim().to_string(),
+        allergens: prefs.allergens.trim().to_string(),
         week_starts_on: match prefs.week_starts_on.trim().to_lowercase().as_str() {
             "sunday" => "sunday",
             _ => "monday",
@@ -4358,8 +4779,8 @@ pub fn save_user_preferences(
             user_id, default_unit, default_temp, default_recipe_public, auto_wakelock_cook, \
             auto_bakers_mode, timer_sound, shopping_group_by_aisle, excluded_pantry, \
             week_starts_on, default_sort, default_filter_tab, show_featured_hero, \
-            email_notifications, updated_at \
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+            email_notifications, allergens, updated_at \
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
          ON CONFLICT(user_id) DO UPDATE SET \
             default_unit = excluded.default_unit, \
             default_temp = excluded.default_temp, \
@@ -4374,6 +4795,7 @@ pub fn save_user_preferences(
             default_filter_tab = excluded.default_filter_tab, \
             show_featured_hero = excluded.show_featured_hero, \
             email_notifications = excluded.email_notifications, \
+            allergens = excluded.allergens, \
             updated_at = excluded.updated_at",
         rusqlite::params![
             user_id,
@@ -4390,6 +4812,7 @@ pub fn save_user_preferences(
             &normalized.default_filter_tab,
             normalized.show_featured_hero as i64,
             normalized.email_notifications as i64,
+            &normalized.allergens,
             now,
         ],
     )
@@ -4882,11 +5305,134 @@ pub fn generate_or_get_thumbnail(filename: &str) -> Result<Vec<u8>, std::io::Err
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct ScheduledJobLogEntry {
+    pub id: i64,
+    pub job_id: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub duration_ms: i64,
+    pub status: String,
+    pub trigger: String,
+    pub summary: String,
+    pub details: Option<String>,
+}
+
+pub struct NewJobLog<'a> {
+    pub job_id: &'a str,
+    pub started_at: u64,
+    pub finished_at: u64,
+    pub duration_ms: u64,
+    pub status: &'a str,
+    pub trigger: &'a str,
+    pub summary: &'a str,
+    pub details: Option<&'a str>,
+}
+
+pub fn append_job_log(entry: &NewJobLog<'_>) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = conn.execute(
+        "CREATE TABLE IF NOT EXISTS scheduled_job_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            details TEXT
+        )",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_scheduled_job_logs_job_id ON scheduled_job_logs(job_id, id DESC)",
+        [],
+    );
+    conn.execute(
+        "INSERT INTO scheduled_job_logs (job_id, started_at, finished_at, duration_ms, status, trigger, summary, details)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            entry.job_id,
+            entry.started_at as i64,
+            entry.finished_at as i64,
+            entry.duration_ms as i64,
+            entry.status,
+            entry.trigger,
+            entry.summary,
+            entry.details
+        ],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+    // Keep the most recent MAX_JOB_LOGS_PER_JOB entries per job
+    let _ = conn.execute(
+        "DELETE FROM scheduled_job_logs
+         WHERE job_id = ?1
+           AND id NOT IN (
+               SELECT id FROM scheduled_job_logs WHERE job_id = ?1 ORDER BY id DESC LIMIT ?2
+           )",
+        rusqlite::params![entry.job_id, MAX_JOB_LOGS_PER_JOB],
+    );
+    Ok(())
+}
+
+pub fn list_job_logs(job_id: &str, limit: usize) -> Vec<ScheduledJobLogEntry> {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let _ = conn.execute(
+        "CREATE TABLE IF NOT EXISTS scheduled_job_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            details TEXT
+        )",
+        [],
+    );
+    let clamped = limit.clamp(1, 200) as i64;
+    let mut stmt = match conn.prepare(
+        "SELECT id, job_id, started_at, finished_at, duration_ms, status, trigger, summary, details
+         FROM scheduled_job_logs
+         WHERE job_id = ?1
+         ORDER BY id DESC
+         LIMIT ?2",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = stmt.query_map(rusqlite::params![job_id, clamped], |row| {
+        Ok(ScheduledJobLogEntry {
+            id: row.get(0)?,
+            job_id: row.get(1)?,
+            started_at: row.get(2)?,
+            finished_at: row.get(3)?,
+            duration_ms: row.get(4)?,
+            status: row.get(5)?,
+            trigger: row.get(6)?,
+            summary: row.get(7)?,
+            details: row.get(8)?,
+        })
+    });
+    match rows {
+        Ok(iter) => iter.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ThumbnailBackfillSummary {
     pub scanned: usize,
     pub created: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub details: Vec<String>,
 }
 
 /// Scans `data/uploads/` and generates 480px WebP thumbnails in `data/uploads/thumbs/`
@@ -4900,6 +5446,7 @@ pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error>
             created: 0,
             skipped: 0,
             failed: 0,
+            details: vec!["Uploads directory does not exist yet".to_string()],
         });
     }
     let _ = std::fs::create_dir_all(&thumbs_dir);
@@ -4909,6 +5456,7 @@ pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error>
         created: 0,
         skipped: 0,
         failed: 0,
+        details: Vec::new(),
     };
 
     for entry in std::fs::read_dir(uploads_dir)? {
@@ -4938,9 +5486,16 @@ pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error>
         }
 
         match generate_or_get_thumbnail(filename) {
-            Ok(_) => summary.created += 1,
+            Ok(_) => {
+                summary.created += 1;
+                let msg = format!("Generated thumbnail for {filename}");
+                tracing::info!("{msg}");
+                push_detail_line(&mut summary.details, msg);
+            }
             Err(e) => {
-                tracing::warn!("Thumbnail backfill failed for {}: {}", filename, e);
+                let msg = format!("Thumbnail backfill failed for {filename}: {e}");
+                tracing::warn!("{msg}");
+                push_detail_line(&mut summary.details, msg);
                 summary.failed += 1;
             }
         }

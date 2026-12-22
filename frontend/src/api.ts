@@ -644,6 +644,13 @@ export const api = {
     });
   },
 
+  async getAdminJobLogs(id: string, limit = 50): Promise<import('./types').ScheduledJobLogEntry[]> {
+    const res = await request<{ job_id: string; logs: import('./types').ScheduledJobLogEntry[] }>(
+      `/admin/jobs/${encodeURIComponent(id)}/logs?limit=${encodeURIComponent(String(limit))}`
+    );
+    return res.logs || [];
+  },
+
   // #1 Connected OAuth Apps
   async getAdminOAuthClients(): Promise<{ clients: any[] }> {
     return request<{ clients: any[] }>('/admin/oauth/clients');
