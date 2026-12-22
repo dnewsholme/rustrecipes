@@ -15,8 +15,12 @@ import { api } from '../api';
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 import {
   COMBUSTION_COMPANY_ID,
+  COMBUSTION_DEVICE_INFO_SERVICE_UUID,
+  COMBUSTION_FW_REV_CHAR_UUID,
+  COMBUSTION_HW_REV_CHAR_UUID,
   COMBUSTION_PRODUCT_PROBE,
   COMBUSTION_PROBE_STATUS_CHAR_UUID,
+  COMBUSTION_SERIAL_CHAR_UUID,
   COMBUSTION_SERVICE_UUID,
   COMBUSTION_UART_RX_CHAR_UUID,
   COMBUSTION_UART_SERVICE_UUID,
@@ -113,14 +117,22 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [selectedStreamProbeId, setSelectedStreamProbeId] = useState<string | null>(null);
   const selectedStreamProbeIdRef = useRef<string | null>(null);
   const wakeLockRef = useRef<any>(null);
+  const lastAutoSyncAtRef = useRef<number>(0);
+  const syncingLogsRef = useRef<boolean>(false);
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSampleRef = useRef<LiveProbeSample | null>(null);
   const [rememberedDevice, setRememberedDevice] = useState<any | null>(null);
   const [includeMeatNet, setIncludeMeatNet] = useState(false);
   const [lastRssi, setLastRssi] = useState<number | null>(null);
   const [showProbeSettings, setShowProbeSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'cook' | 'connection'>('cook');
+  const [showSaveDetails, setShowSaveDetails] = useState(false);
   const [predictionMode, setPredictionMode] = useState<0 | 1 | 2>(1);
   const [safeCookProduct, setSafeCookProduct] = useState<number>(2);
   const [sendingConfig, setSendingConfig] = useState(false);
   const [syncingLogs, setSyncingLogs] = useState(false);
+  const [deviceInfo, setDeviceInfo] = useState<{ serial?: string; hwRev?: string; fwRev?: string } | null>(null);
+  const [gattState, setGattState] = useState<'disconnected' | 'connecting' | 'connected' | 'reconnecting'>('disconnected');
   const [configStatus, setConfigStatus] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanListExpanded, setScanListExpanded] = useState(true);
@@ -258,6 +270,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     bleCharRef.current = null;
     bleDeviceRef.current = null;
     gattBusyRef.current = false;
+    setGattState('disconnected');
   };
 
   // Look up previously paired probe via navigator.bluetooth.getDevices() (no picker needed)
@@ -452,6 +465,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (sessionStartRef.current == null) {
       sessionStartRef.current = decoded.timestampSec;
     }
+    const prevLast = lastSampleRef.current ?? samples[samples.length - 1] ?? null;
+    const timeGap = Boolean(prevLast && decoded.timestampSec - prevLast.timestampSec >= 20);
+    const seqGap = Boolean(
+      prevLast &&
+        typeof decoded.seq === 'number' &&
+        typeof prevLast.seq === 'number' &&
+        decoded.seq - prevLast.seq > 5
+    );
+    const shouldAutoSync = timeGap || seqGap;
+    lastSampleRef.current = decoded;
+
     setSamples((prev) => {
       const last = prev[prev.length - 1];
       // Carry forward last known surface/ambient/raw sensors/prediction so interleaved
@@ -473,11 +497,39 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               ? last.prediction
               : decoded.prediction ?? last?.prediction ?? null,
         foodSafe: decoded.foodSafe ?? last?.foodSafe ?? null,
+        batteryOk: decoded.batteryOk ?? last?.batteryOk,
+        overheatingSensors:
+          decoded.overheatingSensors && decoded.overheatingSensors.length > 0
+            ? decoded.overheatingSensors
+            : decoded.overheatingSensors ?? last?.overheatingSensors ?? [],
+        probeColor: decoded.probeColor ?? last?.probeColor,
+        probeNumber: decoded.probeNumber ?? last?.probeNumber,
+        probeError: decoded.probeError ?? last?.probeError,
+        sessionId: decoded.sessionId ?? last?.sessionId ?? null,
+        samplePeriodMs: decoded.samplePeriodMs ?? last?.samplePeriodMs ?? null,
       };
       return [...prev.slice(-3599), merged];
     });
     setLastUpdatedAt(Date.now());
     setPacketCount((c) => c + 1);
+
+    // Automatically catch up missing historic logs over GATT after a gap (>=20s or >5 seq records)
+    if (
+      shouldAutoSync &&
+      bleDeviceRef.current?.gatt?.connected &&
+      !syncingLogsRef.current &&
+      !gattBusyRef.current &&
+      Date.now() - lastAutoSyncAtRef.current >= 30_000
+    ) {
+      lastAutoSyncAtRef.current = Date.now();
+      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = setTimeout(() => {
+        if (!syncingLogsRef.current && !gattBusyRef.current && bleDeviceRef.current?.gatt?.connected) {
+          setStatus('Gap detected — catching up historic logs…');
+          handleSyncProbeLogs().catch(() => {});
+        }
+      }, 800);
+    }
 
     // Phone-as-proxy relay: push throttled readings (~1/sec) to /api/v1/combustion/live
     if (relayEnabledRef.current) {
@@ -493,6 +545,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             surface_c: decoded.surfaceC,
             ambient_c: decoded.ambientC,
             target_c: targetCRef.current,
+            battery_ok: decoded.batteryOk,
             prediction_seconds: decoded.prediction?.secondsRemaining ?? null,
             prediction_state: decoded.prediction?.stateLabel ?? null,
             prediction_setpoint_c: decoded.prediction?.setpointC ?? null,
@@ -574,6 +627,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const connectToDevice = async (device: any) => {
     const deviceName = device.name || localStorage.getItem(LAST_PROBE_NAME_KEY) || 'combustion-ble';
     bleDeviceRef.current = device;
+    setGattState('connecting');
     try {
       if (device.id) localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
       if (device.name) localStorage.setItem(LAST_PROBE_NAME_KEY, device.name);
@@ -586,16 +640,19 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         blePollRef.current = null;
       }
       if (manualDisconnectRef.current) {
+        setGattState('disconnected');
         setStatus(`Disconnected from ${deviceName}`);
         return;
       }
       const attempt = reconnectAttemptsRef.current + 1;
       if (attempt > 5) {
+        setGattState('disconnected');
         setStatus(`Disconnected from ${deviceName} (auto-reconnect stopped after 5 tries)`);
         return;
       }
       reconnectAttemptsRef.current = attempt;
       const delayMs = Math.min(10000, attempt * 2000);
+      setGattState('reconnecting');
       setStatus(`Connection dropped — reconnecting to ${deviceName} (${attempt}/5) in ${delayMs / 1000}s…`);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = setTimeout(() => {
@@ -638,6 +695,31 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         'Get characteristic'
       );
       bleCharRef.current = characteristic;
+
+      // Best-effort read of Device Information Service (0x180A) for Serial / HW / FW
+      server
+        .getPrimaryService(COMBUSTION_DEVICE_INFO_SERVICE_UUID)
+        .then(async (infoSvc: any) => {
+          const dec = new TextDecoder();
+          const readStr = async (uuid: number): Promise<string | undefined> => {
+            try {
+              const ch = await infoSvc.getCharacteristic(uuid);
+              const v: DataView = await ch.readValue();
+              return dec.decode(v).replace(/\0/g, '').trim() || undefined;
+            } catch {
+              return undefined;
+            }
+          };
+          const [serial, hwRev, fwRev] = await Promise.all([
+            readStr(COMBUSTION_SERIAL_CHAR_UUID),
+            readStr(COMBUSTION_HW_REV_CHAR_UUID),
+            readStr(COMBUSTION_FW_REV_CHAR_UUID),
+          ]);
+          if (serial || hwRev || fwRev) {
+            setDeviceInfo({ serial, hwRev, fwRev });
+          }
+        })
+        .catch(() => {});
 
       const handleValue = (value: DataView | undefined, fromNotify: boolean) => {
         if (!value || value.byteLength === 0) return;
@@ -685,6 +767,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         gattBusyRef.current = false;
       }
       reconnectAttemptsRef.current = 0;
+      setGattState('connected');
       setSource('ble');
 
       if (notifyErrMsg) {
@@ -777,7 +860,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             { services: [COMBUSTION_SERVICE_UUID] },
             { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
           ],
-          optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
+          optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID, COMBUSTION_DEVICE_INFO_SERVICE_UUID],
           optionalManufacturerData: [COMBUSTION_COMPANY_ID],
         });
       } else {
@@ -794,7 +877,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 ],
               },
             ],
-            optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
+            optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID, COMBUSTION_DEVICE_INFO_SERVICE_UUID],
             optionalManufacturerData: [COMBUSTION_COMPANY_ID],
           });
         } catch (filterErr: any) {
@@ -808,7 +891,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               { services: [COMBUSTION_SERVICE_UUID] },
               { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
             ],
-            optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
+            optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID, COMBUSTION_DEVICE_INFO_SERVICE_UUID],
             optionalManufacturerData: [COMBUSTION_COMPANY_ID],
           });
         }
@@ -907,6 +990,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
 
     setSyncingLogs(true);
+    syncingLogsRef.current = true;
     gattBusyRef.current = true;
     try {
       const statusService = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
@@ -1026,6 +1110,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setError(`Failed to sync logs: ${err?.message || err}`);
     } finally {
       gattBusyRef.current = false;
+      syncingLogsRef.current = false;
       setSyncingLogs(false);
     }
   };
@@ -1694,13 +1779,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               }}
               title={
                 source === 'ble'
-                  ? 'Connected via Web Bluetooth GATT (supports writing device settings)'
+                  ? `GATT connection state: ${gattState}`
                   : source === 'ble-adv'
                     ? 'Listening passively to BLE broadcasts (zero lock, works alongside Combustion app)'
                     : 'Receiving relayed live stream from server'
               }
             >
-              {source === 'ble' ? 'GATT' : source === 'ble-adv' ? 'Passive BLE' : 'Live Stream'}
+              {source === 'ble'
+                ? `GATT · ${gattState === 'connected' ? 'Connected' : gattState === 'reconnecting' ? 'Reconnecting…' : gattState === 'connecting' ? 'Connecting…' : 'Disconnected'}`
+                : source === 'ble-adv'
+                  ? 'Passive BLE'
+                  : 'Live Stream'}
             </span>
           )}
           {lastUpdatedAt && (
@@ -1723,6 +1812,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               </span>
             );
           })()}
+          {latest?.batteryOk != null && (
+            <span
+              id="live-probe-battery-status"
+              style={{
+                color: latest.batteryOk ? '#10b981' : '#ef4444',
+                fontWeight: latest.batteryOk ? 500 : 700,
+              }}
+              title="Combustion's BLE protocol reports binary battery status (OK or Low)"
+            >
+              · Battery: {latest.batteryOk ? 'OK' : 'Low'}
+            </span>
+          )}
+          {latest?.probeNumber != null && (
+            <span title="Probe slot ID and color from BLE mode/ID byte">
+              · #{latest.probeNumber}
+              {latest.probeColor ? ` (${latest.probeColor})` : ''}
+            </span>
+          )}
         </div>
         );
       })()}
@@ -1761,6 +1868,35 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           </div>
         );
       })()}
+
+      {(latest?.probeError || (latest?.overheatingSensors && latest.overheatingSensors.length > 0)) && (
+        <div
+          id="live-probe-overheat-banner"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.45rem',
+            padding: '0.5rem 0.75rem',
+            borderRadius: 10,
+            background: 'rgba(239, 68, 68, 0.14)',
+            border: '1px solid rgba(239, 68, 68, 0.48)',
+            color: '#ef4444',
+            fontSize: '0.82rem',
+            fontWeight: 700,
+          }}
+        >
+          <span>
+            {latest?.probeError
+              ? '⚠ Probe Error Mode reported'
+              : `⚠ Overheating sensor${latest!.overheatingSensors!.length === 1 ? '' : 's'}: ${latest!.overheatingSensors!.join(', ')}`}
+          </span>
+          <span style={{ fontWeight: 500, fontSize: '0.76rem' }}>
+            Reduce heat or reposition probe immediately
+          </span>
+        </div>
+      )}
 
       {latest?.foodSafe && (() => {
         const fs = latest.foodSafe;
@@ -2004,7 +2140,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
       {(samples.length > 0 || source !== 'idle') && (
         <div style={{ display: 'grid', gap: '0.5rem', borderTop: '1px solid var(--border)', paddingTop: '0.65rem' }}>
-          {samples.length > 0 && (
+          {samples.length > 0 && showSaveDetails && (
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
               <div style={{ display: 'inline-flex', gap: 2 }} aria-label="Cook rating">
                 {[1, 2, 3, 4, 5].map((star) => (
@@ -2037,19 +2173,15 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             </div>
           )}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {latest && pullTempC == null && (
+          {samples.length > 0 && (
             <button
               type="button"
-              id="probe-mark-pulled-btn"
-              className="btn btn-secondary btn-sm"
-              style={{ flex: '1 1 120px', minHeight: 42, justifyContent: 'center' }}
-              onClick={() => {
-                setPullTempC(latest.coreC);
-                setRestStartedAt(Date.now());
-                setRestElapsedSec(0);
-              }}
+              id="probe-toggle-note-btn"
+              className={`btn btn-sm ${showSaveDetails ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ minHeight: 42, justifyContent: 'center', fontSize: '0.8rem' }}
+              onClick={() => setShowSaveDetails((v) => !v)}
             >
-              Mark Pulled / Rest
+              {cookRating != null || cookNote.trim() ? 'Note / Rating ✓' : '+ Note / Rating'}
             </button>
           )}
           <button
@@ -2106,14 +2238,72 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           <div
             style={{
               display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '0.3rem',
+              background: 'var(--bg-card)',
+              padding: '0.25rem',
+              borderRadius: 8,
+              border: '1px solid var(--border)',
+            }}
+          >
+            <button
+              type="button"
+              className={`btn btn-sm ${settingsTab === 'cook' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ minHeight: 32, justifyContent: 'center', fontWeight: 600, fontSize: '0.78rem' }}
+              onClick={() => setSettingsTab('cook')}
+            >
+              Cook Config
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${settingsTab === 'connection' ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ minHeight: 32, justifyContent: 'center', fontWeight: 600, fontSize: '0.78rem' }}
+              onClick={() => setSettingsTab('connection')}
+            >
+              Connection &amp; Info
+            </button>
+          </div>
+
+          {settingsTab === 'connection' && (
+          <div
+            style={{
+              display: 'grid',
               gap: '0.55rem',
-              paddingBottom: '0.75rem',
-              borderBottom: '1px solid var(--border)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-                Probe Device Configuration (Bluetooth UART)
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+                  Probe Device Configuration (Bluetooth UART)
+                </span>
+                <span
+                  id="probe-gatt-state-badge"
+                  className="badge"
+                  style={{
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    background:
+                      gattState === 'connected'
+                        ? 'rgba(16, 185, 129, 0.16)'
+                        : gattState === 'connecting' || gattState === 'reconnecting'
+                          ? 'rgba(245, 158, 11, 0.16)'
+                          : 'rgba(148, 163, 184, 0.16)',
+                    color:
+                      gattState === 'connected'
+                        ? '#10b981'
+                        : gattState === 'connecting' || gattState === 'reconnecting'
+                          ? '#f59e0b'
+                          : 'var(--text-secondary)',
+                  }}
+                >
+                  {gattState === 'connected'
+                    ? 'GATT Connected'
+                    : gattState === 'reconnecting'
+                      ? 'Reconnecting…'
+                      : gattState === 'connecting'
+                        ? 'Connecting…'
+                        : 'Disconnected'}
+                </span>
               </div>
               <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                 {rememberedDevice && (
@@ -2191,8 +2381,39 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               />
               Include Display / Booster (MeatNet) in Bluetooth picker
             </label>
-          </div>
 
+            {(deviceInfo || latest?.sessionId != null || latest?.samplePeriodMs != null) && (
+              <div
+                id="probe-device-info"
+                style={{
+                  borderTop: '1px solid var(--border)',
+                  paddingTop: '0.6rem',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem 1rem',
+                  fontSize: '0.76rem',
+                  color: 'var(--text-secondary)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {deviceInfo?.serial && <span>Serial: <strong>{deviceInfo.serial}</strong></span>}
+                {deviceInfo?.fwRev && <span>FW: <strong>{deviceInfo.fwRev}</strong></span>}
+                {deviceInfo?.hwRev && <span>HW: <strong>{deviceInfo.hwRev}</strong></span>}
+                {latest?.sessionId != null && (
+                  <span>
+                    Session: <strong>0x{latest.sessionId.toString(16).toUpperCase().padStart(8, '0')}</strong>
+                  </span>
+                )}
+                {latest?.samplePeriodMs != null && (
+                  <span>Sample period: <strong>{(latest.samplePeriodMs / 1000).toFixed(1)}s</strong></span>
+                )}
+              </div>
+            )}
+          </div>
+          )}
+
+          {settingsTab === 'cook' && (
+          <div style={{ display: 'grid', gap: '0.8rem' }}>
           {/* Quick pull temperature presets for one-tap mobile setup */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
             {[
@@ -2313,6 +2534,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
           {configStatus && (
             <div style={{ color: '#10b981', fontWeight: 600, fontSize: '0.82rem' }}>{configStatus}</div>
+          )}
+          </div>
           )}
         </div>
       )}

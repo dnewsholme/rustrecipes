@@ -106,9 +106,10 @@ test.describe('Combustion Data', () => {
     // API button should no longer be on the main probe panel
     await expect(page.locator('#live-probe-panel').getByRole('button', { name: 'API', exact: true })).toHaveCount(0);
 
-    // Open Settings drawer and verify GATT + MeatNet controls live inside it
+    // Open Settings drawer -> Connection & Info tab and verify GATT + MeatNet controls live inside it
     await page.click('#probe-settings-toggle-btn');
     await expect(page.locator('#probe-settings-panel')).toBeVisible();
+    await page.locator('#probe-settings-panel').getByRole('button', { name: 'Connection & Info' }).click();
     await expect(page.locator('#probe-settings-panel #probe-connect-gatt-btn')).toBeVisible();
     await expect(page.locator('#probe-settings-panel #probe-meatnet-toggle')).toBeVisible();
 

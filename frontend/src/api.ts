@@ -840,6 +840,7 @@ export const api = {
     surface_c?: number | null;
     ambient_c?: number | null;
     target_c?: number | null;
+    battery_ok?: boolean;
     prediction_seconds?: number | null;
     prediction_state?: string | null;
     prediction_setpoint_c?: number | null;

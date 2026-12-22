@@ -26,9 +26,21 @@ export interface LiveProbeSample {
   probeId?: string;
   prediction?: CombustionPrediction | null;
   foodSafe?: CombustionFoodSafeStatus | null;
+  batteryOk?: boolean;
+  overheatingSensors?: string[];
+  probeColor?: string;
+  probeNumber?: number;
+  probeError?: boolean;
+  sessionId?: number | null;
+  samplePeriodMs?: number | null;
   rawSensorsC?: number[] | null;
   seq?: number;
 }
+
+export const COMBUSTION_DEVICE_INFO_SERVICE_UUID = 0x180a;
+export const COMBUSTION_SERIAL_CHAR_UUID = 0x2a25;
+export const COMBUSTION_HW_REV_CHAR_UUID = 0x2a27;
+export const COMBUSTION_FW_REV_CHAR_UUID = 0x2a26;
 
 export const COMBUSTION_COMPANY_ID = 0x09c7;
 export const COMBUSTION_PRODUCT_PROBE = 0x01;
@@ -378,9 +390,16 @@ export function decodeCombustionStatusPayload(
     const sensors = decodeRawSensors(bytes, tempOffset);
     if (sensors.length !== 8) continue;
 
-    // Mode and ID byte (offset + 13): bits 0..1 = Mode (0=Normal, 1=Instant Read, 2=Reserved, 3=Error)
+    // Mode and ID byte (offset + 13):
+    // bits 0..1 = Mode (0=Normal, 1=Instant Read, 2=Reserved, 3=Error)
+    // bits 2..4 = Color ID (0=Yellow, 1=Grey)
+    // bits 5..7 = Probe # (0..7 -> IDs 1..8)
     const modeByte = bytes[tempOffset + 13] ?? 0;
     const probeMode = modeByte & 0x03;
+    const colorId = (modeByte >> 2) & 0x07;
+    const probeColor = colorId === 0 ? 'Yellow' : colorId === 1 ? 'Grey' : `Color ${colorId}`;
+    const probeNumber = ((modeByte >> 5) & 0x07) + 1;
+    const probeError = probeMode === 3;
 
     // Instant Read mode: ONLY T1 (sensors[0]) has the reading; T2–T8 are 0 (-20.0°C).
     if (probeMode === 1) {
@@ -411,6 +430,7 @@ export function decodeCombustionStatusPayload(
     // Battery Status and Virtual Sensors byte (offset + 14):
     // bit 0 = Battery status; bits 1..3 = Core (0..5); bits 4..5 = Surface (0..3 -> T4..T7); bits 6..7 = Ambient (0..3 -> T5..T8)
     const vsByte = bytes[tempOffset + 14] ?? 0;
+    const batteryOk = (vsByte & 0x01) === 0;
     const coreIdx = Math.min(5, (vsByte >> 1) & 0x07);
     const surfaceIdx = Math.min(3, (vsByte >> 4) & 0x03) + 3;
     const ambientIdx = Math.min(3, (vsByte >> 6) & 0x03) + 4;
@@ -421,6 +441,18 @@ export function decodeCombustionStatusPayload(
       const prediction = decodePredictionStatus(bytes, tempOffset + 15);
       const seq = tempOffset === 8 && bytes.length >= 8 ? view.getUint32(4, true) : undefined;
       const foodSafe = tempOffset === 8 && bytes.length >= 48 ? decodeFoodSafeStatus(bytes, 40) : null;
+      const overheatOffset = tempOffset === 8 ? 48 : 21;
+      const overheatingSensors: string[] = [];
+      if (bytes.length > overheatOffset) {
+        const mask = bytes[overheatOffset] ?? 0;
+        for (let i = 0; i < 8; i++) {
+          if ((mask & (1 << i)) !== 0) overheatingSensors.push(`T${i + 1}`);
+        }
+      }
+      const sessionId =
+        tempOffset === 8 && bytes.length >= 98 ? view.getUint32(94, true) || null : null;
+      const samplePeriodMs =
+        tempOffset === 8 && bytes.length >= 100 ? view.getUint16(98, true) || null : null;
       return {
         timestampSec: Date.now() / 1000,
         coreC,
@@ -428,6 +460,13 @@ export function decodeCombustionStatusPayload(
         ambientC: Number.isFinite(ambientC) && ambientC > -19 && ambientC < 400 ? ambientC : null,
         probeId,
         prediction,
+        batteryOk,
+        overheatingSensors,
+        probeColor,
+        probeNumber,
+        probeError,
+        ...(sessionId != null ? { sessionId } : {}),
+        ...(samplePeriodMs != null ? { samplePeriodMs } : {}),
         ...(foodSafe ? { foodSafe } : {}),
         rawSensorsC: sensors,
         ...(seq != null ? { seq } : {}),
