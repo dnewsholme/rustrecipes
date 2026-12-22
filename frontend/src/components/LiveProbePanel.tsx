@@ -486,15 +486,41 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
     const controller = new AbortController();
     advAbortRef.current = controller;
+    let gotAnyPacket = false;
+    let advWatchTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      if (!gotAnyPacket && !controller.signal.aborted) {
+        setStatus(
+          `No BLE broadcast yet from ${deviceName}. Make sure the probe is awake (out of charger), or open Settings → Connect via Bluetooth (GATT) on desktop.`
+        );
+      }
+    }, 10000);
+    controller.signal.addEventListener('abort', () => {
+      if (advWatchTimer) {
+        clearTimeout(advWatchTimer);
+        advWatchTimer = null;
+      }
+    });
+
     device.addEventListener('advertisementreceived', (event: any) => {
+      gotAnyPacket = true;
+      if (advWatchTimer) {
+        clearTimeout(advWatchTimer);
+        advWatchTimer = null;
+      }
       const mfgData: Map<number, DataView> | undefined = event.manufacturerData;
       const payload = mfgData?.get(COMBUSTION_COMPANY_ID);
       if (typeof event.rssi === 'number') setLastRssi(event.rssi);
-      if (!payload) return;
+      if (!payload) {
+        setStatus(`Saw ${deviceName} broadcast without Combustion 0x09C7 data — try Settings → Connect via Bluetooth (GATT).`);
+        return;
+      }
       const info = identifyCombustionDevice(payload);
       // Accept both direct Probe (0x01) and MeatNet Repeater (0x02) repeated probe packets.
       // Skip Display (0x04), Booster (0x05), and Grill Gauge (0x03) node metadata packets.
-      if (info.type !== 'probe' && info.type !== 'repeater') return;
+      if (info.type !== 'probe' && info.type !== 'repeater') {
+        setStatus(`Hearing ${info.label}${info.serial ? ` ${info.serial}` : ''} (${deviceName}) — waiting for probe/repeater packet…`);
+        return;
+      }
       const label = info.serial ? `${info.label} ${info.serial}` : `${info.label} (${deviceName})`;
       const decoded = decodeCombustionStatusPayload(payload, label, true);
       if (decoded) {
@@ -718,10 +744,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
           ],
           optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
+          optionalManufacturerData: [COMBUSTION_COMPANY_ID],
         });
       } else {
         try {
-          // Filter strictly to Product Type 0x01 (Predictive Probe) so Display (0x02) and Booster (0x03) are excluded.
+          // Filter strictly to Product Type 0x01 (Predictive Probe) so Display (0x04) and Booster (0x05) are excluded.
           device = await nav.bluetooth.requestDevice({
             filters: [
               {
@@ -734,6 +761,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               },
             ],
             optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
+            optionalManufacturerData: [COMBUSTION_COMPANY_ID],
           });
         } catch (filterErr: any) {
           // If user cancelled or browser rejected dataPrefix filter, surface cancel or fall back gracefully
@@ -747,6 +775,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
             ],
             optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
+            optionalManufacturerData: [COMBUSTION_COMPANY_ID],
           });
         }
       }
