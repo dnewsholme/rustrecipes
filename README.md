@@ -4,7 +4,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 
 ![Theme](https://img.shields.io/badge/Theme-Modern_Slate_Kitchen-amber?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/Built_with-Rust-black?style=flat-square&logo=rust)
-![MCP](https://img.shields.io/badge/MCP-OAuth_2.1_%7C_25_Tools-10b981?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-OAuth_2.1_%7C_31_Tools-10b981?style=flat-square)
 ![Rust Coverage](docs/coverage.svg)
 ![Playwright UI Coverage](docs/playwright-coverage.svg)
 
@@ -36,7 +36,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 - **Private Recipe Share Links** — Generate expiring, revocable read-only share links (`/share/{token}`) for private recipes without making them public.
 - **Ingredient Scaling & Unit Conversion** — Scale yields (0.5x–2x) and convert between Original, Metric, and Imperial inline with highlighted conversion text.
 - **Baker's Percentage Mode** — Auto-activates for `bread`/`dough` tagged recipes, showing hydration and ratios relative to flour weight.
-- **Combustion Inc. Integration** — Upload thermometer CSV exports to visualize core, surface, and ambient temps with interactive lazy-loaded charts.
+- **Combustion Inc. Integration** — Dedicated `/combustion` live probe page with Passive BLE (`watchAdvertisements`), Scan Nearby MeatNet discovery, GATT device configuration (Prediction / SafeCook), phone-as-relay live streaming, multi-probe picker, quick `°C`/`°F` toggle, Wake Lock, stale-reading alerts, `sessionStorage` cook persistence, rest/carryover tracking, and CSV upload/history charts.
 - **Fermentation Calculator** — Estimates proofing times based on yeast/starter amounts and kitchen temperature.
 - **Smart Import** — Scrape recipes from URLs (LD+JSON or Gemini AI fallback), import Paprika archives, or snap a photo of a cookbook page with AI Vision. External recipe images are automatically cached locally.
 - **YouTube Import** — Paste a YouTube URL to generate a recipe from the transcript via Gemini AI, with an embedded player for follow-along.
@@ -74,6 +74,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 | `/share/{token}` | `GET` | Public read-only fetch of a shared private recipe. |
 | `/recipes/{id}/cook-log` | `GET`, `POST` | List or add "Made It" cook log entries with optional rating (1–5) and note. |
 | `/recipes/{id}/cook-log/{log_id}` | `DELETE` | Delete a cook log entry. |
+| `/combustion/live` | `GET`, `POST` | Long-poll active live probe readings or ingest/clear/archive a live session. |
 | `/household` | `GET`, `POST` | View current shared household or create a new one with an invite code. |
 | `/household/join` | `POST` | Join an existing household using an invite code. |
 | `/household/leave` | `POST` | Leave the current household. |
@@ -108,11 +109,12 @@ Bearer token authentication (`Authorization: Bearer <token>`) — supporting per
 
 ## 🤖 MCP Server & OAuth 2.1 (Gemini / AI Clients)
 
-Recipe Manager ships a built-in **Streamable HTTP MCP server** (JSON-RPC 2.0) at `POST /mcp` (and `POST /api/v1/mcp`) with **25 tools**:
+Recipe Manager ships a built-in **Streamable HTTP MCP server** (JSON-RPC 2.0) at `POST /mcp` (and `POST /api/v1/mcp`) with **31 tools**:
 
 - **Recipes**: `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `bulk_update_recipes`, `delete_recipe`, `toggle_favorite`, `get_recipe_notes`, `save_recipe_notes`, `import_recipe_from_url`
 - **Tags & Pantry**: `search_by_ingredients`, `get_tags`, `rename_tag`
-- **Planning & History**: `get_meal_plan`, `add_to_meal_plan`, `remove_from_meal_plan`, `suggest_meal_plan`, `get_shopping_list`, `generate_shopping_list`, `log_recipe_cooked`, `get_cook_history`
+- **Planning & History**: `get_meal_plan`, `add_to_meal_plan`, `remove_from_meal_plan`, `suggest_meal_plan`, `get_shopping_list`, `generate_shopping_list`, `log_recipe_cooked`, `get_cook_history`, `delete_cook_log`
+- **Combustion Live & History**: `get_combustion_live`, `push_combustion_reading`, `clear_combustion_live`, `archive_combustion_live`, `get_combustion_history`
 - **Reference & Admin**: `get_cooking_temps`, `get_spices`, `get_system_info` (admin), `get_application_logs` (admin)
 
 ### OAuth 2.1 Discovery & Endpoints

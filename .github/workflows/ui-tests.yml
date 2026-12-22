@@ -8,6 +8,8 @@ on:
       - 'README.md'
       - 'AGENTS.md'
       - '.agents/**'
+      - 'wiki'
+      - 'wiki/**'
   pull_request:
     branches: [ main ]
     paths-ignore:
@@ -15,6 +17,8 @@ on:
       - 'README.md'
       - 'AGENTS.md'
       - '.agents/**'
+      - 'wiki'
+      - 'wiki/**'
 
 jobs:
   build:

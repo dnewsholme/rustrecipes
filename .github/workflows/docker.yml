@@ -9,6 +9,8 @@ on:
       - 'README.md'
       - 'AGENTS.md'
       - '.agents/**'
+      - 'wiki'
+      - 'wiki/**'
   # Allow manual triggering of the workflow
   workflow_dispatch:
   

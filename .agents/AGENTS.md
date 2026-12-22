@@ -40,7 +40,9 @@ This document defines mandatory guidelines, architecture blueprints, build/test 
 ## 📂 Repository Layout & Module Blueprint
 
 - [src/main.rs](file:///home/daryl/git/recipemanager/src/main.rs): App entry point, Tokio runtime, Axum router initialization, static asset mounting (`/static`, `/assets`, `/app`), `AppState` setup, data export handler, and HTML page route handlers.
-- [src/api.rs](file:///home/daryl/git/recipemanager/src/api.rs): RESTful JSON API routes (`/recipes`, `/ferment`, `/temps`, `/spices`, `/log7`, `/import`, `/shopping-list`, `/meal-plan`, `/user/export`) and bearer token auth middleware (`require_api_token`).
+- [src/api.rs](file:///home/daryl/git/recipemanager/src/api.rs): RESTful JSON API routes (`/recipes`, `/ferment`, `/temps`, `/spices`, `/log7`, `/import`, `/shopping-list`, `/meal-plan`, `/user/export`, `/combustion/live`) and bearer token auth middleware (`require_api_token`).
+- [src/live_probe.rs](file:///home/daryl/git/recipemanager/src/live_probe.rs): In-memory `LiveProbeHub` with `tokio::sync::Notify` long-polling for real-time Combustion Inc. probe streaming, clearing, and CSV archival.
+- [src/mcp.rs](file:///home/daryl/git/recipemanager/src/mcp.rs): Streamable HTTP JSON-RPC 2.0 MCP server (`POST /mcp`, `POST /api/v1/mcp`) with 31 tools including full Combustion live probe & cook-log controls.
 - [src/openapi.rs](file:///home/daryl/git/recipemanager/src/openapi.rs): OpenAPI 3.0 specification definition and Swagger UI HTML renderer.
 - [src/storage.rs](file:///home/daryl/git/recipemanager/src/storage.rs): DB migration, initialization, prepared statement CRUD operations (`save_recipe`, `get_recipe`, user/passkey models, meal planning, shopping list, `export_user_data`).
 - [src/models.rs](file:///home/daryl/git/recipemanager/src/models.rs): Core database entity structs (`Recipe`, `User`, `UserPasskey`, `ShoppingListItem`, `MealPlanItem`, `UserDataExport`).
@@ -119,3 +121,9 @@ Detailed standards are available in [.agents/coding_style.md](file:///home/daryl
 4. **Always Update Tests Alongside Code & UI Changes**:
    - Whenever adding, removing, renaming, or restructuring UI elements, DOM IDs/classes/tags, routes, or API/MCP behavior, grep `tests/ui/` and Rust unit tests for affected selectors/assertions and update them in the same change before finishing.
    - When changing list markup or layout (e.g., wrapping items in aisle groups or moving a panel to its own route), preserve semantic selectors or update Playwright specs immediately to prevent CI regressions.
+5. **Combustion Inc. BLE & Live Probe Conventions**:
+   - Dedicated probe UI lives at `/combustion` (`CombustionPageView.tsx`) using `LiveProbePanel.tsx` (also embedded on recipe detail pages).
+   - Default to Passive BLE (`watchAdvertisements()` with `optionalManufacturerData: [0x09C7]`); decode only Product Type `0x01` (Probe) and `0x02` (MeatNet Repeater) frames while skipping `0x03–0x06` node metadata packets.
+   - Direct UART/GATT settings writes (Set Prediction, SafeCook, Reset SafeCook) are browser-only via Web Bluetooth; the Kubernetes host (`nuc`) has no Bluetooth adapter.
+   - Keep GATT connect/reconnect and the MeatNet picker toggle inside `#probe-settings-panel`, and do not re-add the inline API snippet button to `#live-probe-panel` (documented on `/api`).
+   - Run `cargo fmt --all` before committing Rust changes (`src/mcp.rs`, `src/live_probe.rs`, etc.).
