@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useHiddenSections } from '../utils/sections';
 import { createPortal } from 'react-dom';
 import {
   ChefHat,
@@ -13,6 +14,7 @@ import {
   ChevronDown,
   Thermometer,
   Activity,
+  History,
   Clock,
   X,
   Wand2,
@@ -96,6 +98,7 @@ export const Header: React.FC<HeaderProps> = ({
   const mobileAddRef = useRef<HTMLDivElement>(null);
 
   // WakeLock Effect
+  const hiddenSections = useHiddenSections();
   useEffect(() => {
     const shouldKeepAwake = wakeLockActive || timerRunning;
 
@@ -370,6 +373,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {/* Meal Plan */}
+            {!hiddenSections.has('meal_plan') && (
             <button
               onClick={() => navigate('meal-plan')}
               className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
@@ -386,8 +390,10 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               )}
             </button>
+            )}
 
             {/* Shopping List */}
+            {!hiddenSections.has('shopping') && (
             <button
               onClick={() => navigate('shopping-list')}
               className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
@@ -404,8 +410,10 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               )}
             </button>
+            )}
 
             {/* Desktop Cooking Temperatures Page Button (moved to bottom nav on mobile) */}
+            {!hiddenSections.has('temps') && (
             <button
               id="temps-toggle-btn"
               onClick={() => navigate('temps')}
@@ -415,7 +423,9 @@ export const Header: React.FC<HeaderProps> = ({
               <Thermometer size={17} />
               <span className="show-when-sidebar">Cooking Temps</span>
             </button>
+            )}
 
+            {!hiddenSections.has('combustion') && (
             <button
               id="combustion-toggle-btn"
               onClick={() => navigate('combustion')}
@@ -425,6 +435,19 @@ export const Header: React.FC<HeaderProps> = ({
               <Activity size={17} />
               <span className="show-when-sidebar">Combustion Probe</span>
             </button>
+            )}
+
+            {!hiddenSections.has('history') && (
+            <button
+              id="history-toggle-btn"
+              onClick={() => navigate('history')}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'history' ? 'btn-primary' : 'btn-ghost'}`}
+              title="Cooking History & Insights"
+            >
+              <History size={17} />
+              <span className="show-when-sidebar">Cooking History</span>
+            </button>
+            )}
 
             <button
               ref={sidebarTimerRef}
@@ -815,6 +838,7 @@ export const Header: React.FC<HeaderProps> = ({
                         <span>Settings</span>
                       </button>
 
+                      {!hiddenSections.has('temps') && (
                       <button
                         id="mobile-menu-temps-btn"
                         type="button"
@@ -828,6 +852,23 @@ export const Header: React.FC<HeaderProps> = ({
                         <Thermometer size={16} />
                         <span>Cooking Temps</span>
                       </button>
+                      )}
+
+                      {!hiddenSections.has('history') && (
+                      <button
+                        id="mobile-menu-history-btn"
+                        type="button"
+                        onClick={() => {
+                          setProfileDropdownOpen(false);
+                          navigate('history');
+                        }}
+                        className="dropdown-item hide-when-sidebar"
+                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
+                      >
+                        <History size={16} />
+                        <span>Cooking History</span>
+                      </button>
+                      )}
 
                       <a
                         href={`${getAppBase()}/api/docs`}
@@ -929,6 +970,7 @@ export const Header: React.FC<HeaderProps> = ({
           <span>Recipes</span>
         </button>
 
+        {!hiddenSections.has('meal_plan') && (
         <button
           id="mobile-nav-meal-plan"
           type="button"
@@ -943,6 +985,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
           <span>Plan</span>
         </button>
+        )}
 
         <div ref={mobileAddRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
           <button
@@ -1000,6 +1043,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
+        {!hiddenSections.has('shopping') && (
         <button
           id="mobile-nav-shopping"
           type="button"
@@ -1014,7 +1058,9 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
           <span>Shop</span>
         </button>
+        )}
 
+        {!hiddenSections.has('combustion') && (
         <button
           id="mobile-nav-combustion"
           type="button"
@@ -1024,6 +1070,7 @@ export const Header: React.FC<HeaderProps> = ({
           <Activity size={20} />
           <span>Probe</span>
         </button>
+        )}
       </nav>
     </>
   );

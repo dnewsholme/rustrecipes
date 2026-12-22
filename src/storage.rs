@@ -4514,7 +4514,7 @@ pub struct CookLogMeta {
     pub carryover_c: Option<f64>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CookStatRecipe {
     pub recipe_id: String,
     pub recipe_title: String,
@@ -4523,19 +4523,19 @@ pub struct CookStatRecipe {
     pub last_made_at: i64,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MonthlyCookCount {
     pub month: String,
     pub count: usize,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CookTagCount {
     pub tag: String,
     pub count: usize,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct UserCookStats {
     pub total_cooks: usize,
     pub unique_recipes: usize,
@@ -4546,7 +4546,7 @@ pub struct UserCookStats {
     pub top_tags: Vec<CookTagCount>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RecentCookLogEntry {
     pub id: String,
     pub recipe_id: String,
@@ -5898,6 +5898,11 @@ pub fn export_user_data(user_id: &str) -> Result<crate::models::UserDataExport, 
         Err(_) => time::OffsetDateTime::now_utc().to_string(),
     };
 
+    let cook_logs = list_recent_cook_logs(user_id, 10_000);
+    let cook_stats = get_user_cook_stats(user_id);
+    let preferences = get_user_preferences(user_id);
+    let collections = list_collections_for_user(user_id);
+
     Ok(crate::models::UserDataExport {
         exported_at: now_str,
         user_id: user_id.to_string(),
@@ -5907,6 +5912,10 @@ pub fn export_user_data(user_id: &str) -> Result<crate::models::UserDataExport, 
         shopping_list,
         meal_plan,
         recipe_notes,
+        cook_logs,
+        cook_stats,
+        preferences,
+        collections,
     })
 }
 

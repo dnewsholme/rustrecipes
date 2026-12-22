@@ -33,6 +33,9 @@ const CookingTempsView = lazy(() =>
 const CombustionPageView = lazy(() =>
   import('./components/CombustionPageView').then((m) => ({ default: m.CombustionPageView }))
 );
+const CookingHistoryView = lazy(() =>
+  import('./components/CookingHistoryView').then((m) => ({ default: m.CookingHistoryView }))
+);
 const ShareCsvModal = lazy(() =>
   import('./components/ShareCsvModal').then((m) => ({ default: m.ShareCsvModal }))
 );
@@ -353,6 +356,9 @@ export const App: React.FC = () => {
       } else if (path === '/combustion' || path === '/combustion/') {
         setSelectedRecipeId(null);
         setActiveView('combustion');
+      } else if (path === '/history' || path === '/history/' || path === '/cook-history') {
+        setSelectedRecipeId(null);
+        setActiveView('history');
       } else if (path === '/settings' || path === '/settings/') {
         setActiveView('settings');
       } else if (path === '/admin' || path === '/admin/') {
@@ -412,6 +418,9 @@ export const App: React.FC = () => {
     } else if (view === 'combustion') {
       setSelectedRecipeId(null);
       targetPath = `${base}/combustion`;
+    } else if (view === 'history') {
+      setSelectedRecipeId(null);
+      targetPath = `${base}/history`;
     } else if (view === 'settings') {
       targetPath = `${base}/settings`;
     } else if (view === 'admin') {
@@ -1397,6 +1406,22 @@ export const App: React.FC = () => {
             }}
             onSelectRecipe={(recipeId) => navigateTo('recipe-detail', recipeId)}
             onOpenCsvAttach={(filename, text) => setSharedCsv({ filename, text })}
+          />
+        )}
+
+        {/* COOKING HISTORY & INSIGHTS VIEW */}
+        {activeView === 'history' && (
+          <CookingHistoryView
+            recipes={recipes}
+            onBack={() => {
+              if (window.history.length > 1) {
+                window.history.back();
+              } else {
+                navigateTo('recipes');
+              }
+            }}
+            onSelectRecipe={(recipeId) => navigateTo('recipe-detail', recipeId)}
+            onOpenProbe={() => navigateTo('combustion')}
           />
         )}
 

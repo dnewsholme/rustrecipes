@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import {
+  TOGGLEABLE_SECTIONS,
+  setSectionHidden,
+  useHiddenSections,
+} from '../utils/sections';
+import {
   ArrowLeft,
   Moon,
   Sun,
@@ -58,6 +63,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Household state
+  const hiddenSections = useHiddenSections();
   const [household, setHousehold] = useState<any | null>(null);
   const [loadingHousehold, setLoadingHousehold] = useState(false);
   const [hhName, setHhName] = useState('');
@@ -750,6 +756,50 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           >
             {prefs.show_featured_hero ? 'On' : 'Off'}
           </button>
+        </div>
+      </section>
+
+      {/* Visible Navigation Sections */}
+      <section id="visible-sections-settings" style={cardStyle}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Visible Navigation Sections</h2>
+          <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            Hide sections you don&apos;t use from the sidebar and mobile navigation.
+          </p>
+        </div>
+        <div style={{ display: 'grid', gap: '0.55rem' }}>
+          {TOGGLEABLE_SECTIONS.map((sec) => {
+            const visible = !hiddenSections.has(sec.key);
+            return (
+              <div
+                key={sec.key}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                  padding: '0.55rem 0.75rem',
+                  borderRadius: 10,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{sec.label}</div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{sec.description}</div>
+                </div>
+                <button
+                  type="button"
+                  id={`toggle-section-${sec.key}`}
+                  onClick={() => setSectionHidden(sec.key, visible)}
+                  className={`btn btn-sm ${visible ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ minWidth: 72 }}
+                >
+                  {visible ? 'Shown' : 'Hidden'}
+                </button>
+              </div>
+            );
+          })}
         </div>
       </section>
 

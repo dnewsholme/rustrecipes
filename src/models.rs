@@ -309,6 +309,10 @@ pub struct UserDataExport {
     pub shopping_list: Vec<ShoppingItem>,
     pub meal_plan: Vec<PlannedMeal>,
     pub recipe_notes: Vec<UserRecipeNote>,
+    pub cook_logs: Vec<crate::storage::RecentCookLogEntry>,
+    pub cook_stats: crate::storage::UserCookStats,
+    pub preferences: crate::storage::UserPreferences,
+    pub collections: Vec<crate::storage::RecipeCollection>,
 }
 
 #[cfg(test)]
