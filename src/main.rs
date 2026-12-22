@@ -1851,10 +1851,32 @@ async fn login_oidc_callback(
         }
     };
 
-    storage::set_user_avatar_url(&user.id, user_info.picture.as_deref());
+    let resolved_picture = user_info
+        .picture
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|pic| {
+            if pic.starts_with("https://") || pic.starts_with("http://") {
+                pic.to_string()
+            } else if pic.starts_with('/') {
+                let base = config
+                    .issuer_url
+                    .as_deref()
+                    .or(config.auth_url.as_deref())
+                    .or(userinfo_endpoint.as_deref())
+                    .and_then(|u| reqwest::Url::parse(u).ok())
+                    .map(|u| format!("{}://{}", u.scheme(), u.host_str().unwrap_or_default()))
+                    .unwrap_or_default();
+                format!("{}{}", base, pic)
+            } else {
+                pic.to_string()
+            }
+        });
+    storage::set_user_avatar_url(&user.id, resolved_picture.as_deref());
     info!(
-        "OIDC login successful for user: {} (is_admin: {}, groups: {:?})",
-        user.email, user.is_admin, all_groups
+        "OIDC login successful for user: {} (is_admin: {}, groups: {:?}, picture: {:?}, scopes: {:?})",
+        user.email, user.is_admin, all_groups, resolved_picture, config.scopes
     );
     finish_sso_login_or_mfa(
         &state,
