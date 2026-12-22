@@ -40,13 +40,14 @@ interface LiveProbePanelProps {
   recipeId: string;
   tempUnit?: 'c' | 'f';
   showAllSensors?: boolean;
+  suggestedTargetC?: number | null;
   onSaved?: () => void;
 }
 
 interface ScannedMeatNetDevice {
   key: string;
   name: string;
-  type: 'probe' | 'display' | 'booster' | 'unknown';
+  type: 'probe' | 'repeater' | 'grill_gauge' | 'display' | 'booster' | 'engine' | 'unknown';
   typeLabel: string;
   serial: string | null;
   rssi: number | null;
@@ -63,6 +64,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   recipeId,
   tempUnit = 'c',
   showAllSensors = false,
+  suggestedTargetC = null,
   onSaved,
 }) => {
   const [source, setSource] = useState<ProbeSource>('idle');
@@ -88,8 +90,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [sendingConfig, setSendingConfig] = useState(false);
   const [configStatus, setConfigStatus] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [scanListExpanded, setScanListExpanded] = useState(true);
   const [scannedDevices, setScannedDevices] = useState<ScannedMeatNetDevice[]>([]);
   const [selectedScanKey, setSelectedScanKey] = useState<string | null>(null);
+  const [pullTempC, setPullTempC] = useState<number | null>(null);
+  const [restStartedAt, setRestStartedAt] = useState<number | null>(null);
+  const [restElapsedSec, setRestElapsedSec] = useState(0);
   const scanStopRef = useRef<{ stop: () => void } | null>(null);
   const scanListenerRef = useRef<((ev: any) => void) | null>(null);
   const selectedScanKeyRef = useRef<string | null>(null);
@@ -129,6 +135,22 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   useEffect(() => {
     selectedScanKeyRef.current = selectedScanKey;
   }, [selectedScanKey]);
+
+  // #3 Auto-suggest pull target when a recipe with a recognized protein is selected
+  useEffect(() => {
+    if (suggestedTargetC == null || targetInput.trim() !== '') return;
+    const val = tempUnit === 'f' ? Math.round((suggestedTargetC * 9) / 5 + 32) : suggestedTargetC;
+    setTargetInput(String(val));
+  }, [suggestedTargetC, tempUnit, targetInput]);
+
+  // #2 Live rest timer tick once the user marks the cook as pulled
+  useEffect(() => {
+    if (restStartedAt == null) return;
+    const timer = setInterval(() => {
+      setRestElapsedSec(Math.max(0, Math.floor((Date.now() - restStartedAt) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [restStartedAt]);
 
   // Trigger notification + chime once when core reaches target pull temperature
   useEffect(() => {
@@ -324,6 +346,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       if (typeof event.rssi === 'number') setLastRssi(event.rssi);
       if (!payload) return;
       const info = identifyCombustionDevice(payload);
+      if (info.type !== 'probe') return;
       const label = info.serial ? `${info.label} ${info.serial}` : `${info.label} (${deviceName})`;
       const decoded = decodeCombustionStatusPayload(payload, label, true);
       if (decoded) {
@@ -660,6 +683,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     cleanupBle();
     setScannedDevices([]);
     setSelectedScanKey(null);
+    setScanListExpanded(true);
     setStatus('Scanning nearby MeatNet devices…');
     try {
       const scan = await nav.bluetooth.requestLEScan({
@@ -673,29 +697,74 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         if (!payload) return;
         const info = identifyCombustionDevice(payload);
         const key = info.serial || event.device?.id || event.device?.name || 'unknown';
-        const decoded = decodeCombustionStatusPayload(
-          payload,
-          info.serial ? `${info.label} ${info.serial}` : info.label,
-          true
-        );
-        const rssi = typeof event.rssi === 'number' ? event.rssi : null;
-        if (rssi != null && (!selectedScanKeyRef.current || selectedScanKeyRef.current === key)) {
-          setLastRssi(rssi);
+        const decoded =
+          info.type === 'probe'
+            ? decodeCombustionStatusPayload(
+                payload,
+                info.serial ? `${info.label} ${info.serial}` : info.label,
+                true
+              )
+            : null;
+        const rawRssi = typeof event.rssi === 'number' ? event.rssi : null;
+        if (rawRssi != null && (!selectedScanKeyRef.current || selectedScanKeyRef.current === key)) {
+          setLastRssi(rawRssi);
         }
 
         setScannedDevices((prev) => {
-          const next = prev.filter((d) => d.key !== key);
-          next.push({
+          const existing = prev.find((d) => d.key === key);
+          // Sticky device type: don't let repeated MeatNet status frames (e.g. 0x05) or unknown packets
+          // overwrite an already-identified Probe/Display/Booster.
+          let type = existing?.type ?? info.type;
+          let typeLabel = existing?.typeLabel ?? info.label;
+          if (!existing || existing.type === 'unknown') {
+            type = info.type;
+            typeLabel = info.label;
+          } else if (info.type === 'probe' && existing.type !== 'probe') {
+            type = 'probe';
+            typeLabel = 'Probe';
+          }
+
+          // Smooth RSSI to prevent rapid flickering between signal labels
+          const rssi =
+            rawRssi == null
+              ? existing?.rssi ?? null
+              : existing?.rssi != null
+                ? Math.round(existing.rssi * 0.7 + rawRssi * 0.3)
+                : rawRssi;
+
+          const updated: ScannedMeatNetDevice = {
             key,
-            name: event.device?.name || info.label,
-            type: info.type,
-            typeLabel: info.label,
-            serial: info.serial,
+            name: existing?.name || event.device?.name || typeLabel,
+            type,
+            typeLabel,
+            serial: existing?.serial || info.serial,
             rssi,
-            coreC: decoded?.coreC ?? null,
+            coreC: decoded?.coreC ?? existing?.coreC ?? null,
             lastSeenAt: Date.now(),
+          };
+
+          const rest = prev.filter((d) => d.key !== key);
+          const next = [...rest, updated];
+
+          // Stable ordering: Probes first, then Display, Booster, Grill Gauge, Repeater, Engine, unknown
+          const typeRank = (t: ScannedMeatNetDevice['type']) =>
+            t === 'probe'
+              ? 0
+              : t === 'display'
+                ? 1
+                : t === 'booster'
+                  ? 2
+                  : t === 'grill_gauge'
+                    ? 3
+                    : t === 'repeater'
+                      ? 4
+                      : t === 'engine'
+                        ? 5
+                        : 6;
+          next.sort((a, b) => {
+            const diff = typeRank(a.type) - typeRank(b.type);
+            return diff !== 0 ? diff : a.key.localeCompare(b.key);
           });
-          next.sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
           return next;
         });
 
@@ -733,6 +802,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       handleDisconnect();
       return;
     }
+    if (!recipeId) {
+      setError('Select a recipe under "Save cooks to" before saving this cook.');
+      return;
+    }
     setSaving(true);
     setError(null);
     const savedCount = samples.length;
@@ -758,6 +831,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setAlertFired(false);
       setPacketCount(0);
       setLastUpdatedAt(null);
+      setPullTempC(null);
+      setRestStartedAt(null);
+      setRestElapsedSec(0);
       setStatus(`Cook ended & saved (${savedCount} readings) to Cook Log!`);
       onSaved?.();
     } catch (err: any) {
@@ -926,7 +1002,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
                 onClick={() => handleConnectBle(true)}
-                title="Listen passively to 0x09C7 BLE broadcasts (default, zero GATT lock, works alongside the Combustion app). GATT is used automatically when writing settings."
+                title="Pair directly with your probe and listen passively to live broadcasts (works alongside the Combustion app with no lock). Uses GATT automatically only when writing settings."
               >
                 <Bluetooth size={15} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
@@ -943,7 +1019,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                     handleStartLeScan();
                   }
                 }}
-                title="Show all nearby Probe / Display / Booster devices sorted by signal strength (requires chrome://flags/#enable-experimental-web-platform-features)"
+                title="Show an in-page list of every nearby Combustion device (Probe, Display, Booster, Grill Gauge) with live signal quality and probe temps — pick which one to watch."
               >
                 <Radar size={15} /> {scanning ? 'Stop Scan' : 'Scan Nearby'}
               </button>
@@ -956,7 +1032,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   requestTimerNotificationPermission();
                   setSource('stream');
                 }}
-                title="Watch a live stream relayed from your phone or a Pi/ESP32"
+                title="Watch live temperatures remotely from another device (such as your phone acting as a Bluetooth relay proxy, or an ESP32 / Raspberry Pi script) with no Bluetooth needed on this device."
               >
                 <Radio size={15} /> Live Stream
               </button>
@@ -1033,7 +1109,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         <div id="live-probe-error" style={{ fontSize: '0.78rem', color: 'var(--danger, #ef4444)', lineHeight: 1.4 }}>{error}</div>
       )}
 
-      {scanning && (
+      {scanning && !scanListExpanded && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ fontSize: '0.76rem' }}
+            onClick={() => setScanListExpanded(true)}
+          >
+            Change device ({scannedDevices.length} nearby)
+          </button>
+        </div>
+      )}
+
+      {scanning && scanListExpanded && (
         <div
           id="meatnet-scan-list"
           style={{
@@ -1046,7 +1135,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           }}
         >
           <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
-            Nearby MeatNet Devices (sorted strongest first)
+            Nearby MeatNet Devices (Probes first)
           </div>
           {scannedDevices.length === 0 ? (
             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -1116,10 +1205,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                     onClick={() => {
                       requestTimerNotificationPermission();
                       setSelectedScanKey(d.key);
+                      setScanListExpanded(false);
                       setSource('ble-adv');
                       setSamples([]);
                       setPacketCount(0);
                       setLastUpdatedAt(null);
+                      setPullTempC(null);
+                      setRestStartedAt(null);
+                      setRestElapsedSec(0);
                       sessionStartRef.current = null;
                       setStatus(`Listening: ${d.typeLabel}${d.serial ? ` ${d.serial}` : ''}`);
                     }}
@@ -1151,6 +1244,33 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           <span style={{ fontWeight: 600, color: latest ? '#10b981' : '#f59e0b' }}>
             {latest ? `Live (${packetCount} readings)` : 'Connected — waiting for reading…'}
           </span>
+          {source !== 'idle' && (
+            <span
+              id="live-probe-mode-badge"
+              className="badge"
+              style={{
+                fontSize: '0.68rem',
+                fontWeight: 700,
+                background:
+                  source === 'ble'
+                    ? 'rgba(59, 130, 246, 0.16)'
+                    : source === 'ble-adv'
+                      ? 'rgba(245, 158, 11, 0.16)'
+                      : 'rgba(16, 185, 129, 0.16)',
+                color:
+                  source === 'ble' ? '#60a5fa' : source === 'ble-adv' ? '#f59e0b' : '#10b981',
+              }}
+              title={
+                source === 'ble'
+                  ? 'Connected via Web Bluetooth GATT (supports writing device settings)'
+                  : source === 'ble-adv'
+                    ? 'Listening passively to BLE broadcasts (zero lock, works alongside Combustion app)'
+                    : 'Receiving relayed live stream from server'
+              }
+            >
+              {source === 'ble' ? 'GATT' : source === 'ble-adv' ? 'Passive BLE' : 'Live Stream'}
+            </span>
+          )}
           {lastUpdatedAt && (
             <span>· Last update {new Date(lastUpdatedAt).toLocaleTimeString()}</span>
           )}
@@ -1174,38 +1294,118 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         </div>
       )}
 
-      {(latest || source !== 'idle') && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.6rem' }}>
-          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10, border: '1px solid rgba(245,158,11,0.35)' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>CORE</div>
-            <div id="live-probe-core-temp" style={{ fontSize: '1.45rem', fontWeight: 800, color: alertFired ? 'var(--success)' : '#f59e0b', marginTop: 2 }}>
+      {pullTempC != null && latest && (() => {
+        const peakSincePull = Math.max(pullTempC, latest.coreC, ...samples.map((s) => s.coreC));
+        const carryover = peakSincePull - pullTempC;
+        const rm = Math.floor(restElapsedSec / 60);
+        const rs = restElapsedSec % 60;
+        return (
+          <div
+            id="live-probe-rest-banner"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+              padding: '0.55rem 0.8rem',
+              borderRadius: 10,
+              background: 'rgba(16, 185, 129, 0.12)',
+              border: '1px solid rgba(16, 185, 129, 0.35)',
+              fontSize: '0.82rem',
+            }}
+          >
+            <span style={{ fontWeight: 700, color: '#10b981' }}>
+              Resting · {rm}:{rs.toString().padStart(2, '0')}
+            </span>
+            <span>
+              Pull <strong>{formatTemp(pullTempC, tempUnit)}</strong> → Peak{' '}
+              <strong>{formatTemp(peakSincePull, tempUnit)}</strong>{' '}
+              <span style={{ color: '#10b981', fontWeight: 700 }}>
+                (+{(tempUnit === 'f' ? (carryover * 9) / 5 : carryover).toFixed(1)}°{tempUnit.toUpperCase()})
+              </span>
+            </span>
+          </div>
+        );
+      })()}
+
+      {(latest || source !== 'idle') && (() => {
+        // #4 Live rate of rise (°/min) over the last ~60s of samples
+        let rateLabel: string | null = null;
+        if (samples.length >= 2) {
+          const last = samples[samples.length - 1];
+          const ref = samples.find((s) => last.timestampSec - s.timestampSec <= 60) || samples[0];
+          const dtMin = (last.timestampSec - ref.timestampSec) / 60;
+          if (dtMin >= 0.08) {
+            const dT = tempUnit === 'f' ? ((last.coreC - ref.coreC) * 9) / 5 : last.coreC - ref.coreC;
+            const rate = dT / dtMin;
+            rateLabel = `${rate >= 0 ? '+' : ''}${rate.toFixed(1)}°${tempUnit.toUpperCase()}/min`;
+          }
+        }
+        // Progress bar from starting core temp toward pull target
+        const startC = samples[0]?.coreC;
+        const progressPct =
+          latest && startC != null && targetC != null && targetC > startC
+            ? Math.max(0, Math.min(100, ((latest.coreC - startC) / (targetC - startC)) * 100))
+            : null;
+        return (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
+            gap: '0.65rem',
+          }}
+        >
+          <div
+            style={{
+              background: 'linear-gradient(135deg, rgba(245,158,11,0.16) 0%, var(--bg-input) 70%)',
+              padding: '0.75rem 0.9rem',
+              borderRadius: 12,
+              border: '1px solid rgba(245,158,11,0.42)',
+              boxShadow: '0 2px 10px rgba(245,158,11,0.08)',
+              display: 'grid',
+              gap: '0.2rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#f59e0b', letterSpacing: '0.06em' }}>CORE</span>
+              {rateLabel && (
+                <span style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', fontWeight: 600 }}>{rateLabel}</span>
+              )}
+            </div>
+            <div id="live-probe-core-temp" style={{ fontSize: '1.6rem', fontWeight: 800, color: alertFired ? 'var(--success)' : '#f59e0b', lineHeight: 1.15 }}>
               {formatTemp(latest?.coreC, tempUnit)}
             </div>
+            {progressPct != null && (
+              <div style={{ height: 4, borderRadius: 999, background: 'rgba(245,158,11,0.18)', overflow: 'hidden', marginTop: 2 }}>
+                <div style={{ width: `${progressPct}%`, height: '100%', background: progressPct >= 100 ? '#10b981' : '#f59e0b', transition: 'width 0.3s ease' }} />
+              </div>
+            )}
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>SURFACE</div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#ef4444', marginTop: 2 }}>{formatTemp(latest?.surfaceC, tempUnit)}</div>
+          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid rgba(239,68,68,0.28)' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#ef4444', letterSpacing: '0.06em' }}>SURFACE</div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 2, lineHeight: 1.2 }}>{formatTemp(latest?.surfaceC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>AMBIENT</div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#3b82f6', marginTop: 2 }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
+          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid rgba(59,130,246,0.28)' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#60a5fa', letterSpacing: '0.06em' }}>AMBIENT</div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 2, lineHeight: 1.2 }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', letterSpacing: '0.04em' }}>ETA (PROBE)</div>
-            <div id="live-probe-prediction" style={{ fontSize: '1.05rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4 }}>
+          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid rgba(16,185,129,0.28)' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#10b981', letterSpacing: '0.06em' }}>ETA (PROBE)</div>
+            <div id="live-probe-prediction" style={{ fontSize: '1.08rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4 }}>
               {latest?.prediction?.secondsRemaining != null
                 ? formatPredictionDuration(latest.prediction.secondsRemaining)
                 : latest?.prediction?.stateLabel || '—'}
             </div>
             {latest?.prediction?.secondsRemaining != null && (
-              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 2 }}>
                 {new Date(Date.now() + latest.prediction.secondsRemaining * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 {latest.prediction.setpointC != null ? ` · ${formatTemp(latest.prediction.setpointC, tempUnit)}` : ''}
               </div>
             )}
           </div>
-          <div style={{ background: 'var(--bg-input)', padding: '0.65rem 0.8rem', borderRadius: 10 }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.04em' }}>
+          <div style={{ background: 'var(--bg-input)', padding: '0.75rem 0.9rem', borderRadius: 12, border: '1px solid var(--border)' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.06em' }}>
               <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
             </div>
             <input
@@ -1217,8 +1417,32 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 setTargetInput(e.target.value);
                 setAlertFired(false);
               }}
-              style={{ padding: '0.25rem 0.45rem', fontSize: '0.95rem', width: '100%', marginTop: 4 }}
+              style={{ padding: '0.3rem 0.5rem', fontSize: '1rem', fontWeight: 700, width: '100%', marginTop: 4 }}
             />
+          </div>
+        </div>
+        );
+      })()}
+
+      {source === 'idle' && !scanning && samples.length === 0 && (
+        <div
+          style={{
+            padding: '1.35rem 1rem',
+            borderRadius: 12,
+            border: '1px dashed var(--border)',
+            background: 'var(--bg-input)',
+            textAlign: 'center',
+            color: 'var(--text-secondary)',
+            fontSize: '0.84rem',
+            display: 'grid',
+            gap: '0.25rem',
+          }}
+        >
+          <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.9rem' }}>
+            No probe connected
+          </div>
+          <div>
+            Tap <strong>Bluetooth</strong> for passive live readings, <strong>Scan Nearby</strong> to pick from MeatNet devices, or <strong>Live Stream</strong> to watch remotely.
           </div>
         </div>
       )}
@@ -1251,13 +1475,28 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       )}
 
       {liveChart && (
-        <div style={{ height: 240, background: 'var(--bg-input)', borderRadius: 10, padding: '0.6rem 0.75rem' }}>
+        <div style={{ height: 250, background: 'var(--bg-input)', borderRadius: 12, padding: '0.75rem 0.85rem', border: '1px solid var(--border)' }}>
           <Line data={liveChart.data} options={liveChart.options} />
         </div>
       )}
 
       {(samples.length > 0 || source !== 'idle') && (
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.65rem' }}>
+          {latest && pullTempC == null && (
+            <button
+              type="button"
+              id="probe-mark-pulled-btn"
+              className="btn btn-secondary btn-sm"
+              style={{ flex: '1 1 120px', minHeight: 42, justifyContent: 'center' }}
+              onClick={() => {
+                setPullTempC(latest.coreC);
+                setRestStartedAt(Date.now());
+                setRestElapsedSec(0);
+              }}
+            >
+              Mark Pulled / Rest
+            </button>
+          )}
           <button
             type="button"
             id="probe-end-save-btn"
@@ -1279,6 +1518,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setAlertFired(false);
               setPacketCount(0);
               setLastUpdatedAt(null);
+              setPullTempC(null);
+              setRestStartedAt(null);
+              setRestElapsedSec(0);
             }}
           >
             <Trash2 size={15} /> Discard

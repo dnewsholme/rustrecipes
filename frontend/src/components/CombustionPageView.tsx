@@ -142,20 +142,15 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [showAllSensors, setShowAllSensors] = useState<boolean>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('combustion_advanced_sensors') === 'true'
   );
-  const [targetRecipeId, setTargetRecipeId] = useState<string>(recipes[0]?.id || '');
+  const [targetRecipeId, setTargetRecipeId] = useState<string>('');
   const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
+  const [historyQuery, setHistoryQuery] = useState('');
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!targetRecipeId && recipes.length > 0) {
-      setTargetRecipeId(recipes[0].id);
-    }
-  }, [recipes, targetRecipeId]);
 
   const loadHistory = async () => {
     setLoadingHistory(true);
@@ -177,6 +172,43 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
     () => history.filter((h) => !!h.combustion_csv),
     [history]
   );
+
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return probeHistory;
+    return probeHistory.filter(
+      (h) =>
+        h.recipe_title.toLowerCase().includes(q) ||
+        (h.note || '').toLowerCase().includes(q)
+    );
+  }, [probeHistory, historyQuery]);
+
+  const historyStats = useMemo(() => {
+    const carryovers = probeHistory
+      .map((h) => h.carryover_c)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    const avgCarryoverC =
+      carryovers.length > 0
+        ? carryovers.reduce((a, b) => a + b, 0) / carryovers.length
+        : null;
+    const longestSec = probeHistory.reduce(
+      (max, h) => Math.max(max, h.cook_duration_sec ?? 0),
+      0
+    );
+    return { count: probeHistory.length, avgCarryoverC, longestSec };
+  }, [probeHistory]);
+
+  const suggestedTargetC = useMemo(() => {
+    const recipe = recipes.find((r) => r.id === targetRecipeId);
+    if (!recipe) return null;
+    const t = recipe.title.toLowerCase();
+    if (/brisket|pulled pork|pork shoulder|boston butt|chuck roast/.test(t)) return 94;
+    if (/chicken|turkey|poultry|duck|hen/.test(t)) return 74;
+    if (/pork|chop|tenderloin|loin/.test(t)) return 58;
+    if (/salmon|fish|trout|cod|tuna/.test(t)) return 52;
+    if (/steak|ribeye|sirloin|strip|filet|beef|lamb|prime rib|roast/.test(t)) return 49;
+    return null;
+  }, [recipes, targetRecipeId]);
 
   const handleToggleUnit = (unit: 'c' | 'f') => {
     setTempUnit(unit);
@@ -223,81 +255,116 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
   return (
     <div id="combustion-page-view" className="container" style={{ maxWidth: 960, padding: '1rem 1rem 3rem' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onBack}>
-            <ArrowLeft size={16} /> Back
-          </button>
-          <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            <Activity size={20} style={{ color: 'var(--accent)' }} />
-            <span>Combustion Probe</span>
-          </h2>
-        </div>
+      {/* Hero Header */}
+      <div
+        className="card"
+        style={{
+          padding: '1.1rem 1.25rem',
+          marginBottom: '1rem',
+          display: 'grid',
+          gap: '0.85rem',
+          background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, var(--bg-secondary) 55%)',
+          border: '1px solid rgba(245, 158, 11, 0.25)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.35rem 0.55rem' }}>
+              <ArrowLeft size={16} />
+            </button>
+            <div
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 12,
+                background: 'rgba(245, 158, 11, 0.18)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#f59e0b',
+                flexShrink: 0,
+              }}
+            >
+              <Activity size={20} />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
+                Combustion Probe
+              </h2>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                Live telemetry, MeatNet scanner & cook history
+              </div>
+            </div>
+          </div>
 
-        <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.3rem',
-              fontSize: '0.78rem',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              userSelect: 'none',
-              padding: '0.2rem 0.45rem',
-              borderRadius: 6,
-              border: '1px solid var(--border)',
-              background: showAllSensors ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
-            }}
-            title="Show all 8 individual probe sensors (T1–T8) in live view and cook history charts"
-          >
+          <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                color: showAllSensors ? '#f59e0b' : 'var(--text-secondary)',
+                cursor: 'pointer',
+                userSelect: 'none',
+                padding: '0.32rem 0.65rem',
+                borderRadius: 999,
+                border: showAllSensors ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid var(--border)',
+                background: showAllSensors ? 'rgba(245, 158, 11, 0.14)' : 'var(--bg-input)',
+              }}
+              title="Show all 8 individual probe sensors (T1–T8) in live view and cook history charts"
+            >
+              <input
+                id="combustion-advanced-toggle"
+                type="checkbox"
+                checked={showAllSensors}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setShowAllSensors(next);
+                  try {
+                    localStorage.setItem('combustion_advanced_sensors', String(next));
+                  } catch {}
+                }}
+              />
+              All Sensors (T1–T8)
+            </label>
+            <div style={{ display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: '1px solid var(--border)', background: 'var(--bg-input)', padding: 2 }}>
+              {(['c', 'f'] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  className={`btn btn-sm ${tempUnit === u ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ borderRadius: 999, padding: '0.2rem 0.65rem', fontWeight: 700, fontSize: '0.78rem' }}
+                  onClick={() => handleToggleUnit(u)}
+                >
+                  °{u.toUpperCase()}
+                </button>
+              ))}
+            </div>
             <input
-              id="combustion-advanced-toggle"
-              type="checkbox"
-              checked={showAllSensors}
-              onChange={(e) => {
-                const next = e.target.checked;
-                setShowAllSensors(next);
-                try {
-                  localStorage.setItem('combustion_advanced_sensors', String(next));
-                } catch {}
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: 'none' }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const text = await file.text();
+                onOpenCsvAttach(file.name, text);
+                e.target.value = '';
               }}
             />
-            Advanced (All Sensors)
-          </label>
-          <div style={{ display: 'inline-flex', borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)' }}>
-            {(['c', 'f'] as const).map((u) => (
-              <button
-                key={u}
-                type="button"
-                className={`btn btn-sm ${tempUnit === u ? 'btn-primary' : 'btn-ghost'}`}
-                style={{ borderRadius: 0, padding: '0.25rem 0.65rem' }}
-                onClick={() => handleToggleUnit(u)}
-              >
-                °{u.toUpperCase()}
-              </button>
-            ))}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ borderRadius: 999, padding: '0.32rem 0.75rem' }}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={14} /> Import CSV
+            </button>
           </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            style={{ display: 'none' }}
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              const text = await file.text();
-              onOpenCsvAttach(file.name, text);
-              e.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={14} /> Import CSV
-          </button>
         </div>
       </div>
 
@@ -361,6 +428,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
           recipeId={targetRecipeId}
           tempUnit={tempUnit}
           showAllSensors={showAllSensors}
+          suggestedTargetC={suggestedTargetC}
           onSaved={loadHistory}
         />
       </div>
@@ -368,33 +436,65 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
       {/* Combustion Cook Histories */}
       {activeTab === 'history' && (
-      <div className="card" style={{ padding: '1rem 1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-          <h3 style={{ margin: 0, fontSize: '1.02rem' }}>
-            Combustion Cook Histories ({probeHistory.length})
+      <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.85rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <h3 style={{ margin: 0, fontSize: '1.05rem' }}>
+            Combustion Cook Histories ({filteredHistory.length})
           </h3>
           <button type="button" className="btn btn-ghost btn-sm" onClick={loadHistory}>
             Refresh
           </button>
         </div>
 
+        {probeHistory.length > 0 && (
+          <>
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', fontSize: '0.78rem' }}>
+              <span className="badge">{historyStats.count} Total Cooks</span>
+              {historyStats.avgCarryoverC != null && (
+                <span className="badge">
+                  Avg Carryover +{(tempUnit === 'f' ? (historyStats.avgCarryoverC * 9) / 5 : historyStats.avgCarryoverC).toFixed(1)}°{tempUnit.toUpperCase()}
+                </span>
+              )}
+              {historyStats.longestSec > 0 && (
+                <span className="badge">
+                  Longest Cook {Math.round(historyStats.longestSec / 60)}m
+                </span>
+              )}
+            </div>
+            <input
+              type="search"
+              className="input"
+              placeholder="Search cook histories by recipe or note…"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              style={{ width: '100%', fontSize: '0.88rem', padding: '0.45rem 0.7rem', minHeight: 40 }}
+            />
+          </>
+        )}
+
         {loadingHistory ? (
           <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>Loading cook histories…</div>
-        ) : probeHistory.length === 0 ? (
+        ) : filteredHistory.length === 0 ? (
           <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            No Combustion cook histories saved yet. Connect a live probe above or click <strong>Import CSV</strong>.
+            {probeHistory.length === 0 ? (
+              <>No Combustion cook histories saved yet. Connect a live probe or click <strong>Import CSV</strong>.</>
+            ) : (
+              'No cook histories match your search.'
+            )}
           </div>
         ) : (
           <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: '0.65rem' }}>
-            {probeHistory.map((entry) => (
+            {filteredHistory.map((entry) => (
               <li
                 key={entry.id}
                 style={{
-                  padding: '0.7rem 0.85rem',
+                  padding: '0.85rem 1rem',
                   background: 'var(--bg-input)',
-                  borderRadius: 'var(--radius-sm)',
+                  borderRadius: 12,
+                  border: '1px solid var(--border)',
+                  borderLeft: '3px solid #f59e0b',
                   display: 'grid',
-                  gap: '0.5rem',
+                  gap: '0.6rem',
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>

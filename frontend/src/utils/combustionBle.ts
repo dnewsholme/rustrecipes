@@ -22,8 +22,11 @@ export interface LiveProbeSample {
 
 export const COMBUSTION_COMPANY_ID = 0x09c7;
 export const COMBUSTION_PRODUCT_PROBE = 0x01;
-export const COMBUSTION_PRODUCT_DISPLAY = 0x02;
-export const COMBUSTION_PRODUCT_BOOSTER = 0x03;
+export const COMBUSTION_PRODUCT_REPEATER = 0x02;
+export const COMBUSTION_PRODUCT_GRILL_GAUGE = 0x03;
+export const COMBUSTION_PRODUCT_DISPLAY = 0x04;
+export const COMBUSTION_PRODUCT_BOOSTER = 0x05;
+export const COMBUSTION_PRODUCT_ENGINE = 0x06;
 export const COMBUSTION_SERVICE_UUID = '00000100-caab-3792-3d44-97ae51c1407a';
 export const COMBUSTION_PROBE_STATUS_CHAR_UUID = '00000101-caab-3792-3d44-97ae51c1407a';
 export const COMBUSTION_UART_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
@@ -105,7 +108,7 @@ export function buildResetFoodSafeCommand(): Uint8Array {
 }
 
 export function identifyCombustionDevice(mfgPayload: DataView): {
-  type: 'probe' | 'display' | 'booster' | 'unknown';
+  type: 'probe' | 'repeater' | 'grill_gauge' | 'display' | 'booster' | 'engine' | 'unknown';
   label: string;
   serial: string | null;
 } {
@@ -119,10 +122,16 @@ export function identifyCombustionDevice(mfgPayload: DataView): {
   switch (productType) {
     case COMBUSTION_PRODUCT_PROBE:
       return { type: 'probe', label: 'Probe', serial };
+    case COMBUSTION_PRODUCT_REPEATER:
+      return { type: 'repeater', label: 'Repeater', serial };
+    case COMBUSTION_PRODUCT_GRILL_GAUGE:
+      return { type: 'grill_gauge', label: 'Grill Gauge', serial };
     case COMBUSTION_PRODUCT_DISPLAY:
       return { type: 'display', label: 'Display', serial };
     case COMBUSTION_PRODUCT_BOOSTER:
       return { type: 'booster', label: 'Booster', serial };
+    case COMBUSTION_PRODUCT_ENGINE:
+      return { type: 'engine', label: 'Engine', serial };
     default:
       return { type: 'unknown', label: `Device (0x${(productType ?? 0).toString(16)})`, serial };
   }
