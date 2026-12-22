@@ -24,6 +24,9 @@ const MealPlanView = lazy(() =>
 const CookingTempsView = lazy(() =>
   import('./components/CookingTempsView').then((m) => ({ default: m.CookingTempsView }))
 );
+const ShareCsvModal = lazy(() =>
+  import('./components/ShareCsvModal').then((m) => ({ default: m.ShareCsvModal }))
+);
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
 );
@@ -160,6 +163,7 @@ export const App: React.FC = () => {
   });
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [sharedImportUrl, setSharedImportUrl] = useState('');
+  const [sharedCsv, setSharedCsv] = useState<{ filename: string; text: string } | null>(null);
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -183,6 +187,24 @@ export const App: React.FC = () => {
       setSharedImportUrl(match[0]);
       setImportModalOpen(true);
       window.history.replaceState({}, '', window.location.pathname);
+    } else if (params.get('shared_csv') === '1' && 'caches' in window) {
+      window.history.replaceState({}, '', window.location.pathname);
+      (async () => {
+        try {
+          const cache = await caches.open('rustrecipes-shared-csv');
+          const keys = await cache.keys();
+          const csvReq = keys.find((k) => k.url.endsWith('__shared_csv__'));
+          if (!csvReq) return;
+          const resp = await cache.match(csvReq);
+          if (!resp) return;
+          const text = await resp.text();
+          const filename = resp.headers.get('X-Shared-Filename') || 'combustion.csv';
+          await cache.delete(csvReq);
+          setSharedCsv({ filename, text });
+        } catch {
+          // ignore
+        }
+      })();
     }
   }, []);
   const [prefs, setPrefs] = useState<UserPreferences>(() => {
@@ -1510,6 +1532,23 @@ export const App: React.FC = () => {
             navigateTo('recipe-edit', recipe.id || undefined);
           }}
         />
+      )}
+
+      {sharedCsv && (
+        <Suspense fallback={null}>
+          <ShareCsvModal
+            filename={sharedCsv.filename}
+            csvText={sharedCsv.text}
+            recipes={recipes}
+            onClose={() => setSharedCsv(null)}
+            onAttached={(recipeId) => {
+              setSharedCsv(null);
+              loadRecipes(true);
+              showToast('Combustion CSV attached!');
+              navigateTo('recipe-detail', recipeId);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* #5 Lightweight Toast Notification */}

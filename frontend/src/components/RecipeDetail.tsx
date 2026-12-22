@@ -93,6 +93,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   // Mobile image toggle
   const [showPhoto, setShowPhoto] = useState(false);
   const [nutritionBatchMode, setNutritionBatchMode] = useState(false);
+  const [cookCsvFile, setCookCsvFile] = useState<File | null>(null);
 
   // Mobile tabs ('ingredients', 'directions', 'video', 'graph', 'fermentation', 'notes')
   const [mobileTab, setMobileTab] = useState<'ingredients' | 'directions' | 'video' | 'graph' | 'fermentation' | 'notes'>('ingredients');
@@ -1500,6 +1501,11 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             <CombustionChart
               csvUrl={recipe.combustion_csv}
               tempUnit={temp === 'f' ? 'f' : 'c'}
+              recipeTitle={recipe.title}
+              cookLogs={cookLog}
+              previousCsvUrl={
+                cookLog.find((c: any) => c.combustion_csv && c.combustion_csv !== recipe.combustion_csv)?.combustion_csv || null
+              }
               onApplyCookTime={
                 auth.user && (recipe.is_owner || auth.user.is_admin)
                   ? async (cookTimeText) => {
@@ -1841,9 +1847,28 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               e.preventDefault();
               setSavingCookLog(true);
               try {
-                const entry = await api.addCookLog(recipe.id, cookRating, cookNote);
+                let meta: {
+                  combustion_csv?: string | null;
+                  cook_duration_sec?: number | null;
+                  rest_duration_sec?: number | null;
+                  pull_temp_c?: number | null;
+                  peak_temp_c?: number | null;
+                  carryover_c?: number | null;
+                } = {};
+                if (cookCsvFile) {
+                  const csvText = await cookCsvFile.text();
+                  const { extractCombustionMetricsFromCsv } = await import('./CombustionChart');
+                  const metrics = extractCombustionMetricsFromCsv(csvText);
+                  const uploadedUrl = await api.uploadFile(cookCsvFile);
+                  meta = {
+                    combustion_csv: uploadedUrl,
+                    ...(metrics || {}),
+                  };
+                }
+                const entry = await api.addCookLog(recipe.id, cookRating, cookNote, meta);
                 setCookLog((prev) => [entry, ...prev]);
                 setCookNote('');
+                setCookCsvFile(null);
               } finally {
                 setSavingCookLog(false);
               }
@@ -1900,6 +1925,19 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               onChange={(e) => setCookNote(e.target.value)}
               style={{ flex: 1, minWidth: '180px' }}
             />
+            <label
+              className="btn btn-secondary btn-sm"
+              style={{ cursor: 'pointer', fontSize: '0.78rem' }}
+              title="Attach a Combustion CSV to save curve and auto-extract cook metrics"
+            >
+              <span>{cookCsvFile ? cookCsvFile.name : 'Attach CSV'}</span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                style={{ display: 'none' }}
+                onChange={(e) => setCookCsvFile(e.target.files?.[0] || null)}
+              />
+            </label>
             <button type="submit" className="btn btn-primary btn-sm" disabled={savingCookLog}>
               {savingCookLog ? 'Saving...' : 'Log Cook'}
             </button>
@@ -1928,6 +1966,29 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                       {new Date(entry.made_at * 1000).toLocaleDateString()}
                     </span>
                     {entry.note && <span> — {entry.note}</span>}
+                    {(entry.cook_duration_sec != null || entry.peak_temp_c != null || entry.combustion_csv) && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                        {entry.cook_duration_sec != null && (
+                          <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
+                        )}
+                        {entry.pull_temp_c != null && entry.peak_temp_c != null && (
+                          <span className="badge">
+                            Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
+                            {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
+                          </span>
+                        )}
+                        {entry.combustion_csv && (
+                          <a
+                            href={resolveMediaUrl(entry.combustion_csv)}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: 'var(--accent)', fontSize: '0.75rem' }}
+                          >
+                            CSV
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"

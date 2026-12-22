@@ -744,10 +744,26 @@ export const api = {
     return request<{ entries: import('./types').RecentCookLogEntry[] }>(`/cook-log?limit=${limit}`);
   },
 
-  async addCookLog(id: string, rating: number | null, note: string): Promise<any> {
-    return request<any>(`/recipes/${encodeURIComponent(id)}/cook-log`, {
+  async getCookStats(): Promise<import('./types').UserCookStats> {
+    return request<import('./types').UserCookStats>('/cook-log/stats');
+  },
+
+  async addCookLog(
+    id: string,
+    rating: number | null,
+    note: string,
+    meta?: {
+      combustion_csv?: string | null;
+      cook_duration_sec?: number | null;
+      rest_duration_sec?: number | null;
+      pull_temp_c?: number | null;
+      peak_temp_c?: number | null;
+      carryover_c?: number | null;
+    }
+  ): Promise<import('./types').CookLogEntry> {
+    return request<import('./types').CookLogEntry>(`/recipes/${encodeURIComponent(id)}/cook-log`, {
       method: 'POST',
-      body: JSON.stringify({ rating, note }),
+      body: JSON.stringify({ rating, note, ...(meta || {}) }),
     });
   },
 

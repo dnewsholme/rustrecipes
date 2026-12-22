@@ -1,6 +1,7 @@
 // RustRecipes Service Worker for Mobile PWA
-const CACHE_NAME = 'rustrecipes-pwa-v4';
+const CACHE_NAME = 'rustrecipes-pwa-v5';
 const DATA_CACHE_NAME = 'rustrecipes-data-v1';
+const SHARED_CSV_CACHE = 'rustrecipes-shared-csv';
 const PRECACHE_URLS = [
   './',
   './favicon.svg',
@@ -21,7 +22,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME && key !== DATA_CACHE_NAME)
+          .filter((key) => key !== CACHE_NAME && key !== DATA_CACHE_NAME && key !== SHARED_CSV_CACHE)
           .map((key) => caches.delete(key))
       );
     }).then(() => self.clients.claim())
@@ -40,6 +41,46 @@ function isCacheableDataRequest(pathname) {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+
+  // Handle Web Share Target POST (e.g. sharing a Combustion CSV from the Combustion app)
+  if (
+    event.request.method === 'POST' &&
+    url.origin === self.location.origin &&
+    url.pathname.endsWith('/share-target')
+  ) {
+    event.respondWith(
+      (async () => {
+        const formData = await event.request.formData();
+        const file = formData.get('file');
+        const basePath = url.pathname.replace(/share-target$/, '');
+        if (file && typeof file !== 'string') {
+          const text = await file.text();
+          const cache = await caches.open(SHARED_CSV_CACHE);
+          const safeName = (file.name || 'combustion.csv').replace(/[^\w.\- ]/g, '_');
+          await cache.put(
+            new Request(`${basePath}__shared_csv__`),
+            new Response(text, {
+              headers: {
+                'Content-Type': 'text/csv; charset=utf-8',
+                'X-Shared-Filename': safeName,
+              },
+            })
+          );
+          return Response.redirect(`${basePath}?shared_csv=1`, 303);
+        }
+        const params = new URLSearchParams();
+        for (const key of ['share_title', 'share_text', 'share_url']) {
+          const val = formData.get(key);
+          if (typeof val === 'string' && val.trim()) {
+            params.set(key, val);
+          }
+        }
+        const qs = params.toString();
+        return Response.redirect(qs ? `${basePath}?${qs}` : basePath, 303);
+      })()
+    );
+    return;
+  }
 
   // Only handle same-origin GET requests
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) {

@@ -185,6 +185,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         )
         .route("/share/{token}", get(get_shared_recipe_api))
         .route("/cook-log", get(list_recent_cook_logs_api))
+        .route("/cook-log/stats", get(get_cook_stats_api))
         .route(
             "/recipes/{id}/cook-log",
             get(list_cook_log_api).post(add_cook_log_api),
@@ -3819,6 +3820,18 @@ async fn delete_recipe_user_share_api(
 struct AddCookLogRequest {
     rating: Option<i32>,
     note: Option<String>,
+    #[serde(default)]
+    combustion_csv: Option<String>,
+    #[serde(default)]
+    cook_duration_sec: Option<i64>,
+    #[serde(default)]
+    rest_duration_sec: Option<i64>,
+    #[serde(default)]
+    pull_temp_c: Option<f64>,
+    #[serde(default)]
+    peak_temp_c: Option<f64>,
+    #[serde(default)]
+    carryover_c: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -3834,6 +3847,12 @@ async fn list_recent_cook_logs_api(
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
     let entries = blocking(move || storage::list_recent_cook_logs(&uid, limit)).await?;
     Ok(Json(serde_json::json!({ "entries": entries })))
+}
+
+async fn get_cook_stats_api(user: CurrentUser) -> ApiResult<Json<storage::UserCookStats>> {
+    let uid = user.id.clone();
+    let stats = blocking(move || storage::get_user_cook_stats(&uid)).await?;
+    Ok(Json(stats))
 }
 
 async fn list_cook_log_api(
@@ -3855,7 +3874,15 @@ async fn add_cook_log_api(
     let uid = user.id.clone();
     let note = payload.note.unwrap_or_default();
     let rating = payload.rating;
-    let entry = blocking(move || storage::add_cook_log(&id, &uid, rating, &note))
+    let meta = storage::CookLogMeta {
+        combustion_csv: payload.combustion_csv,
+        cook_duration_sec: payload.cook_duration_sec,
+        rest_duration_sec: payload.rest_duration_sec,
+        pull_temp_c: payload.pull_temp_c,
+        peak_temp_c: payload.peak_temp_c,
+        carryover_c: payload.carryover_c,
+    };
+    let entry = blocking(move || storage::add_cook_log_with_meta(&id, &uid, rating, &note, &meta))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to add cook log: {e}")))?;
     Ok((StatusCode::CREATED, Json(entry)))

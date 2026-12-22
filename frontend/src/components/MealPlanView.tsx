@@ -13,7 +13,7 @@ import {
   Clock,
   Star,
 } from 'lucide-react';
-import type { MealPlanItem, Recipe, RecentCookLogEntry } from '../types';
+import type { MealPlanItem, Recipe, RecentCookLogEntry, UserCookStats } from '../types';
 import { api, resolveMediaUrl } from '../api';
 
 export const DAYS_OF_WEEK = [
@@ -59,6 +59,8 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const [hhError, setHhError] = useState<string | null>(null);
   const [recentCooks, setRecentCooks] = useState<RecentCookLogEntry[]>([]);
   const [showRecentCooks, setShowRecentCooks] = useState(false);
+  const [cookStats, setCookStats] = useState<UserCookStats | null>(null);
+  const [showCookStats, setShowCookStats] = useState(false);
   const [batchMultipliers, setBatchMultipliers] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(localStorage.getItem('meal_plan_multipliers') || '{}');
@@ -116,6 +118,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
 
   const loadRecentCooks = () => {
     api.getRecentCookLogs(20).then((res) => setRecentCooks(res.entries || [])).catch(() => {});
+    api.getCookStats().then((s) => setCookStats(s)).catch(() => {});
   };
 
   useEffect(() => {
@@ -917,6 +920,194 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
                 </div>
               ))
             )}
+          </div>
+        )}
+      </section>
+
+      {/* Make Again Suggestions (4-5★ not made in > 30 days) */}
+      {(() => {
+        const thirtyDaysAgo = Math.floor(Date.now() / 1000) - 30 * 86400;
+        const plannedIds = new Set(meals.map((m) => m.recipe_id));
+        const candidates = availableRecipes
+          .filter(
+            (r) =>
+              !plannedIds.has(r.id) &&
+              (r.avg_rating ?? 0) >= 4 &&
+              (r.last_made_at ?? 0) > 0 &&
+              (r.last_made_at ?? 0) < thirtyDaysAgo
+          )
+          .sort((a, b) => (b.avg_rating ?? 0) - (a.avg_rating ?? 0) || (a.last_made_at ?? 0) - (b.last_made_at ?? 0))
+          .slice(0, 4);
+        if (candidates.length === 0) return null;
+        return (
+          <section id="make-again-section" className="card" style={{ padding: '1.25rem 1.5rem', marginTop: '1.25rem' }}>
+            <h2 style={{ margin: '0 0 0.75rem', fontSize: '1.1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Star size={18} style={{ color: '#f59e0b' }} />
+              Make Again Suggestions
+            </h2>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0.6rem' }}>
+              {candidates.map((r) => (
+                <div
+                  key={r.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    padding: '0.55rem 0.75rem',
+                    background: 'var(--bg-input)',
+                    borderRadius: 'var(--radius-sm)',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectRecipe(r.id)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--text-primary)',
+                        fontWeight: 600,
+                        fontSize: '0.86rem',
+                        cursor: 'pointer',
+                        padding: 0,
+                        textAlign: 'left',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        maxWidth: '100%',
+                        display: 'block',
+                      }}
+                    >
+                      {r.title}
+                    </button>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                      {r.avg_rating?.toFixed(1)}★ · {Math.floor((Date.now() / 1000 - (r.last_made_at || 0)) / 86400)}d ago
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ fontSize: '0.72rem', padding: '0.2rem 0.5rem', flexShrink: 0 }}
+                    onClick={async () => {
+                      await api.addToMealPlan(r.id);
+                      await loadMeals();
+                    }}
+                  >
+                    <Plus size={12} /> Plan
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Cook Stats / Insights */}
+      <section id="cook-stats-section" className="card" style={{ padding: '1.25rem 1.5rem', marginTop: '1.25rem' }}>
+        <div
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+          onClick={() => {
+            const next = !showCookStats;
+            setShowCookStats(next);
+            if (next && !cookStats) {
+              api.getCookStats().then((s) => setCookStats(s)).catch(() => {});
+            }
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Star size={18} style={{ color: 'var(--accent)' }} />
+            Cook Stats &amp; Insights
+            {cookStats && (
+              <span className="badge" style={{ fontSize: '0.72rem' }}>
+                {cookStats.total_cooks} cooks
+              </span>
+            )}
+          </h2>
+          <button type="button" className="btn btn-ghost btn-sm">
+            {showCookStats ? 'Hide' : 'Show'}
+          </button>
+        </div>
+
+        {showCookStats && cookStats && (
+          <div style={{ marginTop: '0.9rem', display: 'grid', gap: '1rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.6rem' }}>
+              <div style={{ padding: '0.7rem', borderRadius: '8px', background: 'var(--bg-input)' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Total Cooks</div>
+                <div style={{ fontSize: '1.35rem', fontWeight: 700 }}>{cookStats.total_cooks}</div>
+              </div>
+              <div style={{ padding: '0.7rem', borderRadius: '8px', background: 'var(--bg-input)' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Unique Recipes</div>
+                <div style={{ fontSize: '1.35rem', fontWeight: 700 }}>{cookStats.unique_recipes}</div>
+              </div>
+              <div style={{ padding: '0.7rem', borderRadius: '8px', background: 'var(--bg-input)' }}>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Average Rating</div>
+                <div style={{ fontSize: '1.35rem', fontWeight: 700 }}>
+                  {cookStats.avg_rating != null ? `${cookStats.avg_rating.toFixed(1)}★` : '—'}
+                </div>
+              </div>
+            </div>
+
+            {cookStats.monthly_counts.length > 0 && (
+              <div>
+                <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.4rem' }}>Monthly Cooks</div>
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.6rem', height: 80 }}>
+                  {(() => {
+                    const maxC = Math.max(1, ...cookStats.monthly_counts.map((m) => m.count));
+                    return cookStats.monthly_counts.map((m) => (
+                      <div key={m.month} style={{ flex: 1, display: 'grid', justifyItems: 'center', gap: '0.2rem' }}>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>{m.count}</span>
+                        <div
+                          style={{
+                            width: '100%',
+                            maxWidth: 36,
+                            height: `${Math.max(8, Math.round((m.count / maxC) * 48))}px`,
+                            borderRadius: '4px',
+                            background: 'var(--accent)',
+                          }}
+                        />
+                        <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{m.month.slice(5)}</span>
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
+              {cookStats.top_recipes.length > 0 && (
+                <div>
+                  <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.35rem' }}>Most Cooked</div>
+                  <div style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem' }}>
+                    {cookStats.top_recipes.map((r) => (
+                      <div key={r.recipe_id} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectRecipe(r.recipe_id)}
+                          style={{ background: 'none', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', padding: 0, textAlign: 'left' }}
+                        >
+                          {r.recipe_title}
+                        </button>
+                        <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>{r.cook_count}×</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {cookStats.top_tags.length > 0 && (
+                <div>
+                  <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.35rem' }}>Top Cooked Tags</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    {cookStats.top_tags.map((t) => (
+                      <span key={t.tag} className="badge" style={{ fontSize: '0.74rem' }}>
+                        #{t.tag} ({t.count})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>

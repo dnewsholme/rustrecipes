@@ -11,8 +11,9 @@ import {
   Legend,
 } from 'chart.js';
 import { Line } from 'react-chartjs-2';
-import { Activity, Download, RotateCcw, TrendingUp, Upload, Clock, X } from 'lucide-react';
+import { Activity, Download, RotateCcw, TrendingUp, Upload, Clock, X, FileText, GitCompare } from 'lucide-react';
 import { resolveMediaUrl } from '../api';
+import type { CookLogEntry } from '../types';
 
 ChartJS.register(
   CategoryScale,
@@ -27,7 +28,35 @@ ChartJS.register(
 interface CombustionChartProps {
   csvUrl: string;
   tempUnit: 'c' | 'f';
+  recipeTitle?: string;
+  previousCsvUrl?: string | null;
+  cookLogs?: CookLogEntry[];
   onApplyCookTime?: (cookTimeText: string) => void | Promise<void>;
+}
+
+export interface ExtractedCookMetrics {
+  cook_duration_sec: number;
+  rest_duration_sec: number | null;
+  pull_temp_c: number | null;
+  peak_temp_c: number;
+  carryover_c: number | null;
+}
+
+export function extractCombustionMetricsFromCsv(csvText: string): ExtractedCookMetrics | null {
+  try {
+    const parsed = parseCombustionCsv(csvText);
+    const summary = detectCombustionEvents(parsed, 'c');
+    if (!summary) return null;
+    return {
+      cook_duration_sec: Math.round(summary.cookDurationSec),
+      rest_duration_sec: summary.restDurationSec != null ? Math.round(summary.restDurationSec) : null,
+      pull_temp_c: summary.pullCoreC != null ? Math.round(summary.pullCoreC * 10) / 10 : null,
+      peak_temp_c: Math.round(summary.peakCoreC * 10) / 10,
+      carryover_c: summary.carryoverC != null ? Math.round(summary.carryoverC * 10) / 10 : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 interface AnnotationMarker {
@@ -255,6 +284,26 @@ function detectCombustionEvents(
     }
   }
 
+  // 7. Ambient event markers (lid open / flip / flare-up during cook, max 4)
+  const ambientEvents: AnnotationMarker[] = [];
+  let lastEventTs = -Infinity;
+  for (let i = cookStartIdx + 2; i < cookEndIdx - 2 && ambientEvents.length < 4; i++) {
+    const prev = ambientC[i - 2];
+    const curr = ambientC[i];
+    const next = ambientC[Math.min(cookEndIdx, i + 4)];
+    if (prev == null || curr == null || next == null) continue;
+    if (timestampsSec[i] - lastEventTs < 120) continue;
+    const drop = prev - curr;
+    const spike = curr - prev;
+    if (drop >= 18 && Math.abs(next - prev) <= 18) {
+      ambientEvents.push({ index: i, label: 'Lid / Flip', color: '#38bdf8', position: 'top' });
+      lastEventTs = timestampsSec[i];
+    } else if (spike >= 25 && Math.abs(next - prev) <= 22) {
+      ambientEvents.push({ index: i, label: 'Flare-up', color: '#fb923c', position: 'top' });
+      lastEventTs = timestampsSec[i];
+    }
+  }
+
   const endIdx = probeRemovedIdx ?? n - 1;
   const cookDurationSec = Math.max(0, timestampsSec[cookEndIdx] - timestampsSec[cookStartIdx]);
   const restDurationSec =
@@ -266,7 +315,7 @@ function detectCombustionEvents(
   const carryoverC =
     pullCoreC != null && peakCoreC >= pullCoreC ? peakCoreC - pullCoreC : null;
 
-  const markers: AnnotationMarker[] = [];
+  const markers: AnnotationMarker[] = [...ambientEvents];
   if (cookStartIdx > 0) {
     markers.push({ index: cookStartIdx, label: 'Cook Start', color: '#22c55e', position: 'top' });
   }
@@ -339,6 +388,9 @@ function computeRatePerMin(timestampsSec: number[], coreC: (number | null)[], te
 export const CombustionChart: React.FC<CombustionChartProps> = ({
   csvUrl,
   tempUnit,
+  recipeTitle,
+  previousCsvUrl,
+  cookLogs,
   onApplyCookTime,
 }) => {
   const [rawData, setRawData] = useState<ParsedCombustionData | null>(null);
@@ -721,6 +773,62 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
     }
   }, [chartData, tempUnit]);
 
+  const avgHistoricalCarryoverC = useMemo(() => {
+    const vals = (cookLogs || [])
+      .map((l) => l.carryover_c)
+      .filter((v): v is number => v != null && Number.isFinite(v) && v >= 0.5);
+    if (vals.length === 0) return null;
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
+  }, [cookLogs]);
+
+  const handleLoadPreviousComparison = async () => {
+    if (!previousCsvUrl) return;
+    try {
+      const res = await fetch(resolveMediaUrl(previousCsvUrl), { credentials: 'include' });
+      if (!res.ok) throw new Error('Failed to load previous cook CSV');
+      const text = await res.text();
+      const parsed = parseCombustionCsv(text);
+      setCompareData({ name: 'Previous Cook', data: parsed });
+    } catch (err: any) {
+      setError(err.message || 'Unable to load previous cook CSV');
+    }
+  };
+
+  const handleExportReport = () => {
+    const chart = chartRef.current;
+    if (!chart || typeof chart.toBase64Image !== 'function' || !annotations) return;
+    const imgUrl = chart.toBase64Image('image/png', 1);
+    const fmtT = (c: number) =>
+      tempUnit === 'f' ? `${((c * 9) / 5 + 32).toFixed(1)}°F` : `${c.toFixed(1)}°C`;
+    const latest = cookLogs && cookLogs.length > 0 ? cookLogs[0] : null;
+    const win = window.open('', '_blank', 'width=860,height=680');
+    if (!win) return;
+    win.document.write(`<!doctype html><html><head><title>Cook Report - ${recipeTitle || 'Recipe'}</title>
+      <style>
+        body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;color:#111827;padding:0 1rem}
+        h1{margin:0 0 .25rem} .sub{color:#6b7280;margin-bottom:1.25rem;font-size:.9rem}
+        .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.75rem;margin-bottom:1.25rem}
+        .card{border:1px solid #e5e7eb;border-radius:8px;padding:.65rem .8rem;background:#f9fafb}
+        .lbl{font-size:.75rem;color:#6b7280;text-transform:uppercase} .val{font-size:1.1rem;font-weight:700;margin-top:.15rem}
+        img{width:100%;border:1px solid #e5e7eb;border-radius:8px;background:#0f172a}
+        @media print{button{display:none}}
+      </style></head><body>
+      <h1>${(recipeTitle || 'Cook Report').replace(/</g, '&lt;')}</h1>
+      <div class="sub">Combustion Predictive Thermometer Cook Report · Generated ${new Date().toLocaleDateString()}</div>
+      <div class="grid">
+        <div class="card"><div class="lbl">Cook Time</div><div class="val">${formatDuration(annotations.cookDurationSec)}</div></div>
+        ${annotations.restDurationSec != null ? `<div class="card"><div class="lbl">Rest Time</div><div class="val">${formatDuration(annotations.restDurationSec)}</div></div>` : ''}
+        <div class="card"><div class="lbl">Peak Core</div><div class="val">${fmtT(annotations.peakCoreC)}</div></div>
+        ${annotations.pullCoreC != null ? `<div class="card"><div class="lbl">Pull Temp</div><div class="val">${fmtT(annotations.pullCoreC)}</div></div>` : ''}
+        ${annotations.carryoverC != null ? `<div class="card"><div class="lbl">Carryover</div><div class="val">+${(tempUnit === 'f' ? (annotations.carryoverC * 9) / 5 : annotations.carryoverC).toFixed(1)}°${tempUnit.toUpperCase()}</div></div>` : ''}
+      </div>
+      <img src="${imgUrl}" alt="Combustion Chart" />
+      ${latest ? `<div style="margin-top:1rem;padding:.75rem;border:1px solid #e5e7eb;border-radius:8px"><strong>Latest Cook Log</strong>${latest.rating ? ` · ${latest.rating}/5 ★` : ''}${latest.note ? `<p style="margin:.4rem 0 0">${latest.note.replace(/</g, '&lt;')}</p>` : ''}</div>` : ''}
+      <div style="margin-top:1.25rem"><button onclick="window.print()" style="padding:.5rem 1rem;cursor:pointer">Print / Save PDF</button></div>
+      </body></html>`);
+    win.document.close();
+  };
+
   const handleExportPng = () => {
     const chart = chartRef.current;
     if (!chart || typeof chart.toBase64Image !== 'function') return;
@@ -821,6 +929,18 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
             onChange={handleCompareFile}
             style={{ display: 'none' }}
           />
+          {previousCsvUrl && !compareData && (
+            <button
+              type="button"
+              id="combustion-compare-prev-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={handleLoadPreviousComparison}
+              style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
+              title="Overlay your previous logged cook CSV aligned at Cook Start"
+            >
+              <GitCompare size={13} /> Compare Prev
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -863,6 +983,16 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
             title="Download annotated chart as PNG"
           >
             <Download size={13} /> PNG
+          </button>
+          <button
+            type="button"
+            id="combustion-report-btn"
+            className="btn btn-secondary btn-sm"
+            onClick={handleExportReport}
+            style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
+            title="Open printable shareable Cook Report card"
+          >
+            <FileText size={13} /> Report
           </button>
         </div>
       </div>
@@ -943,6 +1073,18 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
             <span>
               <strong style={{ color: '#14b8a6' }}>Hold ≥ target:</strong>{' '}
               {formatDuration(holdAboveTargetSec)}
+            </span>
+          )}
+
+          {avgHistoricalCarryoverC != null && (
+            <span id="combustion-carryover-predictor">
+              <strong style={{ color: '#22c55e' }}>Avg Carryover:</strong>{' '}
+              {fmtDelta(avgHistoricalCarryoverC)}
+              {targetTempC != null && (
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {' '}(pull at {fmtTempVal(targetTempC - avgHistoricalCarryoverC)})
+                </span>
+              )}
             </span>
           )}
 

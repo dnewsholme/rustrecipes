@@ -368,6 +368,39 @@ export interface CreatedApiToken {
   created_at: string;
 }
 
+export interface CookLogEntry {
+  id: string;
+  recipe_id: string;
+  user_id: string;
+  rating?: number | null;
+  note: string;
+  made_at: number;
+  combustion_csv?: string | null;
+  cook_duration_sec?: number | null;
+  rest_duration_sec?: number | null;
+  pull_temp_c?: number | null;
+  peak_temp_c?: number | null;
+  carryover_c?: number | null;
+}
+
+export interface CookStatRecipe {
+  recipe_id: string;
+  recipe_title: string;
+  cook_count: number;
+  avg_rating?: number | null;
+  last_made_at: number;
+}
+
+export interface UserCookStats {
+  total_cooks: number;
+  unique_recipes: number;
+  avg_rating?: number | null;
+  top_recipes: CookStatRecipe[];
+  highest_rated: CookStatRecipe[];
+  monthly_counts: { month: string; count: number }[];
+  top_tags: { tag: string; count: number }[];
+}
+
 export interface RecentCookLogEntry {
   id: string;
   recipe_id: string;

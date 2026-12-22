@@ -354,11 +354,27 @@ pub fn db_init(
             rating INTEGER,
             note TEXT NOT NULL DEFAULT '',
             made_at INTEGER NOT NULL,
+            combustion_csv TEXT,
+            cook_duration_sec INTEGER,
+            rest_duration_sec INTEGER,
+            pull_temp_c REAL,
+            peak_temp_c REAL,
+            carryover_c REAL,
             FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )",
         [],
     )?;
+    for col_sql in [
+        "ALTER TABLE recipe_cook_log ADD COLUMN combustion_csv TEXT",
+        "ALTER TABLE recipe_cook_log ADD COLUMN cook_duration_sec INTEGER",
+        "ALTER TABLE recipe_cook_log ADD COLUMN rest_duration_sec INTEGER",
+        "ALTER TABLE recipe_cook_log ADD COLUMN pull_temp_c REAL",
+        "ALTER TABLE recipe_cook_log ADD COLUMN peak_temp_c REAL",
+        "ALTER TABLE recipe_cook_log ADD COLUMN carryover_c REAL",
+    ] {
+        let _ = conn.execute(col_sql, []);
+    }
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS user_preferences (
@@ -4438,6 +4454,60 @@ pub struct CookLogEntry {
     pub rating: Option<i32>,
     pub note: String,
     pub made_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combustion_csv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_duration_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_duration_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carryover_c: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct CookLogMeta {
+    pub combustion_csv: Option<String>,
+    pub cook_duration_sec: Option<i64>,
+    pub rest_duration_sec: Option<i64>,
+    pub pull_temp_c: Option<f64>,
+    pub peak_temp_c: Option<f64>,
+    pub carryover_c: Option<f64>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CookStatRecipe {
+    pub recipe_id: String,
+    pub recipe_title: String,
+    pub cook_count: usize,
+    pub avg_rating: Option<f64>,
+    pub last_made_at: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct MonthlyCookCount {
+    pub month: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CookTagCount {
+    pub tag: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct UserCookStats {
+    pub total_cooks: usize,
+    pub unique_recipes: usize,
+    pub avg_rating: Option<f64>,
+    pub top_recipes: Vec<CookStatRecipe>,
+    pub highest_rated: Vec<CookStatRecipe>,
+    pub monthly_counts: Vec<MonthlyCookCount>,
+    pub top_tags: Vec<CookTagCount>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -4464,16 +4534,46 @@ pub fn add_cook_log(
     rating: Option<i32>,
     note: &str,
 ) -> Result<CookLogEntry, std::io::Error> {
+    add_cook_log_with_meta(recipe_id, user_id, rating, note, &CookLogMeta::default())
+}
+
+pub fn add_cook_log_with_meta(
+    recipe_id: &str,
+    user_id: &str,
+    rating: Option<i32>,
+    note: &str,
+    meta: &CookLogMeta,
+) -> Result<CookLogEntry, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let id = uuid::Uuid::new_v4().to_string();
     let now = unix_now_secs();
     let clamped_rating = rating.map(|r| r.clamp(1, 5));
     let clean_note = note.trim().to_string();
+    let csv = meta
+        .combustion_csv
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     conn.execute(
-        "INSERT INTO recipe_cook_log (id, recipe_id, user_id, rating, note, made_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![&id, recipe_id, user_id, clamped_rating, &clean_note, now],
+        "INSERT INTO recipe_cook_log \
+            (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        rusqlite::params![
+            &id,
+            recipe_id,
+            user_id,
+            clamped_rating,
+            &clean_note,
+            now,
+            &csv,
+            meta.cook_duration_sec,
+            meta.rest_duration_sec,
+            meta.pull_temp_c,
+            meta.peak_temp_c,
+            meta.carryover_c,
+        ],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     bump_recipes_version();
@@ -4484,6 +4584,12 @@ pub fn add_cook_log(
         rating: clamped_rating,
         note: clean_note,
         made_at: now,
+        combustion_csv: csv,
+        cook_duration_sec: meta.cook_duration_sec,
+        rest_duration_sec: meta.rest_duration_sec,
+        pull_temp_c: meta.pull_temp_c,
+        peak_temp_c: meta.peak_temp_c,
+        carryover_c: meta.carryover_c,
     })
 }
 
@@ -4494,7 +4600,8 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
     };
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let mut stmt = match conn.prepare(
-        "SELECT id, recipe_id, user_id, rating, note, made_at \
+        "SELECT id, recipe_id, user_id, rating, note, made_at, \
+                combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c \
          FROM recipe_cook_log WHERE recipe_id = ?1 AND user_id = ?2 ORDER BY made_at DESC",
     ) {
         Ok(s) => s,
@@ -4508,10 +4615,130 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
             rating: row.get(3)?,
             note: row.get(4)?,
             made_at: row.get(5)?,
+            combustion_csv: row.get(6).ok().flatten(),
+            cook_duration_sec: row.get(7).ok().flatten(),
+            rest_duration_sec: row.get(8).ok().flatten(),
+            pull_temp_c: row.get(9).ok().flatten(),
+            peak_temp_c: row.get(10).ok().flatten(),
+            carryover_c: row.get(11).ok().flatten(),
         })
     })
     .map(|iter| iter.flatten().collect())
     .unwrap_or_default()
+}
+
+pub fn get_user_cook_stats(user_id: &str) -> UserCookStats {
+    let conn = match open_db() {
+        Ok(c) => c,
+        Err(_) => {
+            return UserCookStats {
+                total_cooks: 0,
+                unique_recipes: 0,
+                avg_rating: None,
+                top_recipes: Vec::new(),
+                highest_rated: Vec::new(),
+                monthly_counts: Vec::new(),
+                top_tags: Vec::new(),
+            };
+        }
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+
+    let (total_cooks, unique_recipes, avg_rating): (usize, usize, Option<f64>) = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT recipe_id), AVG(rating) FROM recipe_cook_log WHERE user_id = ?1",
+            [user_id],
+            |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, i64>(1)? as usize, row.get(2)?)),
+        )
+        .unwrap_or((0, 0, None));
+
+    let mut top_recipes = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT c.recipe_id, COALESCE(r.title, c.recipe_id), COUNT(*) AS cnt, AVG(c.rating), MAX(c.made_at) \
+         FROM recipe_cook_log c LEFT JOIN recipes r ON r.id = c.recipe_id \
+         WHERE c.user_id = ?1 GROUP BY c.recipe_id ORDER BY cnt DESC, MAX(c.made_at) DESC LIMIT 5",
+    ) {
+        if let Ok(iter) = stmt.query_map([user_id], |row| {
+            Ok(CookStatRecipe {
+                recipe_id: row.get(0)?,
+                recipe_title: row.get(1)?,
+                cook_count: row.get::<_, i64>(2)? as usize,
+                avg_rating: row.get(3)?,
+                last_made_at: row.get(4)?,
+            })
+        }) {
+            top_recipes = iter.flatten().collect();
+        }
+    }
+
+    let mut highest_rated = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT c.recipe_id, COALESCE(r.title, c.recipe_id), COUNT(*) AS cnt, AVG(c.rating) AS avg_r, MAX(c.made_at) \
+         FROM recipe_cook_log c LEFT JOIN recipes r ON r.id = c.recipe_id \
+         WHERE c.user_id = ?1 AND c.rating IS NOT NULL \
+         GROUP BY c.recipe_id ORDER BY avg_r DESC, cnt DESC LIMIT 5",
+    ) {
+        if let Ok(iter) = stmt.query_map([user_id], |row| {
+            Ok(CookStatRecipe {
+                recipe_id: row.get(0)?,
+                recipe_title: row.get(1)?,
+                cook_count: row.get::<_, i64>(2)? as usize,
+                avg_rating: row.get(3)?,
+                last_made_at: row.get(4)?,
+            })
+        }) {
+            highest_rated = iter.flatten().collect();
+        }
+    }
+
+    let mut monthly_counts = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT strftime('%Y-%m', made_at, 'unixepoch') AS m, COUNT(*) \
+         FROM recipe_cook_log WHERE user_id = ?1 \
+         GROUP BY m ORDER BY m DESC LIMIT 6",
+    ) {
+        if let Ok(iter) = stmt.query_map([user_id], |row| {
+            Ok(MonthlyCookCount {
+                month: row.get(0)?,
+                count: row.get::<_, i64>(1)? as usize,
+            })
+        }) {
+            monthly_counts = iter.flatten().collect();
+            monthly_counts.reverse();
+        }
+    }
+
+    let mut tag_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT r.tags FROM recipe_cook_log c JOIN recipes r ON r.id = c.recipe_id WHERE c.user_id = ?1",
+    ) {
+        if let Ok(iter) = stmt.query_map([user_id], |row| row.get::<_, String>(0)) {
+            for tags_str in iter.flatten() {
+                for raw in tags_str.split(',') {
+                    let t = raw.trim().to_lowercase();
+                    if !t.is_empty() {
+                        *tag_map.entry(t).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut top_tags: Vec<CookTagCount> = tag_map
+        .into_iter()
+        .map(|(tag, count)| CookTagCount { tag, count })
+        .collect();
+    top_tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+    top_tags.truncate(6);
+
+    UserCookStats {
+        total_cooks,
+        unique_recipes,
+        avg_rating,
+        top_recipes,
+        highest_rated,
+        monthly_counts,
+        top_tags,
+    }
 }
 
 pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEntry> {
