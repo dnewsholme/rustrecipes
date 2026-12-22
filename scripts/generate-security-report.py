@@ -103,20 +103,23 @@ def render_svg(secrets: int, critical: int, high: int, total: int) -> str:
         color = "#10b981"
 
     label_width = len(label) * 8 + 20
-    value_width = len(value) * 8 + 20
+    label = label.lower()
+    # Match shields.io `flat-square` style (height 20, crisp edges, 11px Verdana)
+    label_width = round(len(label) * 6.8 + 14)
+    value_width = round(len(value) * 7.2 + 12)
     total_width = label_width + value_width
     label_x = label_width / 2.0
     value_x = label_width + value_width / 2.0
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total_width}" height="28" role="img" aria-label="{label}: {value}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total_width}" height="20" role="img" aria-label="{label}: {value}">
   <title>{label}: {value}</title>
   <g shape-rendering="crispEdges">
-    <rect width="{label_width}" height="28" fill="#555555"/>
-    <rect x="{label_width}" width="{value_width}" height="28" fill="{color}"/>
+    <rect width="{label_width}" height="20" fill="#555"/>
+    <rect x="{label_width}" width="{value_width}" height="20" fill="{color}"/>
   </g>
-  <g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="100">
-    <text transform="scale(.1)" x="{int(label_x * 10)}" y="175" textLength="{int((label_width - 20) * 10)}" fill="#ffffff" font-weight="bold">{label}</text>
-    <text transform="scale(.1)" x="{int(value_x * 10)}" y="175" textLength="{int((value_width - 20) * 10)}" fill="#ffffff" font-weight="bold">{value}</text>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+    <text x="{int(label_x * 10)}" y="140" transform="scale(.1)" fill="#fff">{label}</text>
+    <text x="{int(value_x * 10)}" y="140" transform="scale(.1)" fill="#fff">{value}</text>
   </g>
 </svg>
 """

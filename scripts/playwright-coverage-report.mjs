@@ -167,23 +167,18 @@ const badgeColor =
   grandPct >= 85 ? '#10b981' : grandPct >= 70 ? '#f59e0b' : '#ef4444';
 const label = 'ui coverage';
 const value = `${grandPct.toFixed(1)}%`;
-const labelWidth = Math.max(82, Math.round(label.length * 7.2) + 18);
-const valueWidth = Math.max(54, Math.round(value.length * 7.5) + 16);
+const labelWidth = Math.round(label.length * 6.8 + 14);
+const valueWidth = Math.round(value.length * 7.2 + 12);
 const totalWidth = labelWidth + valueWidth;
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="28" role="img" aria-label="${label}: ${value}">
-  <linearGradient id="s" x2="0" y2="100%">
-    <stop offset="0" stop-color="#fff" stop-opacity=".1"/>
-    <stop offset="1" stop-opacity=".1"/>
-  </linearGradient>
-  <clipPath id="r"><rect width="${totalWidth}" height="28" rx="4" fill="#fff"/></clipPath>
-  <g clip-path="url(#r)">
-    <rect width="${labelWidth}" height="28" fill="#1e293b"/>
-    <rect x="${labelWidth}" width="${valueWidth}" height="28" fill="${badgeColor}"/>
-    <rect width="${totalWidth}" height="28" fill="url(#s)"/>
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${label}: ${value}">
+  <title>${label}: ${value}</title>
+  <g shape-rendering="crispEdges">
+    <rect width="${labelWidth}" height="20" fill="#555"/>
+    <rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${badgeColor}"/>
   </g>
-  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
-    <text x="${labelWidth / 2}" y="18">${label}</text>
-    <text x="${labelWidth + valueWidth / 2}" y="18" font-weight="bold">${value}</text>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+    <text x="${Math.round((labelWidth / 2) * 10)}" y="140" transform="scale(.1)" fill="#fff">${label}</text>
+    <text x="${Math.round((labelWidth + valueWidth / 2) * 10)}" y="140" transform="scale(.1)" fill="#fff">${value}</text>
   </g>
 </svg>
 `;
