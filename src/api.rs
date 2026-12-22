@@ -2888,6 +2888,7 @@ pub async fn admin_get_settings(
         "smtp_tls": get_val("smtp_tls", Some("starttls")),
         "smtp_env_configured": smtp_env_host.is_some(),
         "gemini_model": get_val("gemini_model", Some("gemini-flash-latest")),
+        "gemini_nutrition_model": get_val("gemini_nutrition_model", Some("gemini-flash-lite-latest")),
         "allow_registration": storage::get_setting("allow_registration").as_deref() != Some("false"),
         "allowed_signup_domains": get_val("allowed_signup_domains", None),
         "require_login": storage::get_setting("require_login").as_deref() == Some("true"),
@@ -2931,6 +2932,7 @@ pub struct AdminUpdateSettingsPayload {
     pub oidc_userinfo_url: Option<String>,
     pub gemini_api_key: Option<String>,
     pub gemini_model: Option<String>,
+    pub gemini_nutrition_model: Option<String>,
     pub smtp_enabled: Option<bool>,
     pub smtp_host: Option<String>,
     pub smtp_port: Option<String>,
@@ -3047,6 +3049,7 @@ pub async fn admin_update_settings(
     }
 
     save_opt("gemini_model", payload.gemini_model)?;
+    save_opt("gemini_nutrition_model", payload.gemini_nutrition_model)?;
     if let Some(v) = payload.allow_registration {
         let _ = storage::set_setting("allow_registration", if v { "true" } else { "false" });
     }

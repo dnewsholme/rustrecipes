@@ -269,10 +269,15 @@ pub fn db_init(
             recipe_id TEXT PRIMARY KEY,
             processed_at INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'ok',
+            attempts INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
         )",
         [],
     )?;
+    let _ = conn.execute(
+        "ALTER TABLE recipe_nutrition_processed ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS oauth_auth_codes (
@@ -2031,12 +2036,17 @@ pub struct ExpiredCleanupSummary {
 }
 
 const NUTRITION_BACKFILL_BATCH_SIZE: usize = 20;
+const NUTRITION_GEMINI_CHUNK_SIZE: usize = 10;
 const NUTRITION_BACKFILL_DELAY_MS: u64 = 500;
+const MAX_NUTRITION_RETRY_ATTEMPTS: i64 = 3;
 
 #[derive(Debug, Clone, Default)]
 pub struct NutritionBackfillSummary {
     pub scanned: usize,
     pub estimated: usize,
+    pub estimated_local: usize,
+    pub estimated_gemini: usize,
+    pub gemini_calls: usize,
     pub already_present: usize,
     pub skipped_no_ingredients: usize,
     pub skipped_no_api_key: bool,
@@ -2046,17 +2056,24 @@ pub struct NutritionBackfillSummary {
 }
 
 /// Scans unprocessed recipes without nutritional info, marks recipes that already have
-/// `nutrition_json` as processed (never re-processing them), and calls Gemini to estimate
-/// per-serving nutrition for the remaining recipes when a Gemini API key is configured.
+/// `nutrition_json` as processed (never re-processing them), estimates common recipes locally
+/// via the bundled USDA table (0 API credits), and batches up to 10 remaining recipes per
+/// Gemini call when a Gemini API key is configured.
 pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummary, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, nutrition_json FROM recipes WHERE id NOT IN (SELECT recipe_id FROM recipe_nutrition_processed)",
+            "SELECT r.id, r.nutrition_json
+             FROM recipes r
+             LEFT JOIN recipe_nutrition_processed p ON p.recipe_id = r.id
+             WHERE p.recipe_id IS NULL
+                OR (p.status = 'retry' AND p.attempts < ?1)",
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let rows: Vec<(String, Option<String>)> = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([MAX_NUTRITION_RETRY_ATTEMPTS], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
         .flatten()
         .collect();
@@ -2073,28 +2090,61 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
         summary.skipped_no_api_key = true;
     }
 
-    let rt = if has_key && !rows.is_empty() {
-        Some(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?,
-        )
-    } else {
-        None
-    };
-
     let mark_processed = |recipe_id: &str, status: &str| {
         if let Ok(conn) = open_db() {
             let now = unix_now_secs();
             let _ = conn.execute(
-                "INSERT OR REPLACE INTO recipe_nutrition_processed (recipe_id, processed_at, status) VALUES (?1, ?2, ?3)",
+                "INSERT OR REPLACE INTO recipe_nutrition_processed (recipe_id, processed_at, status, attempts) VALUES (?1, ?2, ?3, 0)",
                 rusqlite::params![recipe_id, now, status],
             );
         }
     };
+    let record_retry_failure = |recipe_id: &str| -> i64 {
+        let mut attempts = 1i64;
+        if let Ok(conn) = open_db() {
+            let now = unix_now_secs();
+            attempts = conn
+                .query_row(
+                    "SELECT attempts FROM recipe_nutrition_processed WHERE recipe_id = ?1",
+                    [recipe_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                + 1;
+            let status = if attempts >= MAX_NUTRITION_RETRY_ATTEMPTS {
+                "failed"
+            } else {
+                "retry"
+            };
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO recipe_nutrition_processed (recipe_id, processed_at, status, attempts) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![recipe_id, now, status, attempts],
+            );
+        }
+        attempts
+    };
 
-    let mut gemini_calls_this_run = 0usize;
+    let format_macros = |info: &crate::models::NutritionInfo| -> String {
+        let cal = info
+            .calories
+            .map(|v| format!("{:.0} kcal", v))
+            .unwrap_or_else(|| "?".into());
+        let p = info
+            .protein_g
+            .map(|v| format!("{:.0}g", v))
+            .unwrap_or_else(|| "?".into());
+        let c = info
+            .carbs_g
+            .map(|v| format!("{:.0}g", v))
+            .unwrap_or_else(|| "?".into());
+        let f = info
+            .fat_g
+            .map(|v| format!("{:.0}g", v))
+            .unwrap_or_else(|| "?".into());
+        format!("{cal}, P {p}, C {c}, F {f}")
+    };
+
+    let mut gemini_queue: Vec<crate::models::Recipe> = Vec::new();
 
     for (id, nutrition_json) in rows {
         let has_existing_nutrition = nutrition_json
@@ -2109,15 +2159,6 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
                 format!("Skipped recipe {id}: nutritional info already present (marked processed)");
             tracing::debug!("{msg}");
             push_detail_line(&mut summary.details, msg);
-            continue;
-        }
-
-        if !has_key {
-            continue;
-        }
-
-        if gemini_calls_this_run >= NUTRITION_BACKFILL_BATCH_SIZE {
-            summary.remaining += 1;
             continue;
         }
 
@@ -2137,77 +2178,129 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
             continue;
         }
 
-        let Some(ref runtime) = rt else {
-            continue;
-        };
-
-        if gemini_calls_this_run > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(
-                NUTRITION_BACKFILL_DELAY_MS,
-            ));
-        }
-        gemini_calls_this_run += 1;
-
-        match runtime.block_on(crate::importer::estimate_nutrition_with_gemini(
-            &recipe.title,
-            recipe.servings,
-            &recipe.ingredients,
-        )) {
-            Ok(info) if !info.is_empty() => {
-                let cal = info
-                    .calories
-                    .map(|v| format!("{:.0} kcal", v))
-                    .unwrap_or_else(|| "?".into());
-                let p = info
-                    .protein_g
-                    .map(|v| format!("{:.0}g", v))
-                    .unwrap_or_else(|| "?".into());
-                let c = info
-                    .carbs_g
-                    .map(|v| format!("{:.0}g", v))
-                    .unwrap_or_else(|| "?".into());
-                let f = info
-                    .fat_g
-                    .map(|v| format!("{:.0}g", v))
-                    .unwrap_or_else(|| "?".into());
-                recipe.nutrition = Some(info);
-                if let Err(e) = save_recipe(&recipe) {
-                    summary.failed += 1;
-                    let msg = format!(
-                        "Failed to save nutrition for \"{}\" ({id}): {e}",
-                        recipe.title
-                    );
-                    tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
-                    push_detail_line(&mut summary.details, msg);
-                    continue;
-                }
-                mark_processed(&id, "estimated");
-                summary.estimated += 1;
-                let msg = format!(
-                    "Estimated nutrition for \"{}\" ({id}): {cal}, P {p}, C {c}, F {f}",
-                    recipe.title
-                );
-                tracing::info!(recipe_id = %id, "Nutrition backfill: {msg}");
-                push_detail_line(&mut summary.details, msg);
-            }
-            Ok(_) => {
-                mark_processed(&id, "empty");
-                let msg = format!(
-                    "Gemini returned empty nutrition for \"{}\" ({id})",
-                    recipe.title
-                );
-                tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
-                push_detail_line(&mut summary.details, msg);
-            }
-            Err(e) => {
-                // Do not mark as processed so transient API errors can be retried next run.
+        // #5: Try local USDA lookup first (0 Gemini API credits).
+        if let Some(local_info) =
+            crate::nutrition::estimate_nutrition_locally(&recipe.ingredients, recipe.servings)
+        {
+            let macro_str = format_macros(&local_info);
+            recipe.nutrition = Some(local_info);
+            if let Err(e) = save_recipe(&recipe) {
                 summary.failed += 1;
                 let msg = format!(
-                    "Failed to estimate nutrition for \"{}\" ({id}): {e}",
+                    "Failed to save local nutrition for \"{}\" ({id}): {e}",
                     recipe.title
                 );
                 tracing::warn!(recipe_id = %id, "Nutrition backfill: {msg}");
                 push_detail_line(&mut summary.details, msg);
+                continue;
+            }
+            mark_processed(&id, "local");
+            summary.estimated += 1;
+            summary.estimated_local += 1;
+            let msg = format!(
+                "Estimated locally (0 credits) for \"{}\" ({id}): {macro_str}",
+                recipe.title
+            );
+            tracing::info!(recipe_id = %id, source = "local", "Nutrition backfill: {msg}");
+            push_detail_line(&mut summary.details, msg);
+            continue;
+        }
+
+        if !has_key {
+            continue;
+        }
+
+        if gemini_queue.len() >= NUTRITION_BACKFILL_BATCH_SIZE {
+            summary.remaining += 1;
+            continue;
+        }
+
+        gemini_queue.push(recipe);
+    }
+
+    // #1: Batch remaining unmatched recipes into chunks of 10 per Gemini request.
+    if has_key && !gemini_queue.is_empty() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+        for (chunk_idx, chunk) in gemini_queue
+            .chunks_mut(NUTRITION_GEMINI_CHUNK_SIZE)
+            .enumerate()
+        {
+            if chunk_idx > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    NUTRITION_BACKFILL_DELAY_MS,
+                ));
+            }
+            let batch_items: Vec<crate::importer::NutritionBatchItem> = chunk
+                .iter()
+                .map(|r| crate::importer::NutritionBatchItem {
+                    id: r.id.clone(),
+                    title: r.title.clone(),
+                    servings: r.servings,
+                    ingredients: r.ingredients.clone(),
+                })
+                .collect();
+            summary.gemini_calls += 1;
+
+            match rt.block_on(crate::importer::estimate_nutrition_batch_with_gemini(
+                &batch_items,
+            )) {
+                Ok(mut results) => {
+                    for recipe in chunk.iter_mut() {
+                        if let Some(info) = results.remove(&recipe.id) {
+                            let macro_str = format_macros(&info);
+                            recipe.nutrition = Some(info);
+                            if let Err(e) = save_recipe(recipe) {
+                                summary.failed += 1;
+                                let msg = format!(
+                                    "Failed to save nutrition for \"{}\" ({}): {e}",
+                                    recipe.title, recipe.id
+                                );
+                                tracing::warn!(recipe_id = %recipe.id, "Nutrition backfill: {msg}");
+                                push_detail_line(&mut summary.details, msg);
+                                continue;
+                            }
+                            mark_processed(&recipe.id, "estimated");
+                            summary.estimated += 1;
+                            summary.estimated_gemini += 1;
+                            let msg = format!(
+                                "Estimated via Gemini batch for \"{}\" ({}): {macro_str}",
+                                recipe.title, recipe.id
+                            );
+                            tracing::info!(recipe_id = %recipe.id, source = "gemini_batch", "Nutrition backfill: {msg}");
+                            push_detail_line(&mut summary.details, msg);
+                        } else {
+                            let attempts = record_retry_failure(&recipe.id);
+                            summary.failed += 1;
+                            let suffix = if attempts >= MAX_NUTRITION_RETRY_ATTEMPTS {
+                                " (max retries reached; marked failed)"
+                            } else {
+                                ""
+                            };
+                            let msg = format!(
+                                "Gemini batch omitted nutrition for \"{}\" ({}) [attempt {attempts}/{MAX_NUTRITION_RETRY_ATTEMPTS}]{suffix}",
+                                recipe.title, recipe.id
+                            );
+                            tracing::warn!(recipe_id = %recipe.id, attempts = attempts, "Nutrition backfill: {msg}");
+                            push_detail_line(&mut summary.details, msg);
+                        }
+                    }
+                }
+                Err(e) => {
+                    for recipe in chunk.iter() {
+                        record_retry_failure(&recipe.id);
+                    }
+                    summary.failed += chunk.len();
+                    let msg = format!(
+                        "Gemini nutrition batch ({} recipes) failed: {e}",
+                        chunk.len()
+                    );
+                    tracing::warn!("Nutrition backfill: {msg}");
+                    push_detail_line(&mut summary.details, msg);
+                }
             }
         }
     }
@@ -2215,7 +2308,7 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
     if !has_key {
         push_detail_line(
             &mut summary.details,
-            "Gemini API key not configured; remaining recipes without nutrition were not estimated.".to_string(),
+            "Gemini API key not configured; recipes not matched by local USDA table were left unprocessed.".to_string(),
         );
     } else if summary.remaining > 0 {
         push_detail_line(
@@ -6351,6 +6444,7 @@ mod tests {
                 fiber_g: Some(3.0),
                 sugar_g: Some(0.5),
                 sodium_mg: Some(2.0),
+                ..Default::default()
             }),
             ..Default::default()
         };

@@ -1348,6 +1348,39 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       )}
                     </select>
                   </div>
+                  <div style={{ display: 'grid', gap: '0.25rem', minWidth: 200 }}>
+                    <label htmlFor="admin-gemini-nutrition-model-select" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                      Nutrition Backfill Model (cheaper)
+                    </label>
+                    <select
+                      id="admin-gemini-nutrition-model-select"
+                      value={settings.gemini_nutrition_model || 'gemini-flash-lite-latest'}
+                      onChange={(e) => setSettings({ ...settings, gemini_nutrition_model: e.target.value })}
+                      style={inputStyle}
+                    >
+                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest (recommended)</option>
+                      <option value="gemini-flash-latest">gemini-flash-latest</option>
+                      <option value="gemini-3.6-flash">gemini-3.6-flash</option>
+                      <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                      <option value="gemini-helium">gemini-helium</option>
+                      {geminiModels
+                        .filter(
+                          (m) =>
+                            ![
+                              'gemini-flash-lite-latest',
+                              'gemini-flash-latest',
+                              'gemini-3.6-flash',
+                              'gemini-3.8-flash',
+                              'gemini-helium',
+                            ].includes(m.id)
+                        )
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.id}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                   <button
                     type="button"
                     id="admin-test-gemini-btn"

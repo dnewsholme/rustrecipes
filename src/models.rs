@@ -47,6 +47,8 @@ pub struct NutritionInfo {
     pub sugar_g: Option<f64>,
     #[serde(default)]
     pub sodium_mg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl NutritionInfo {

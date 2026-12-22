@@ -7,6 +7,7 @@ import { ApiTokensModal } from './components/ApiTokensModal';
 import { ImportModal } from './components/ImportModal';
 import { TimerOverlay } from './components/TimerOverlay';
 import { ToastContainer } from './components/Toast';
+import { findRecipeAllergens } from './utils/allergens';
 
 const RecipeDetail = lazy(() =>
   import('./components/RecipeDetail').then((m) => ({ default: m.RecipeDetail }))
@@ -76,6 +77,7 @@ export const App: React.FC = () => {
   const [tagSearch, setTagSearch] = useState('');
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
   const [filterTab, setFilterTab] = useState<'all' | 'favorites' | 'mine' | 'shared'>('all');
+  const [hideAllergens, setHideAllergens] = useState(false);
   const [sortOrder, setSortOrder] = useState<'default' | 'recent' | 'rating' | 'least-recent'>('default');
   const [sharedRecipe, setSharedRecipe] = useState<Recipe | null>(null);
   const [sharedError, setSharedError] = useState<string | null>(null);
@@ -589,6 +591,9 @@ export const App: React.FC = () => {
 
     if (filterTab === 'favorites' && !r.favorite) return false;
     if (filterTab === 'shared' && !r.shared_with_me) return false;
+    if (hideAllergens && prefs.allergens?.trim() && findRecipeAllergens(r, prefs.allergens).length > 0) {
+      return false;
+    }
     if (selectedCollectionId) {
       const col = collections.find((c) => c.id === selectedCollectionId);
       if (col && !col.recipe_ids.includes(r.id)) return false;
@@ -998,6 +1003,19 @@ export const App: React.FC = () => {
                       );
                     })}
                   </div>
+                </div>
+              )}
+              {prefs.allergens?.trim() && (
+                <div style={{ marginTop: '0.5rem' }}>
+                  <button
+                    type="button"
+                    id="hide-allergens-toggle-btn"
+                    className={`btn btn-sm ${hideAllergens ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setHideAllergens((v) => !v)}
+                    style={{ fontSize: '0.78rem', padding: '0.25rem 0.65rem' }}
+                  >
+                    {hideAllergens ? 'Showing Allergen-Free Only' : `Hide my allergens (${prefs.allergens})`}
+                  </button>
                 </div>
               )}
             </div>

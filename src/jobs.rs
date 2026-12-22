@@ -312,8 +312,8 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
             .map(|s| {
                 let summary = if s.skipped_no_api_key {
                     format!(
-                        "Scanned {} unprocessed recipe(s): marked {} with existing nutrition (Gemini API key not configured)",
-                        s.scanned, s.already_present
+                        "Scanned {} unprocessed recipe(s): estimated {} locally (0 credits), marked {} existing (Gemini API key not configured)",
+                        s.scanned, s.estimated_local, s.already_present
                     )
                 } else {
                     let rem = if s.remaining > 0 {
@@ -322,8 +322,15 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                         String::new()
                     };
                     format!(
-                        "Scanned {} unprocessed recipe(s): estimated {}, already present {}, no ingredients {}, failed {}{rem}",
-                        s.scanned, s.estimated, s.already_present, s.skipped_no_ingredients, s.failed
+                        "Scanned {} unprocessed recipe(s): estimated {} ({} local, {} via {} Gemini call(s)), already present {}, no ingredients {}, failed {}{rem}",
+                        s.scanned,
+                        s.estimated,
+                        s.estimated_local,
+                        s.estimated_gemini,
+                        s.gemini_calls,
+                        s.already_present,
+                        s.skipped_no_ingredients,
+                        s.failed
                     )
                 };
                 (summary, format_details(s.details), s.failed)

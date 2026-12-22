@@ -17,6 +17,7 @@ export interface NutritionInfo {
   fiber_g?: number | null;
   sugar_g?: number | null;
   sodium_mg?: number | null;
+  source?: string | null;
 }
 
 export interface RecipeCollection {
@@ -221,6 +222,7 @@ export interface AdminSettings {
   smtp_tls?: string;
   smtp_env_configured?: boolean;
   gemini_model?: string;
+  gemini_nutrition_model?: string;
   allow_registration?: boolean;
   allowed_signup_domains?: string;
   require_login?: boolean;

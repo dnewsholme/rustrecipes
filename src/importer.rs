@@ -399,78 +399,218 @@ pub async fn test_gemini_api_key(model_override: Option<&str>) -> Result<String,
     }
 }
 
+fn get_nutrition_gemini_model() -> String {
+    crate::storage::get_setting("gemini_nutrition_model")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GEMINI_NUTRITION_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "gemini-flash-lite-latest".to_string())
+}
+
+fn apply_minimal_thinking_config(model: &str, body: &mut serde_json::Value) {
+    let lower = model.to_ascii_lowercase();
+    if lower.starts_with("gemini-2.5") {
+        body["generationConfig"]["thinkingConfig"] = serde_json::json!({ "thinkingBudget": 0 });
+    } else if supports_thinking_level(model) {
+        body["generationConfig"]["thinkingConfig"] =
+            serde_json::json!({ "thinkingLevel": "MINIMAL" });
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NutritionBatchItem {
+    pub id: String,
+    pub title: String,
+    pub servings: Option<u32>,
+    pub ingredients: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CompactNutrition {
+    #[serde(alias = "calories")]
+    cal: Option<f64>,
+    #[serde(alias = "protein_g")]
+    p: Option<f64>,
+    #[serde(alias = "carbs_g")]
+    c: Option<f64>,
+    #[serde(alias = "fat_g")]
+    f: Option<f64>,
+    #[serde(alias = "fiber_g")]
+    fi: Option<f64>,
+    #[serde(alias = "sugar_g")]
+    s: Option<f64>,
+    #[serde(alias = "sodium_mg")]
+    na: Option<f64>,
+}
+
+impl From<CompactNutrition> for crate::models::NutritionInfo {
+    fn from(n: CompactNutrition) -> Self {
+        Self {
+            calories: n.cal,
+            protein_g: n.p,
+            carbs_g: n.c,
+            fat_g: n.f,
+            fiber_g: n.fi,
+            sugar_g: n.s,
+            sodium_mg: n.na,
+            source: Some("ai".to_string()),
+        }
+    }
+}
+
+async fn send_gemini_json(
+    api_key: &str,
+    model: &str,
+    prompt: String,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        model
+    );
+    let base_body = serde_json::json!({
+        "contents": [{ "parts": [{ "text": prompt }] }],
+        "generationConfig": { "responseMimeType": "application/json" }
+    });
+    let mut body = base_body.clone();
+    apply_minimal_thinking_config(model, &mut body);
+    let mut used_thinking = body["generationConfig"].get("thinkingConfig").is_some();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+    for _attempt in 0..2 {
+        let resp = client
+            .post(&url)
+            .header("x-goog-api-key", api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    format!(
+                        "Gemini nutrition estimate timed out after {timeout_secs}s for '{model}'"
+                    )
+                } else {
+                    format!("Gemini nutrition request failed: {e}")
+                }
+            })?;
+        let status = resp.status();
+        if !status.is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            if used_thinking
+                && status == StatusCode::BAD_REQUEST
+                && txt.to_ascii_lowercase().contains("thinking")
+            {
+                body = base_body.clone();
+                used_thinking = false;
+                continue;
+            }
+            let preview: String = txt.chars().take(200).collect();
+            return Err(format!("Gemini returned HTTP {status}: {preview}"));
+        }
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid JSON from Gemini: {e}"))?;
+        let text = json["candidates"][0]["content"]["parts"][0]["text"]
+            .as_str()
+            .ok_or_else(|| "Gemini returned no nutrition text".to_string())?;
+        let cleaned = text
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        return Ok(cleaned.to_string());
+    }
+
+    Err(format!("Gemini nutrition request failed for '{model}'"))
+}
+
 pub async fn estimate_nutrition_with_gemini(
     title: &str,
     servings: Option<u32>,
     ingredients: &[String],
 ) -> Result<crate::models::NutritionInfo, String> {
+    // Prefer local USDA lookup when ingredient coverage is high (0 API credits).
+    if let Some(local) = crate::nutrition::estimate_nutrition_locally(ingredients, servings) {
+        return Ok(local);
+    }
+
     let api_key = get_gemini_api_key()
         .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
-    let model = crate::storage::get_setting("gemini_model")
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("GEMINI_MODEL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or_else(|| "gemini-flash-latest".to_string());
+    let model = get_nutrition_gemini_model();
 
     let servings_str = servings.unwrap_or(1).max(1).to_string();
-    let ing_list = ingredients.join("\n");
+    let compact_ings = crate::nutrition::compact_ingredients_for_prompt(ingredients);
+    let ing_list = compact_ings.join("\n");
     let prompt = format!(
-        "Estimate approximate nutrition PER SERVING for this recipe and return ONLY valid JSON with numeric keys: \
-         {{\"calories\": number, \"protein_g\": number, \"carbs_g\": number, \"fat_g\": number, \"fiber_g\": number, \"sugar_g\": number, \"sodium_mg\": number}}.\n\
-         Recipe: {title}\nServings: {servings_str}\nIngredients:\n{ing_list}"
+        "Est per-serving nutrition JSON {{\"cal\":n,\"p\":n,\"c\":n,\"f\":n,\"fi\":n,\"s\":n,\"na\":n}} \
+         (kcal,g,g,g,g,g,mg):\n{title} ({servings_str} serv)\n{ing_list}"
     );
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-        model
-    );
-    let mut body = serde_json::json!({
-        "contents": [{ "parts": [{ "text": prompt }] }],
-        "generationConfig": { "responseMimeType": "application/json" }
-    });
-    if supports_thinking_level(&model) {
-        body["generationConfig"]["thinkingConfig"] = serde_json::json!({ "thinkingLevel": "LOW" });
+    let cleaned = send_gemini_json(&api_key, &model, prompt, 60).await?;
+    let parsed: CompactNutrition = serde_json::from_str(&cleaned)
+        .map_err(|e| format!("Failed to parse nutrition JSON: {e}"))?;
+    Ok(parsed.into())
+}
+
+/// Estimates per-serving nutrition for multiple recipes in a single Gemini request using
+/// compact numeric indices and short JSON keys to drastically reduce API credits.
+pub async fn estimate_nutrition_batch_with_gemini(
+    items: &[NutritionBatchItem],
+) -> Result<std::collections::HashMap<String, crate::models::NutritionInfo>, String> {
+    if items.is_empty() {
+        return Ok(std::collections::HashMap::new());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-    let resp = client
-        .post(&url)
-        .header("x-goog-api-key", &api_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                format!("Gemini nutrition estimate timed out after 60s for '{model}'")
-            } else {
-                format!("Gemini nutrition request failed: {e}")
+    let api_key = get_gemini_api_key()
+        .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
+    let model = get_nutrition_gemini_model();
+
+    let mut prompt = String::from(
+        "Est per-serving nutrition. Return ONLY JSON mapping each index to \
+         {\"cal\":n,\"p\":n,\"c\":n,\"f\":n,\"fi\":n,\"s\":n,\"na\":n} (kcal,g,g,g,g,g,mg).\n",
+    );
+    for (idx, item) in items.iter().enumerate() {
+        let srv = item.servings.unwrap_or(1).max(1);
+        let compact = crate::nutrition::compact_ingredients_for_prompt(&item.ingredients);
+        prompt.push_str(&format!(
+            "[{idx}] {} ({srv}s): {}\n",
+            item.title,
+            compact.join("; ")
+        ));
+    }
+
+    let cleaned = send_gemini_json(&api_key, &model, prompt, 90).await?;
+    let raw_map: std::collections::HashMap<String, CompactNutrition> =
+        serde_json::from_str(&cleaned)
+            .map_err(|e| format!("Failed to parse batch nutrition JSON: {e}"))?;
+
+    let mut out = std::collections::HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        let key = idx.to_string();
+        if let Some(compact) = raw_map.get(&key) {
+            let info: crate::models::NutritionInfo = crate::models::NutritionInfo {
+                calories: compact.cal,
+                protein_g: compact.p,
+                carbs_g: compact.c,
+                fat_g: compact.f,
+                fiber_g: compact.fi,
+                sugar_g: compact.s,
+                sodium_mg: compact.na,
+                source: Some("ai".to_string()),
+            };
+            if !info.is_empty() {
+                out.insert(item.id.clone(), info);
             }
-        })?;
-    let status = resp.status();
-    if !status.is_success() {
-        let txt = resp.text().await.unwrap_or_default();
-        let preview: String = txt.chars().take(200).collect();
-        return Err(format!("Gemini returned HTTP {status}: {preview}"));
+        }
     }
-    let json: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid JSON from Gemini: {e}"))?;
-    let text = json["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .ok_or_else(|| "Gemini returned no nutrition text".to_string())?;
-    let cleaned = text
-        .trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    serde_json::from_str::<crate::models::NutritionInfo>(cleaned)
-        .map_err(|e| format!("Failed to parse nutrition JSON: {e}"))
+    Ok(out)
 }
 
 pub fn has_gemini_api_key() -> bool {
@@ -590,6 +730,7 @@ fn parse_ld_nutrition(val: &Value) -> Option<crate::models::NutritionInfo> {
         fiber_g: obj.get("fiberContent").and_then(parse_nutrition_number),
         sugar_g: obj.get("sugarContent").and_then(parse_nutrition_number),
         sodium_mg: obj.get("sodiumContent").and_then(parse_nutrition_number),
+        source: Some("imported".to_string()),
     };
     if info.is_empty() { None } else { Some(info) }
 }
@@ -633,7 +774,12 @@ fn parse_paprika_nutrition(raw: &str) -> Option<crate::models::NutritionInfo> {
             info.sodium_mg = num;
         }
     }
-    if info.is_empty() { None } else { Some(info) }
+    if info.is_empty() {
+        None
+    } else {
+        info.source = Some("imported".to_string());
+        Some(info)
+    }
 }
 
 fn convert_ld_to_recipe(ld: LdRecipe, url: &str) -> Recipe {

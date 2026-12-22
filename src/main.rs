@@ -10,6 +10,7 @@ mod mcp;
 mod mcp_oauth;
 mod mfa;
 mod models;
+mod nutrition;
 pub mod openapi;
 mod passkeys;
 mod rate_limit;

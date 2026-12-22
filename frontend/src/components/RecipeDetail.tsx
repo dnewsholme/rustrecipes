@@ -92,6 +92,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // Mobile image toggle
   const [showPhoto, setShowPhoto] = useState(false);
+  const [nutritionBatchMode, setNutritionBatchMode] = useState(false);
 
   // Mobile tabs ('ingredients', 'directions', 'video', 'graph', 'fermentation', 'notes')
   const [mobileTab, setMobileTab] = useState<'ingredients' | 'directions' | 'video' | 'graph' | 'fermentation' | 'notes'>('ingredients');
@@ -704,7 +705,24 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       </div>
 
       {/* Share Link Feedback Banner (#3) - immediately visible below action bar */}
-      {recipe.nutrition && (
+      {recipe.nutrition && (() => {
+        const servingsCount = recipe.servings && recipe.servings > 1 ? recipe.servings : 1;
+        const mult = nutritionBatchMode && servingsCount > 1 ? servingsCount : 1;
+        const sourceLabel =
+          recipe.nutrition.source === 'local'
+            ? 'Local USDA'
+            : recipe.nutrition.source === 'ai'
+              ? 'AI est.'
+              : recipe.nutrition.source === 'imported'
+                ? 'Imported'
+                : recipe.nutrition.source === 'manual'
+                  ? 'Manual'
+                  : 'est.';
+        const pCal = (recipe.nutrition.protein_g ?? 0) * 4;
+        const cCal = (recipe.nutrition.carbs_g ?? 0) * 4;
+        const fCal = (recipe.nutrition.fat_g ?? 0) * 9;
+        const totalMacroCal = pCal + cCal + fCal;
+        return (
         <div
           id="recipe-nutrition-bar"
           style={{
@@ -720,35 +738,50 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             marginBottom: '0.75rem',
           }}
         >
-          <strong style={{ color: 'var(--accent)' }}>Per serving (est.):</strong>
-          {recipe.nutrition.calories != null && <span>{Math.round(recipe.nutrition.calories)} kcal</span>}
-          {recipe.nutrition.protein_g != null && <span>Protein {Math.round(recipe.nutrition.protein_g)}g</span>}
-          {recipe.nutrition.carbs_g != null && <span>Carbs {Math.round(recipe.nutrition.carbs_g)}g</span>}
-          {recipe.nutrition.fat_g != null && <span>Fat {Math.round(recipe.nutrition.fat_g)}g</span>}
-          {recipe.nutrition.fiber_g != null && <span>Fiber {Math.round(recipe.nutrition.fiber_g)}g</span>}
-          {recipe.nutrition.sugar_g != null && <span>Sugar {Math.round(recipe.nutrition.sugar_g)}g</span>}
-          {recipe.nutrition.sodium_mg != null && <span>Sodium {Math.round(recipe.nutrition.sodium_mg)}mg</span>}
-          {(() => {
-            const pCal = (recipe.nutrition.protein_g ?? 0) * 4;
-            const cCal = (recipe.nutrition.carbs_g ?? 0) * 4;
-            const fCal = (recipe.nutrition.fat_g ?? 0) * 9;
-            const totalMacroCal = pCal + cCal + fCal;
-            if (totalMacroCal <= 0) return null;
-            return (
+          <strong style={{ color: 'var(--accent)' }}>
+            {nutritionBatchMode && servingsCount > 1 ? `Full batch (${servingsCount} serv):` : 'Per serving:'}
+          </strong>
+          <span
+            id="recipe-nutrition-source"
+            className="badge"
+            style={{ fontSize: '0.68rem', padding: '0.1rem 0.45rem' }}
+          >
+            {sourceLabel}
+          </span>
+          {recipe.nutrition.calories != null && <span>{Math.round(recipe.nutrition.calories * mult)} kcal</span>}
+          {recipe.nutrition.protein_g != null && <span>Protein {Math.round(recipe.nutrition.protein_g * mult)}g</span>}
+          {recipe.nutrition.carbs_g != null && <span>Carbs {Math.round(recipe.nutrition.carbs_g * mult)}g</span>}
+          {recipe.nutrition.fat_g != null && <span>Fat {Math.round(recipe.nutrition.fat_g * mult)}g</span>}
+          {recipe.nutrition.fiber_g != null && <span>Fiber {Math.round(recipe.nutrition.fiber_g * mult)}g</span>}
+          {recipe.nutrition.sugar_g != null && <span>Sugar {Math.round(recipe.nutrition.sugar_g * mult)}g</span>}
+          {recipe.nutrition.sodium_mg != null && <span>Sodium {Math.round(recipe.nutrition.sodium_mg * mult)}mg</span>}
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            {totalMacroCal > 0 && (
               <span
                 id="recipe-macro-split"
                 style={{
-                  marginLeft: 'auto',
                   fontSize: '0.76rem',
                   color: 'var(--text-secondary)',
                 }}
               >
                 Macros: P {Math.round((pCal / totalMacroCal) * 100)}% · C {Math.round((cCal / totalMacroCal) * 100)}% · F {Math.round((fCal / totalMacroCal) * 100)}%
               </span>
-            );
-          })()}
+            )}
+            {servingsCount > 1 && (
+              <button
+                type="button"
+                id="toggle-nutrition-batch-btn"
+                className="btn btn-secondary btn-sm"
+                style={{ padding: '0.12rem 0.45rem', fontSize: '0.72rem' }}
+                onClick={() => setNutritionBatchMode((v) => !v)}
+              >
+                {nutritionBatchMode ? 'Show Per Serving' : 'Show Full Batch'}
+              </button>
+            )}
+          </div>
         </div>
-      )}
+        );
+      })()}
       {showCollections && auth.user && (
         <div
           id="recipe-collections-panel"

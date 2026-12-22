@@ -67,9 +67,10 @@ test.describe('Scheduled Job Logs, Nutrition Fields, and Allergen Warnings', () 
 
     await page.click('#save-recipe-btn');
 
-    // 3. Verify nutrition bar, macro split, and allergen warning banner on RecipeDetail
+    // 3. Verify nutrition bar, source badge, macro split, and allergen warning banner on RecipeDetail
     await expect(page.locator('#recipe-nutrition-bar')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('#recipe-nutrition-bar')).toContainText('400 kcal');
+    await expect(page.locator('#recipe-nutrition-source')).toContainText('Manual');
     await expect(page.locator('#recipe-macro-split')).toBeVisible();
     await expect(page.locator('#recipe-macro-split')).toContainText('Macros:');
 
@@ -79,12 +80,17 @@ test.describe('Scheduled Job Logs, Nutrition Fields, and Allergen Warnings', () 
     await expect(banner).toContainText('egg');
     await expect(banner).toContainText('unsalted butter');
 
-    // 4. Verify allergen badge appears on the home recipe card
+    // 4. Verify allergen badge appears on the home recipe card and Hide my allergens filter works
     await page.goto('/');
     const card = page.locator('.recipe-card', { hasText: recipeTitle });
     await expect(card).toBeVisible({ timeout: 10000 });
     await expect(card.locator('.recipe-allergen-badge')).toBeVisible();
     await expect(card.locator('.recipe-allergen-badge')).toContainText('dairy');
+
+    await page.click('#hide-allergens-toggle-btn');
+    await expect(card).toHaveCount(0);
+    await page.click('#hide-allergens-toggle-btn');
+    await expect(card).toBeVisible();
 
     // 5. Clean up test recipe and clear allergens setting
     await card.click();

@@ -551,8 +551,10 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
                         const parsed = raw === '' ? null : Number(raw);
                         if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) return;
                         setNutrition((prev) => {
-                          const next: NutritionInfo = { ...(prev || {}), [key]: parsed };
-                          const hasAny = Object.values(next).some((v) => v != null);
+                          const next: NutritionInfo = { ...(prev || {}), [key]: parsed, source: 'manual' };
+                          const hasAny = ['calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugar_g', 'sodium_mg'].some(
+                            (k) => next[k as keyof NutritionInfo] != null
+                          );
                           return hasAny ? next : null;
                         });
                       }}
