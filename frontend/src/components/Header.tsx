@@ -369,17 +369,6 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="sidebar-count-pill">{recipeCount}</span>
             </button>
 
-            {/* Desktop Cooking Temperatures Page Button (moved to bottom nav on mobile) */}
-            <button
-              id="temps-toggle-btn"
-              onClick={() => navigate('temps')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
-              title="Cooking Temperatures"
-            >
-              <Thermometer size={17} />
-              <span className="show-when-sidebar">Cooking Temps</span>
-            </button>
-
             {/* Meal Plan */}
             <button
               onClick={() => navigate('meal-plan')}
@@ -416,17 +405,16 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </button>
 
-            {/* Desktop Sidebar API Guide link */}
-            <a
-              id="api-guide-link"
-              href={`${getAppBase()}/api/docs`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-sm show-when-sidebar sidebar-nav-item-desktop btn-ghost"
+            {/* Desktop Cooking Temperatures Page Button (moved to bottom nav on mobile) */}
+            <button
+              id="temps-toggle-btn"
+              onClick={() => navigate('temps')}
+              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
+              title="Cooking Temperatures"
             >
-              <BookOpen size={17} />
-              <span>API Guide</span>
-            </a>
+              <Thermometer size={17} />
+              <span className="show-when-sidebar">Cooking Temps</span>
+            </button>
 
             <button
               ref={sidebarTimerRef}
@@ -487,6 +475,18 @@ export const Header: React.FC<HeaderProps> = ({
                 <span>Admin Panel</span>
               </button>
             )}
+
+            {/* Desktop Sidebar API Guide link (bottom) */}
+            <a
+              id="api-guide-link"
+              href={`${getAppBase()}/api/docs`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-sm show-when-sidebar sidebar-nav-item-desktop btn-ghost"
+            >
+              <BookOpen size={17} />
+              <span>API Guide</span>
+            </a>
 
             <div className="sidebar-spacer show-when-sidebar" />
 
