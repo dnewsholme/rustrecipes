@@ -2601,6 +2601,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <Save size={14} /> Save Interval
                     </button>
 
+                    {job.id === 'thumbnail_backfill' && (
+                      <button
+                        type="button"
+                        id="rebuild-all-thumbnails-btn"
+                        className="btn btn-secondary btn-sm"
+                        disabled={savingJobId === job.id || runningJobId === job.id}
+                        title="Delete all existing thumbnails and recreate them from the full-resolution uploads"
+                        onClick={async () => {
+                          if (!window.confirm('Delete all existing thumbnails and recreate them now?')) return;
+                          setSavingJobId(job.id);
+                          setRunningJobId(job.id);
+                          try {
+                            const res = await api.resetAdminJobProcessed(job.id);
+                            await api.runAdminJob(job.id);
+                            showNotice('ok', `Deleted ${res.cleared} old thumbnail(s) and recreated thumbnails.`);
+                            loadJobs();
+                            if (expandedJobLogs[job.id]) {
+                              loadJobLogs(job.id);
+                            }
+                          } catch (err: any) {
+                            showNotice('err', err.message || 'Failed to rebuild thumbnails');
+                          } finally {
+                            setSavingJobId(null);
+                            setRunningJobId(null);
+                          }
+                        }}
+                      >
+                        <RotateCcw size={14} /> {runningJobId === job.id ? 'Rebuilding...' : 'Rebuild All'}
+                      </button>
+                    )}
+
                     {(job.id === 'recipe_entity_cleanup' ||
                       job.id === 'recipe_intro_cleanup' ||
                       job.id === 'recipe_nutrition_backfill') && (

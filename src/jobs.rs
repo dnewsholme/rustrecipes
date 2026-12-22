@@ -228,6 +228,10 @@ pub fn clear_job_logs(id: &str) -> Result<usize, String> {
 }
 
 pub fn reset_job_processed(id: &str) -> Result<usize, String> {
+    if id == JOB_THUMBNAIL_BACKFILL {
+        return storage::clear_all_thumbnails()
+            .map_err(|e| format!("Failed to clear thumbnails: {e}"));
+    }
     let table = match id {
         JOB_RECIPE_ENTITY_CLEANUP => "recipe_cleanup_processed",
         JOB_RECIPE_INTRO_CLEANUP => "recipe_intro_cleanup_processed",

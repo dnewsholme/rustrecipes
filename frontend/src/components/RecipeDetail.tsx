@@ -1497,7 +1497,19 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               </div>
             }
           >
-            <CombustionChart csvUrl={recipe.combustion_csv} tempUnit={temp === 'f' ? 'f' : 'c'} />
+            <CombustionChart
+              csvUrl={recipe.combustion_csv}
+              tempUnit={temp === 'f' ? 'f' : 'c'}
+              onApplyCookTime={
+                auth.user && (recipe.is_owner || auth.user.is_admin)
+                  ? async (cookTimeText) => {
+                      await api.updateRecipe(recipe.id, { ...recipe, cook_time: cookTimeText });
+                      setRecipe((prev) => (prev ? { ...prev, cook_time: cookTimeText } : prev));
+                      showToast(`Cook time updated to "${cookTimeText}".`, { kind: 'success' });
+                    }
+                  : undefined
+              }
+            />
           </React.Suspense>
         </div>
       )}

@@ -1526,27 +1526,27 @@ pub(crate) async fn get_cooking_temps() -> impl IntoResponse {
             items: vec![
                 CookingTemp {
                     label: "Rare".to_string(),
-                    temp_c: 52.0,
+                    temp_c: 51.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Medium Rare".to_string(),
-                    temp_c: 57.0,
+                    temp_c: 54.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Medium".to_string(),
-                    temp_c: 63.0,
+                    temp_c: 60.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Medium Well".to_string(),
-                    temp_c: 66.0,
+                    temp_c: 65.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Well Done".to_string(),
-                    temp_c: 71.0,
+                    temp_c: 70.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
@@ -1626,27 +1626,27 @@ pub(crate) async fn get_cooking_temps() -> impl IntoResponse {
             items: vec![
                 CookingTemp {
                     label: "Rare".to_string(),
-                    temp_c: 52.0,
+                    temp_c: 51.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Medium Rare".to_string(),
-                    temp_c: 57.0,
+                    temp_c: 54.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Medium".to_string(),
                     temp_c: 60.0,
-                    temp_c_max: Some(63.0),
+                    temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Medium Well".to_string(),
-                    temp_c: 66.0,
+                    temp_c: 65.0,
                     temp_c_max: None,
                 },
                 CookingTemp {
                     label: "Well Done".to_string(),
-                    temp_c: 71.0,
+                    temp_c: 70.0,
                     temp_c_max: None,
                 },
             ],

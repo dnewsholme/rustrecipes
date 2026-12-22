@@ -2348,6 +2348,23 @@ where
     }
 }
 
+pub fn clear_all_thumbnails() -> Result<usize, std::io::Error> {
+    let thumbs_dir = std::path::Path::new("data/uploads/thumbs");
+    if !thumbs_dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(thumbs_dir)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path.is_file() && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    tracing::info!("Cleared {removed} thumbnail file(s) from data/uploads/thumbs");
+    Ok(removed)
+}
+
 pub fn reset_processed_table(table: &str) -> Result<usize, std::io::Error> {
     let sql = match table {
         "recipe_cleanup_processed" => "DELETE FROM recipe_cleanup_processed",
@@ -2398,6 +2415,16 @@ pub struct OrphanCleanupSummary {
     pub details: Vec<String>,
 }
 
+/// Returns the canonical thumbnail filename (`{stem}.webp`) so `foo.jpg` -> `foo.webp`
+/// and `foo.webp` -> `foo.webp` (never `.jpg.webp` or `.webp.webp`).
+fn thumb_filename(source_filename: &str) -> String {
+    let stem = std::path::Path::new(source_filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(source_filename);
+    format!("{stem}.webp")
+}
+
 pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let mut referenced = std::collections::HashSet::new();
@@ -2418,14 +2445,19 @@ pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error
                 .file_name()
                 .and_then(|s| s.to_str())
             {
-                let stem = std::path::Path::new(name)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(name);
                 referenced.insert(name.to_lowercase());
-                referenced.insert(format!("{stem}.webp").to_lowercase());
+                referenced.insert(thumb_filename(name).to_lowercase());
             }
         }
+    }
+    // Preserve custom uploaded site logo if stored in data/uploads
+    if let Some(logo) = get_setting("site_logo_url")
+        && let Some(name) = std::path::Path::new(&logo)
+            .file_name()
+            .and_then(|s| s.to_str())
+    {
+        referenced.insert(name.to_lowercase());
+        referenced.insert(thumb_filename(name).to_lowercase());
     }
     drop(stmt);
     drop(conn);
@@ -5434,7 +5466,7 @@ pub fn generate_or_get_thumbnail(filename: &str) -> Result<Vec<u8>, std::io::Err
     }
 
     let thumbs_dir = std::path::Path::new("data/uploads/thumbs");
-    let thumb_path = thumbs_dir.join(format!("{filename}.webp"));
+    let thumb_path = thumbs_dir.join(thumb_filename(filename));
     if thumb_path.is_file() {
         return std::fs::read(&thumb_path);
     }
@@ -5655,7 +5687,7 @@ pub fn backfill_thumbnails() -> Result<ThumbnailBackfillSummary, std::io::Error>
         }
 
         summary.scanned += 1;
-        let thumb_path = thumbs_dir.join(format!("{filename}.webp"));
+        let thumb_path = thumbs_dir.join(thumb_filename(filename));
         if thumb_path.is_file() {
             summary.skipped += 1;
             continue;
