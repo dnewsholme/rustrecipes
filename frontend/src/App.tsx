@@ -32,6 +32,7 @@ const UserSettingsView = lazy(() =>
 import type { Recipe, AuthState, ActiveTimer, UserPreferences, RecipeCollection } from './types';
 import { DEFAULT_USER_PREFERENCES } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
+import { applyAccentColor } from './utils/theme';
 import {
   Sparkles,
   Star,
@@ -225,12 +226,12 @@ export const App: React.FC = () => {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
-  // Apply custom site title when configured in Admin Settings
+  // Apply custom site title & accent color when configured in Admin Settings
   useEffect(() => {
-    if (auth.config?.site_title && auth.config.site_title !== 'RustRecipes') {
-      document.title = auth.config.site_title;
-    }
-  }, [auth.config?.site_title]);
+    document.title = auth.config?.site_title?.trim() || 'RustRecipes';
+    const localAccent = localStorage.getItem('accent_color');
+    applyAccentColor(localAccent || auth.config?.site_accent_color || 'amber');
+  }, [auth.config?.site_title, auth.config?.site_accent_color]);
 
   const loadPlannedMeals = async () => {
     try {

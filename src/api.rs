@@ -2177,10 +2177,12 @@ pub async fn get_current_user_api(
 ) -> impl IntoResponse {
     let user_info = if let Some(u) = user {
         let email = storage::find_user_by_id(&u.id).map(|user| user.email);
+        let avatar_url = storage::get_user_avatar_url(&u.id);
         Some(serde_json::json!({
             "id": u.id,
             "email": email,
             "is_admin": u.is_admin,
+            "avatar_url": avatar_url,
         }))
     } else {
         None
@@ -2191,6 +2193,12 @@ pub async fn get_current_user_api(
     let site_title = storage::get_setting("site_title")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "RustRecipes".to_string());
+    let site_logo_url = storage::get_setting("site_logo_url")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_default();
+    let site_accent_color = storage::get_setting("site_accent_color")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "amber".to_string());
     let maintenance_banner = storage::get_setting("maintenance_banner")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_default();
@@ -2200,6 +2208,8 @@ pub async fn get_current_user_api(
         "oidc_auth_enabled": eff_oidc.is_some(),
         "oidc_provider_name": eff_oidc.as_ref().map(|o| o.provider_name.clone()).unwrap_or_default(),
         "site_title": site_title,
+        "site_logo_url": site_logo_url,
+        "site_accent_color": site_accent_color,
         "sso_only_mode": storage::get_setting("sso_only_mode").as_deref() == Some("true"),
         "allow_registration": storage::get_setting("allow_registration").as_deref() != Some("false"),
         "require_login": storage::get_setting("require_login").as_deref() == Some("true"),
@@ -2808,6 +2818,8 @@ pub async fn admin_get_settings(
         "rate_limit_api_per_min": storage::get_setting("rate_limit_api_per_min").and_then(|v| v.parse::<u64>().ok()).unwrap_or(120),
         "rate_limit_mcp_per_min": storage::get_setting("rate_limit_mcp_per_min").and_then(|v| v.parse::<u64>().ok()).unwrap_or(60),
         "site_title": get_val("site_title", Some("RustRecipes")),
+        "site_logo_url": get_val("site_logo_url", None),
+        "site_accent_color": get_val("site_accent_color", Some("amber")),
         "job_sqlite_backup_retention": storage::get_setting("job_sqlite_backup_retention").and_then(|v| v.parse::<u64>().ok()).unwrap_or(7),
         "runtime_log_level": get_val("runtime_log_level", Some("INFO")),
         "google_client_id": get_val("google_client_id", state.google_oauth.as_ref().map(|g| g.client_id.as_str())),
@@ -2857,6 +2869,8 @@ pub struct AdminUpdateSettingsPayload {
     pub rate_limit_api_per_min: Option<u64>,
     pub rate_limit_mcp_per_min: Option<u64>,
     pub site_title: Option<String>,
+    pub site_logo_url: Option<String>,
+    pub site_accent_color: Option<String>,
     pub job_sqlite_backup_retention: Option<u64>,
     pub runtime_log_level: Option<String>,
     pub google_client_id: Option<String>,
@@ -2977,6 +2991,8 @@ pub async fn admin_update_settings(
         let _ = storage::set_setting("rate_limit_mcp_per_min", &v.clamp(5, 2000).to_string());
     }
     save_opt("site_title", payload.site_title)?;
+    save_opt("site_logo_url", payload.site_logo_url)?;
+    save_opt("site_accent_color", payload.site_accent_color)?;
     if let Some(v) = payload.job_sqlite_backup_retention {
         let _ = storage::set_setting("job_sqlite_backup_retention", &v.clamp(1, 100).to_string());
     }

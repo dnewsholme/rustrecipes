@@ -18,7 +18,8 @@
   
   --accent: #f59e0b;
   --accent-hover: #d97706;
-  --accent-glow: rgba(245, 158, 11, 0.22);
+  --accent-rgb: 245, 158, 11;
+  --accent-glow: rgba(var(--accent-rgb), 0.22);
   
   --primary: #f59e0b;
   --primary-hover: #d97706;
@@ -170,8 +171,8 @@ body {
 }
 
 .sidebar-nav-item.active {
-  background: rgba(245, 158, 11, 0.14);
-  border-color: rgba(245, 158, 11, 0.32);
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.32);
   color: var(--accent);
   font-weight: 600;
 }
@@ -222,7 +223,7 @@ body {
 }
 
 .featured-hero:hover {
-  border-color: rgba(245, 158, 11, 0.45);
+  border-color: rgba(var(--accent-rgb), 0.45);
 }
 
 .featured-hero-img {
@@ -574,8 +575,8 @@ body {
 
 .card-hover:hover {
   transform: translateY(-3px);
-  border-color: rgba(245, 158, 11, 0.45);
-  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(245, 158, 11, 0.12);
+  border-color: rgba(var(--accent-rgb), 0.45);
+  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(var(--accent-rgb), 0.12);
 }
 
 .recipe-card {

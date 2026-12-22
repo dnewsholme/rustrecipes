@@ -20,7 +20,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import type { AuthState } from '../types';
-import { getAppBase } from '../api';
+import { getAppBase, resolveMediaUrl } from '../api';
 
 interface HeaderProps {
   auth: AuthState;
@@ -262,18 +262,27 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <div
               style={{
-                background: 'var(--accent)',
+                background: auth.config?.site_logo_url?.trim() ? 'transparent' : 'var(--accent)',
                 color: '#fff',
-                padding: '0.4rem',
+                padding: auth.config?.site_logo_url?.trim() ? 0 : '0.4rem',
                 borderRadius: 'var(--radius-md)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                overflow: 'hidden',
               }}
             >
-              <ChefHat size={22} />
+              {auth.config?.site_logo_url?.trim() ? (
+                <img
+                  src={resolveMediaUrl(auth.config.site_logo_url.trim())}
+                  alt={auth.config?.site_title?.trim() || 'Logo'}
+                  style={{ width: 32, height: 32, objectFit: 'contain', display: 'block', borderRadius: 'var(--radius-md)' }}
+                />
+              ) : (
+                <ChefHat size={22} />
+              )}
             </div>
-            <span>RustRecipes</span>
+            <span>{auth.config?.site_title?.trim() || 'RustRecipes'}</span>
           </div>
 
           {/* Global Search Center */}
@@ -720,9 +729,21 @@ export const Header: React.FC<HeaderProps> = ({
                     justifyContent: 'center',
                     fontWeight: 700,
                     fontSize: '0.75rem',
+                    overflow: 'hidden',
                   }}
                 >
-                  {auth.user ? auth.user.email.charAt(0).toUpperCase() : <ChefHat size={14} />}
+                  {auth.user?.avatar_url ? (
+                    <img
+                      src={auth.user.avatar_url}
+                      alt={auth.user.email}
+                      referrerPolicy="no-referrer"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    />
+                  ) : auth.user ? (
+                    auth.user.email.charAt(0).toUpperCase()
+                  ) : (
+                    <ChefHat size={14} />
+                  )}
                 </div>
                 <span
                   className="hide-mobile"

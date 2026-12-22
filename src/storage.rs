@@ -164,6 +164,7 @@ pub fn db_init(
         "ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0",
         [],
     );
+    let _ = conn.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT", []);
 
     // Create user_passkeys table
     conn.execute(
@@ -2100,6 +2101,33 @@ pub fn find_user_by_email(email: &str) -> Option<crate::models::User> {
 }
 
 #[allow(dead_code)]
+pub fn set_user_avatar_url(user_id: &str, avatar_url: Option<&str>) {
+    let cleaned = avatar_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && (u.starts_with("https://") || u.starts_with("http://")));
+    let Some(url) = cleaned else {
+        return;
+    };
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute(
+            "UPDATE users SET avatar_url = ?1 WHERE id = ?2",
+            rusqlite::params![url, user_id],
+        );
+    }
+}
+
+pub fn get_user_avatar_url(user_id: &str) -> Option<String> {
+    let conn = open_db().ok()?;
+    conn.query_row(
+        "SELECT avatar_url FROM users WHERE id = ?1",
+        [user_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .filter(|s| !s.trim().is_empty())
+}
+
 pub fn find_user_by_id(id: &str) -> Option<crate::models::User> {
     let conn = open_db().ok()?;
     let mut stmt = conn

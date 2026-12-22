@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { AuthState, UserPreferences } from '../types';
 import { api, getAppBase } from '../api';
+import { ACCENT_PRESETS, applyAccentColor } from '../utils/theme';
 
 interface UserSettingsViewProps {
   auth: AuthState;
@@ -70,6 +71,9 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const [accentColor, setAccentColor] = useState<string>(
+    () => localStorage.getItem('accent_color') || auth.config?.site_accent_color || 'amber'
+  );
 
   // OAuth Grants & Linked Accounts & MFA & Sessions
   const [oauthGrants, setOauthGrants] = useState<any[]>([]);
@@ -349,6 +353,42 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </button>
+        </div>
+
+        <div style={rowStyle}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Accent Color</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Choose your preferred highlight color across buttons, links, and badges.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            {ACCENT_PRESETS.map((p) => {
+              const selected = accentColor === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  title={p.label}
+                  aria-label={`Use ${p.label} accent color`}
+                  onClick={() => {
+                    setAccentColor(p.id);
+                    localStorage.setItem('accent_color', p.id);
+                    applyAccentColor(p.id);
+                  }}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: '999px',
+                    background: p.accent,
+                    border: selected ? '2px solid var(--text-primary)' : '2px solid transparent',
+                    boxShadow: selected ? `0 0 0 2px ${p.accent}` : 'none',
+                    cursor: 'pointer',
+                  }}
+                />
+              );
+            })}
+          </div>
         </div>
 
         {canInstallPwa && onInstallPwa && (

@@ -37,6 +37,7 @@ import type {
   User,
 } from '../types';
 import { api } from '../api';
+import { ACCENT_PRESETS, applyAccentColor } from '../utils/theme';
 
 type AdminTab = 'overview' | 'users' | 'oidc' | 'integrations' | 'site' | 'logs' | 'exports' | 'jobs' | 'mcp' | 'about';
 
@@ -1570,7 +1571,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                       Site Title / App Name
-                      <SettingHelp text="Displayed in the browser tab title and outgoing emails." />
+                      <SettingHelp text="Displayed in the header/sidebar, browser tab title, MFA issuer, and outgoing emails." />
                     </label>
                     <input
                       type="text"
@@ -1579,6 +1580,73 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       placeholder="RustRecipes"
                       style={inputStyle}
                     />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Custom Logo URL
+                      <SettingHelp text="Optional image URL or uploaded file shown in place of the chef hat icon in the header/sidebar." />
+                    </label>
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                      <input
+                        id="site-logo-url-input"
+                        type="text"
+                        value={settings.site_logo_url || ''}
+                        onChange={(e) => setSettings({ ...settings, site_logo_url: e.target.value })}
+                        placeholder="https://... or upload"
+                        style={{ ...inputStyle, flex: 1 }}
+                      />
+                      <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const url = await api.uploadFile(file);
+                              setSettings({ ...settings, site_logo_url: url });
+                            } catch (err: any) {
+                              alert(err.message || 'Failed to upload logo');
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                      Theme Accent Color
+                      <SettingHelp text="Default accent color applied across buttons, highlights, and PWA chrome." />
+                    </label>
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
+                      {ACCENT_PRESETS.map((p) => {
+                        const selected = (settings.site_accent_color || 'amber') === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            title={p.label}
+                            aria-label={`Set theme color to ${p.label}`}
+                            onClick={() => {
+                              setSettings({ ...settings, site_accent_color: p.id });
+                              localStorage.removeItem('accent_color');
+                              applyAccentColor(p.id);
+                            }}
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: '999px',
+                              background: p.accent,
+                              border: selected ? '2px solid var(--text-primary)' : '2px solid transparent',
+                              boxShadow: selected ? `0 0 0 2px ${p.accent}` : 'none',
+                              cursor: 'pointer',
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>

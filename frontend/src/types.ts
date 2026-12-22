@@ -119,6 +119,7 @@ export interface User {
   id: string;
   email: string;
   is_admin: boolean;
+  avatar_url?: string | null;
 }
 
 export interface AdminUser {
@@ -216,6 +217,8 @@ export interface AdminSettings {
   rate_limit_api_per_min?: number;
   rate_limit_mcp_per_min?: number;
   site_title?: string;
+  site_logo_url?: string;
+  site_accent_color?: string;
   job_sqlite_backup_retention?: number;
   runtime_log_level?: string;
   google_client_id?: string;
@@ -290,6 +293,8 @@ export interface AuthConfig {
   oidc_auth_enabled: boolean;
   oidc_provider_name: string;
   site_title?: string;
+  site_logo_url?: string;
+  site_accent_color?: string;
   sso_only_mode?: boolean;
   allow_registration?: boolean;
   require_login?: boolean;

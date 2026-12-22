@@ -928,6 +928,7 @@ struct GoogleUserInfo {
     sub: Option<String>,
     email: String,
     email_verified: Option<bool>,
+    picture: Option<String>,
 }
 
 async fn login_google_callback(
@@ -1174,6 +1175,7 @@ async fn login_google_callback(
         }
     };
 
+    storage::set_user_avatar_url(&user.id, user_info.picture.as_deref());
     info!("OAuth login successful for user: {}", user.email);
     finish_sso_login_or_mfa(&state, jar, cookie_path, &user, "google", None, None)
 }
@@ -1375,6 +1377,7 @@ struct OidcUserInfo {
     preferred_username: Option<String>,
     #[allow(dead_code)]
     name: Option<String>,
+    picture: Option<String>,
     #[serde(default)]
     groups: Option<serde_json::Value>,
     #[serde(default)]
@@ -1695,6 +1698,9 @@ async fn login_oidc_callback(
             if ep.sid.as_deref().unwrap_or("").trim().is_empty() {
                 ep.sid = idt.sid;
             }
+            if ep.picture.as_deref().unwrap_or("").trim().is_empty() {
+                ep.picture = idt.picture;
+            }
             Some(ep)
         }
         (Some(ep), None) => Some(ep),
@@ -1842,6 +1848,7 @@ async fn login_oidc_callback(
         }
     };
 
+    storage::set_user_avatar_url(&user.id, user_info.picture.as_deref());
     info!(
         "OIDC login successful for user: {} (is_admin: {}, groups: {:?})",
         user.email, user.is_admin, all_groups
