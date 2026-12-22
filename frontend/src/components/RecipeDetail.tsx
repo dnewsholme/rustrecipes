@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
+import { showToast } from './Toast';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
 );
@@ -104,6 +105,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [newColShareHH, setNewColShareHH] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [versions, setVersions] = useState<import('../types').RecipeVersionSummary[]>([]);
+  const [diffVersionId, setDiffVersionId] = useState<number | null>(null);
 
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
@@ -762,30 +764,72 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           {versions.length === 0 ? (
             <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>No previous versions saved yet.</div>
           ) : (
-            versions.map((v) => (
-              <div key={v.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', padding: '0.4rem 0.65rem', borderRadius: '6px', background: 'var(--bg-secondary)', fontSize: '0.82rem', flexWrap: 'wrap' }}>
-                <div>
-                  <strong>{v.title}</strong> · {new Date(v.created_at * 1000).toLocaleString()}
+            versions.map((v) => {
+              const snapIngs: string[] = Array.isArray(v.snapshot?.ingredients) ? v.snapshot.ingredients : [];
+              const curIngs = recipe.ingredients || [];
+              const added = curIngs.filter((line) => !snapIngs.includes(line));
+              const removed = snapIngs.filter((line) => !curIngs.includes(line));
+              const snapMd = String(v.snapshot?.markdown || '');
+              const mdChanged = snapMd !== (recipe.markdown || '');
+              const isDiffOpen = diffVersionId === v.id;
+              return (
+              <div key={v.id} style={{ padding: '0.45rem 0.65rem', borderRadius: '6px', background: 'var(--bg-secondary)', fontSize: '0.82rem', display: 'grid', gap: '0.4rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <div>
+                    <strong>{v.title}</strong> · {new Date(v.created_at * 1000).toLocaleString()}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setDiffVersionId(isDiffOpen ? null : v.id)}
+                    >
+                      {isDiffOpen ? 'Hide Diff' : 'Diff'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={async () => {
+                        try {
+                          const restored = await api.restoreRecipeVersion(recipe.id, v.id);
+                          setRecipe(restored);
+                          const res = await api.listRecipeVersions(recipe.id);
+                          setVersions(res.versions || []);
+                          showToast(`Restored "${v.title}"`, { kind: 'success' });
+                        } catch (err: any) {
+                          showToast(err.message || 'Failed to restore version', { kind: 'error' });
+                        }
+                      }}
+                    >
+                      Restore
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={async () => {
-                    if (!window.confirm('Restore this previous version? Current version will be saved in history.')) return;
-                    try {
-                      const restored = await api.restoreRecipeVersion(recipe.id, v.id);
-                      setRecipe(restored);
-                      const res = await api.listRecipeVersions(recipe.id);
-                      setVersions(res.versions || []);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                >
-                  Restore
-                </button>
+                {isDiffOpen && (
+                  <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.4rem', display: 'grid', gap: '0.35rem', fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                    {v.title !== recipe.title && (
+                      <div>
+                        <div style={{ color: '#ef4444' }}>- Title: {v.title}</div>
+                        <div style={{ color: '#22c55e' }}>+ Title: {recipe.title}</div>
+                      </div>
+                    )}
+                    {removed.map((line, i) => (
+                      <div key={`r-${i}`} style={{ color: '#ef4444' }}>- {line}</div>
+                    ))}
+                    {added.map((line, i) => (
+                      <div key={`a-${i}`} style={{ color: '#22c55e' }}>+ {line}</div>
+                    ))}
+                    {mdChanged && (
+                      <div style={{ color: 'var(--text-muted)' }}>~ Instructions modified ({snapMd.length} → {(recipe.markdown || '').length} chars)</div>
+                    )}
+                    {v.title === recipe.title && removed.length === 0 && added.length === 0 && !mdChanged && (
+                      <div style={{ color: 'var(--text-muted)' }}>No differences in title, ingredients, or instructions.</div>
+                    )}
+                  </div>
+                )}
               </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

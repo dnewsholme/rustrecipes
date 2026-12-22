@@ -1,6 +1,7 @@
 import React from 'react';
 import { Play, Pause, X, RotateCcw, Bell } from 'lucide-react';
 import type { ActiveTimer } from '../types';
+import { formatTimerSeconds } from '../utils/durations';
 
 interface TimerOverlayProps {
   timers: ActiveTimer[];
@@ -17,11 +18,7 @@ export const TimerOverlay: React.FC<TimerOverlayProps> = ({
 }) => {
   if (timers.length === 0) return null;
 
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  };
+  const formatTime = (seconds: number) => formatTimerSeconds(seconds);
 
   return (
     <div style={{

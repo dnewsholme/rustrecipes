@@ -6,6 +6,7 @@ import { PasskeysModal } from './components/PasskeysModal';
 import { ApiTokensModal } from './components/ApiTokensModal';
 import { ImportModal } from './components/ImportModal';
 import { TimerOverlay } from './components/TimerOverlay';
+import { ToastContainer } from './components/Toast';
 
 const RecipeDetail = lazy(() =>
   import('./components/RecipeDetail').then((m) => ({ default: m.RecipeDetail }))
@@ -28,7 +29,7 @@ const AdminDashboardView = lazy(() =>
 const UserSettingsView = lazy(() =>
   import('./components/UserSettingsView').then((m) => ({ default: m.UserSettingsView }))
 );
-import type { Recipe, AuthState, ActiveTimer, UserPreferences } from './types';
+import type { Recipe, AuthState, ActiveTimer, UserPreferences, RecipeCollection } from './types';
 import { DEFAULT_USER_PREFERENCES } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
 import {
@@ -59,6 +60,11 @@ export const App: React.FC = () => {
   const [totalRecipeCount, setTotalRecipeCount] = useState<number>(0);
   const [featuredSeed] = useState<number>(() => Math.random());
   const [loading, setLoading] = useState(true);
+  const [collections, setCollections] = useState<RecipeCollection[]>([]);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() =>
+    localStorage.getItem('recipe_view_mode') === 'list' ? 'list' : 'grid'
+  );
   const [activeView, setActiveView] = useState<string>('recipes');
   const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
@@ -201,6 +207,12 @@ export const App: React.FC = () => {
           if (merged.default_filter_tab) setFilterTab(merged.default_filter_tab);
         })
         .catch(() => {});
+      api.listCollections()
+        .then((res) => setCollections(res.collections || []))
+        .catch(() => {});
+    } else {
+      setCollections([]);
+      setSelectedCollectionId(null);
     }
   }, [auth.user?.id]);
 
@@ -432,11 +444,12 @@ export const App: React.FC = () => {
   }, []);
 
   const handleStartTimer = (label: string, minutes: number) => {
+    const secs = Math.max(1, Math.round(minutes * 60));
     const newTimer: ActiveTimer = {
       id: Math.random().toString(36).substring(7),
       label,
-      totalSeconds: minutes * 60,
-      remainingSeconds: minutes * 60,
+      totalSeconds: secs,
+      remainingSeconds: secs,
       isRunning: true,
     };
     setTimers((prev) => [...prev, newTimer]);
@@ -575,6 +588,10 @@ export const App: React.FC = () => {
 
     if (filterTab === 'favorites' && !r.favorite) return false;
     if (filterTab === 'shared' && !r.shared_with_me) return false;
+    if (selectedCollectionId) {
+      const col = collections.find((c) => c.id === selectedCollectionId);
+      if (col && !col.recipe_ids.includes(r.id)) return false;
+    }
     if (selectedTags.has('has-video') && !r.has_video && !r.video_url) return false;
     if (selectedTags.has('has-combustion') && !r.has_combustion && !r.combustion_csv) return false;
     if (selectedTags.has('is-favorite') && !r.favorite) return false;
@@ -780,6 +797,40 @@ export const App: React.FC = () => {
                   <option value="least-recent">Haven&apos;t Made in a While</option>
                   <option value="rating">Highest Rated</option>
                 </select>
+                <div className="btn-group" style={{ display: 'inline-flex', gap: '0.2rem' }}>
+                  <button
+                    type="button"
+                    id="view-mode-grid-btn"
+                    onClick={() => { setViewMode('grid'); localStorage.setItem('recipe_view_mode', 'grid'); }}
+                    className={`btn btn-sm ${viewMode === 'grid' ? 'btn-primary' : 'btn-secondary'}`}
+                    title="Grid view"
+                  >
+                    Grid
+                  </button>
+                  <button
+                    type="button"
+                    id="view-mode-list-btn"
+                    onClick={() => { setViewMode('list'); localStorage.setItem('recipe_view_mode', 'list'); }}
+                    className={`btn btn-sm ${viewMode === 'list' ? 'btn-primary' : 'btn-secondary'}`}
+                    title="List view"
+                  >
+                    List
+                  </button>
+                </div>
+                {collections.map((col) => {
+                  const active = selectedCollectionId === col.id;
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => setSelectedCollectionId(active ? null : col.id)}
+                      title={col.description || `Filter by ${col.name}`}
+                    >
+                      {col.name} ({col.recipe_ids.length})
+                    </button>
+                  );
+                })}
 
                 {allTags.length > 0 && (
                   <button
@@ -950,10 +1001,25 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            {/* Recipes Grid */}
+            {/* Recipes Grid / List */}
             {loading ? (
-              <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                Loading recipes...
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                  gap: '1.5rem',
+                }}
+              >
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <div key={i} className="card" style={{ padding: 0, overflow: 'hidden' }}>
+                    <div className="skeleton" style={{ height: 180, borderRadius: 0 }} />
+                    <div style={{ padding: '1rem', display: 'grid', gap: '0.55rem' }}>
+                      <div className="skeleton" style={{ height: 18, width: '72%' }} />
+                      <div className="skeleton" style={{ height: 13, width: '92%' }} />
+                      <div className="skeleton" style={{ height: 13, width: '48%' }} />
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : filteredRecipes.length === 0 ? (
               <div className="card" style={{ padding: '4rem 2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -1001,25 +1067,59 @@ export const App: React.FC = () => {
                   </div>
                 );
               })()}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
-                  gap: '1.5rem',
-                }}
-              >
-                {sortedFilteredRecipes.map((recipe) => (
-                  <RecipeCard
-                    key={recipe.id}
-                    recipe={recipe}
-                    onSelect={(r) => navigateTo('recipe-detail', r.id)}
-                    onToggleFavorite={auth.user ? handleToggleFavorite : undefined}
-                    canFavorite={!!auth.user}
-                    isSelected={selectedRecipeIds.has(recipe.id)}
-                    onToggleSelect={handleToggleRecipeSelection}
-                  />
-                ))}
-              </div>
+              {viewMode === 'list' ? (
+                <div className="recipe-list-view">
+                  {sortedFilteredRecipes.map((recipe) => (
+                    <div
+                      key={recipe.id}
+                      className="recipe-list-row"
+                      onClick={() => navigateTo('recipe-detail', recipe.id)}
+                    >
+                      {recipe.image && (
+                        <img
+                          src={resolveMediaUrl(recipe.image)}
+                          alt={recipe.title}
+                          style={{ width: 52, height: 52, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }}
+                        />
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: '0.96rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {recipe.title}
+                        </div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                          {recipe.prep_time && <span>Prep {recipe.prep_time}</span>}
+                          {recipe.cook_time && <span>Cook {recipe.cook_time}</span>}
+                          {recipe.avg_rating != null && <span>★ {recipe.avg_rating.toFixed(1)}</span>}
+                          {recipe.tags.slice(0, 3).map((t) => (
+                            <span key={t}>#{t}</span>
+                          ))}
+                        </div>
+                      </div>
+                      {recipe.favorite && <Star size={15} fill="var(--accent)" color="var(--accent)" />}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                    gap: '1.5rem',
+                  }}
+                >
+                  {sortedFilteredRecipes.map((recipe) => (
+                    <RecipeCard
+                      key={recipe.id}
+                      recipe={recipe}
+                      onSelect={(r) => navigateTo('recipe-detail', r.id)}
+                      onToggleFavorite={auth.user ? handleToggleFavorite : undefined}
+                      canFavorite={!!auth.user}
+                      isSelected={selectedRecipeIds.has(recipe.id)}
+                      onToggleSelect={handleToggleRecipeSelection}
+                    />
+                  ))}
+                </div>
+              )}
               </>
             )}
           </div>
@@ -1414,6 +1514,7 @@ export const App: React.FC = () => {
           {toast.msg}
         </div>
       )}
+      <ToastContainer />
     </div>
   );
 };

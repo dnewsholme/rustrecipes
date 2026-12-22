@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye } from 'lucide-react';
 import type { Recipe } from '../types';
+import { extractDurations } from '../utils/durations';
 
 interface CookModeModalProps {
   recipe: Recipe;
@@ -71,18 +72,11 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
     setCheckedIngredients(next);
   };
 
-  // Extract timer suggestions from current instruction text
-  const timerRegex = /(\d+)\s*(min|minute|hr|hour|sec|second)s?/gi;
-  const timerMatches: Array<{ label: string; minutes: number }> = [];
-  let m;
-  while ((m = timerRegex.exec(currentStep.instruction)) !== null) {
-    const num = parseInt(m[1], 10);
-    const unit = m[2].toLowerCase();
-    let mins = num;
-    if (unit.startsWith('hr') || unit.startsWith('hour')) mins = num * 60;
-    if (unit.startsWith('sec')) mins = Math.max(1, Math.round(num / 60));
-    timerMatches.push({ label: m[0], minutes: mins });
-  }
+  // Extract timer suggestions (including compound times like "2hrs 30mins") from current step text
+  const timerMatches = extractDurations(currentStep.instruction).map((d) => ({
+    label: d.label,
+    minutes: d.minutes,
+  }));
 
   const isIngredientHeader = (line: string) => {
     let trimmed = line.trim();

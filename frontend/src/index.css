@@ -926,7 +926,9 @@ body {
   button,
   .shopping-list-bar,
   #timer-panel,
-  #temps-panel {
+  #temps-panel,
+  .toast-container,
+  #cook-mode-overlay {
     display: none !important;
   }
 
@@ -960,4 +962,44 @@ body {
     color: #111827 !important;
     text-decoration: none !important;
   }
+}
+
+/* Skeleton shimmer loading states */
+@keyframes rr-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-secondary) 25%,
+    var(--bg-tertiary, rgba(255, 255, 255, 0.08)) 50%,
+    var(--bg-secondary) 75%
+  );
+  background-size: 200% 100%;
+  animation: rr-shimmer 1.4s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+.recipe-list-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.recipe-list-row {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.recipe-list-row:hover {
+  border-color: var(--accent);
 }
