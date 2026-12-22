@@ -160,4 +160,28 @@ test.describe('Combustion Data', () => {
       });
     });
   });
+
+  test('cooking history page and tabbed settings layout controls', async ({ page }) => {
+    await page.goto('/history');
+    await expect(page.locator('#cooking-history-page')).toBeVisible();
+    await page.click('#history-tab-insights');
+    await expect(page.locator('#cooking-insights-panel')).toBeVisible();
+    await expect(page.locator('#cooking-insights-panel')).toContainText('Nutrition Snapshot');
+
+    await page.goto('/settings');
+    await expect(page.locator('#settings-tab-general')).toBeVisible();
+    await page.click('#settings-tab-layout');
+    await expect(page.locator('#visible-sections-settings')).toBeVisible();
+    await expect(page.locator('#reset-layout-btn')).toBeVisible();
+
+    // Hide Cooking Temps and verify toggle updates
+    const tempsToggle = page.locator('#toggle-section-temps');
+    await expect(tempsToggle).toContainText('Shown');
+    await tempsToggle.click();
+    await expect(tempsToggle).toContainText('Hidden');
+
+    // Reset layout back to defaults
+    await page.click('#reset-layout-btn');
+    await expect(tempsToggle).toContainText('Shown');
+  });
 });

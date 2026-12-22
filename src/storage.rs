@@ -429,6 +429,9 @@ pub fn db_init(
             default_filter_tab TEXT NOT NULL DEFAULT 'all',
             show_featured_hero INTEGER NOT NULL DEFAULT 1,
             email_notifications INTEGER NOT NULL DEFAULT 1,
+            hidden_sections TEXT NOT NULL DEFAULT '',
+            section_order TEXT NOT NULL DEFAULT '',
+            mobile_nav_items TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL DEFAULT 0
         )",
         [],
@@ -447,6 +450,9 @@ pub fn db_init(
         "ALTER TABLE user_preferences ADD COLUMN default_filter_tab TEXT NOT NULL DEFAULT 'all'",
         "ALTER TABLE user_preferences ADD COLUMN show_featured_hero INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE user_preferences ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE user_preferences ADD COLUMN hidden_sections TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_preferences ADD COLUMN section_order TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_preferences ADD COLUMN mobile_nav_items TEXT NOT NULL DEFAULT ''",
     ] {
         let _ = conn.execute(col_sql, []);
     }
@@ -5345,6 +5351,12 @@ pub struct UserPreferences {
     pub show_featured_hero: bool,
     #[serde(default = "pref_true")]
     pub email_notifications: bool,
+    #[serde(default)]
+    pub hidden_sections: String,
+    #[serde(default)]
+    pub section_order: String,
+    #[serde(default)]
+    pub mobile_nav_items: String,
 }
 
 impl Default for UserPreferences {
@@ -5364,6 +5376,9 @@ impl Default for UserPreferences {
             default_filter_tab: "all".to_string(),
             show_featured_hero: true,
             email_notifications: true,
+            hidden_sections: String::new(),
+            section_order: String::new(),
+            mobile_nav_items: String::new(),
         }
     }
 }
@@ -5377,7 +5392,7 @@ pub fn get_user_preferences(user_id: &str) -> UserPreferences {
         "SELECT default_unit, default_temp, default_recipe_public, auto_wakelock_cook, \
                 auto_bakers_mode, timer_sound, shopping_group_by_aisle, excluded_pantry, \
                 week_starts_on, default_sort, default_filter_tab, show_featured_hero, \
-                email_notifications, allergens \
+                email_notifications, allergens, hidden_sections, section_order, mobile_nav_items \
          FROM user_preferences WHERE user_id = ?1",
         [user_id],
         |row| {
@@ -5396,6 +5411,9 @@ pub fn get_user_preferences(user_id: &str) -> UserPreferences {
                 show_featured_hero: row.get::<_, i64>(11)? != 0,
                 email_notifications: row.get::<_, i64>(12)? != 0,
                 allergens: row.get::<_, String>(13).unwrap_or_default(),
+                hidden_sections: row.get::<_, String>(14).unwrap_or_default(),
+                section_order: row.get::<_, String>(15).unwrap_or_default(),
+                mobile_nav_items: row.get::<_, String>(16).unwrap_or_default(),
             })
         },
     )
@@ -5446,6 +5464,9 @@ pub fn save_user_preferences(
         .to_string(),
         show_featured_hero: prefs.show_featured_hero,
         email_notifications: prefs.email_notifications,
+        hidden_sections: prefs.hidden_sections.trim().to_string(),
+        section_order: prefs.section_order.trim().to_string(),
+        mobile_nav_items: prefs.mobile_nav_items.trim().to_string(),
     };
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
@@ -5455,8 +5476,8 @@ pub fn save_user_preferences(
             user_id, default_unit, default_temp, default_recipe_public, auto_wakelock_cook, \
             auto_bakers_mode, timer_sound, shopping_group_by_aisle, excluded_pantry, \
             week_starts_on, default_sort, default_filter_tab, show_featured_hero, \
-            email_notifications, allergens, updated_at \
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+            email_notifications, allergens, hidden_sections, section_order, mobile_nav_items, updated_at \
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) \
          ON CONFLICT(user_id) DO UPDATE SET \
             default_unit = excluded.default_unit, \
             default_temp = excluded.default_temp, \
@@ -5472,6 +5493,9 @@ pub fn save_user_preferences(
             show_featured_hero = excluded.show_featured_hero, \
             email_notifications = excluded.email_notifications, \
             allergens = excluded.allergens, \
+            hidden_sections = excluded.hidden_sections, \
+            section_order = excluded.section_order, \
+            mobile_nav_items = excluded.mobile_nav_items, \
             updated_at = excluded.updated_at",
         rusqlite::params![
             user_id,
@@ -5489,6 +5513,9 @@ pub fn save_user_preferences(
             normalized.show_featured_hero as i64,
             normalized.email_notifications as i64,
             &normalized.allergens,
+            &normalized.hidden_sections,
+            &normalized.section_order,
+            &normalized.mobile_nav_items,
             now,
         ],
     )

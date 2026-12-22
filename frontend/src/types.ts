@@ -431,6 +431,9 @@ export interface UserPreferences {
   default_filter_tab: 'all' | 'favorites' | 'shared';
   show_featured_hero: boolean;
   email_notifications: boolean;
+  hidden_sections?: string;
+  section_order?: string;
+  mobile_nav_items?: string;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {

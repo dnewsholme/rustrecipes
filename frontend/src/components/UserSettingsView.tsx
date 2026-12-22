@@ -1,8 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import {
   TOGGLEABLE_SECTIONS,
+  hydrateLayoutFromPreferences,
+  moveSection,
+  reorderSection,
+  resetSectionsLayout,
+  serializeLayoutPrefs,
   setSectionHidden,
+  toggleMobileNavItem,
   useHiddenSections,
+  useMobileNavItems,
+  useSectionOrder,
+  type ToggleableSection,
 } from '../utils/sections';
 import {
   ArrowLeft,
@@ -64,6 +73,10 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
 
   // Household state
   const hiddenSections = useHiddenSections();
+  const sectionOrder = useSectionOrder();
+  const mobileNavItems = useMobileNavItems();
+  const [dragSectionKey, setDragSectionKey] = useState<ToggleableSection | null>(null);
+  const [activeTab, setActiveTab] = useState<'general' | 'layout' | 'household' | 'security'>('general');
   const [household, setHousehold] = useState<any | null>(null);
   const [loadingHousehold, setLoadingHousehold] = useState(false);
   const [hhName, setHhName] = useState('');
@@ -206,6 +219,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     try {
       const saved = await api.saveUserPreferences(next);
       setPrefs(saved);
+      hydrateLayoutFromPreferences(saved);
       localStorage.setItem('user_prefs_v1', JSON.stringify(saved));
       showNotice('ok', successMsg || 'Settings saved.');
     } catch (e: any) {
@@ -343,7 +357,63 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
         </div>
       )}
 
+      {/* Segmented Tabs matching /combustion and /history */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: auth.user ? 'repeat(4, 1fr)' : 'repeat(2, 1fr)',
+          gap: '0.35rem',
+          padding: '0.25rem',
+          borderRadius: 10,
+          background: 'var(--bg-input)',
+          border: '1px solid var(--border)',
+        }}
+      >
+        <button
+          type="button"
+          id="settings-tab-general"
+          className={`btn btn-sm ${activeTab === 'general' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ minHeight: 38, justifyContent: 'center', fontWeight: 700 }}
+          onClick={() => setActiveTab('general')}
+        >
+          General
+        </button>
+        <button
+          type="button"
+          id="settings-tab-layout"
+          className={`btn btn-sm ${activeTab === 'layout' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ minHeight: 38, justifyContent: 'center', fontWeight: 700 }}
+          onClick={() => setActiveTab('layout')}
+        >
+          Layout
+        </button>
+        {auth.user && (
+          <button
+            type="button"
+            id="settings-tab-household"
+            className={`btn btn-sm ${activeTab === 'household' ? 'btn-primary' : 'btn-ghost'}`}
+            style={{ minHeight: 38, justifyContent: 'center', fontWeight: 700 }}
+            onClick={() => setActiveTab('household')}
+          >
+            Household
+          </button>
+        )}
+        {auth.user && (
+          <button
+            type="button"
+            id="settings-tab-security"
+            className={`btn btn-sm ${activeTab === 'security' ? 'btn-primary' : 'btn-ghost'}`}
+            style={{ minHeight: 38, justifyContent: 'center', fontWeight: 700 }}
+            onClick={() => setActiveTab('security')}
+          >
+            Security
+          </button>
+        )}
+      </div>
+
       {/* 1. Appearance & Cooking Defaults */}
+      {activeTab === 'general' && (
+      <>
       <section style={cardStyle}>
         <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Preferences &amp; Cooking Defaults</h2>
 
@@ -690,8 +760,12 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           </div>
         </div>
       </section>
+      </>
+      )}
 
       {/* 3. Home Screen Preferences */}
+      {activeTab === 'layout' && (
+      <>
       <section style={cardStyle}>
         <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
           <Home size={17} /> Home Screen
@@ -761,50 +835,141 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
 
       {/* Visible Navigation Sections */}
       <section id="visible-sections-settings" style={cardStyle}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Visible Navigation Sections</h2>
-          <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-            Hide sections you don&apos;t use from the sidebar and mobile navigation.
-          </p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Visible Navigation Sections</h2>
+            <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Drag or use ↑/↓ to reorder the sidebar, and toggle sections you don&apos;t use.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="reset-layout-btn"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              resetSectionsLayout();
+              updatePrefs(serializeLayoutPrefs(), 'Layout reset to defaults.');
+            }}
+          >
+            Reset layout
+          </button>
         </div>
         <div style={{ display: 'grid', gap: '0.55rem' }}>
-          {TOGGLEABLE_SECTIONS.map((sec) => {
+          {sectionOrder.map((key, idx) => {
+            const sec = TOGGLEABLE_SECTIONS.find((s) => s.key === key);
+            if (!sec) return null;
             const visible = !hiddenSections.has(sec.key);
             return (
               <div
                 key={sec.key}
+                draggable
+                onDragStart={() => setDragSectionKey(sec.key)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => {
+                  if (dragSectionKey && dragSectionKey !== sec.key) {
+                    reorderSection(dragSectionKey, sec.key);
+                    updatePrefs(serializeLayoutPrefs(), 'Sidebar order saved.');
+                  }
+                  setDragSectionKey(null);
+                }}
+                onDragEnd={() => setDragSectionKey(null)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: '0.75rem',
+                  gap: '0.5rem',
                   padding: '0.55rem 0.75rem',
                   borderRadius: 10,
                   background: 'var(--bg-input)',
-                  border: '1px solid var(--border)',
+                  border: `1px solid ${dragSectionKey === sec.key ? 'var(--accent)' : 'var(--border)'}`,
+                  cursor: 'grab',
                 }}
               >
-                <div>
+                <span style={{ color: 'var(--text-muted)', fontSize: '1rem', userSelect: 'none' }} title="Drag to reorder">
+                  ⠿
+                </span>
+                <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{sec.label}</div>
                   <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{sec.description}</div>
                 </div>
-                <button
-                  type="button"
-                  id={`toggle-section-${sec.key}`}
-                  onClick={() => setSectionHidden(sec.key, visible)}
-                  className={`btn btn-sm ${visible ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{ minWidth: 72 }}
-                >
-                  {visible ? 'Shown' : 'Hidden'}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0.2rem 0.45rem', minWidth: 28 }}
+                    disabled={idx === 0}
+                    onClick={() => {
+                      moveSection(sec.key, -1);
+                      updatePrefs(serializeLayoutPrefs(), 'Sidebar order saved.');
+                    }}
+                    title="Move up"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0.2rem 0.45rem', minWidth: 28 }}
+                    disabled={idx === sectionOrder.length - 1}
+                    onClick={() => {
+                      moveSection(sec.key, 1);
+                      updatePrefs(serializeLayoutPrefs(), 'Sidebar order saved.');
+                    }}
+                    title="Move down"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    id={`toggle-section-${sec.key}`}
+                    onClick={() => {
+                      setSectionHidden(sec.key, visible);
+                      updatePrefs(serializeLayoutPrefs(), `${sec.label} ${visible ? 'hidden' : 'shown'}.`);
+                    }}
+                    className={`btn btn-sm ${visible ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ minWidth: 72 }}
+                  >
+                    {visible ? 'Shown' : 'Hidden'}
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
+
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.8rem', display: 'grid', gap: '0.5rem' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>Mobile Bottom Bar Shortcuts (up to 3)</div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+              Pick which sections appear alongside <strong>Recipes</strong> and centered <strong>New</strong> on mobile.
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+            {TOGGLEABLE_SECTIONS.map((sec) => {
+              const active = mobileNavItems.includes(sec.key);
+              return (
+                <button
+                  key={sec.key}
+                  type="button"
+                  id={`mobile-slot-${sec.key}`}
+                  className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    toggleMobileNavItem(sec.key);
+                    updatePrefs(serializeLayoutPrefs(), 'Mobile bar shortcuts saved.');
+                  }}
+                >
+                  {sec.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </section>
+      </>
+      )}
 
       {/* Household Management */}
-      {auth.user && (
+      {auth.user && activeTab === 'household' && (
         <section id="household-settings-section" style={cardStyle}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
             <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
@@ -945,7 +1110,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
       )}
 
       {/* Linked Accounts (OIDC / Google) */}
-      {auth.user && (
+      {auth.user && activeTab === 'security' && (
         <section id="linked-accounts-section" style={cardStyle}>
           <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Linked Accounts</h2>
           <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
@@ -1028,7 +1193,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
       )}
 
       {/* 4. Security, Notifications, Integrations & Data */}
-      {auth.user && (
+      {auth.user && activeTab === 'security' && (
         <section style={cardStyle}>
           <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Account, Security &amp; Data</h2>
 

@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useHiddenSections } from '../utils/sections';
+import {
+  useHiddenSections,
+  useMobileNavItems,
+  useSectionOrder,
+  type ToggleableSection,
+} from '../utils/sections';
 import { createPortal } from 'react-dom';
 import {
   ChefHat,
@@ -99,6 +104,85 @@ export const Header: React.FC<HeaderProps> = ({
 
   // WakeLock Effect
   const hiddenSections = useHiddenSections();
+  const sectionOrder = useSectionOrder();
+  const mobileNavItems = useMobileNavItems();
+  const renderMobileNavItem = (key: ToggleableSection | undefined) => {
+    if (!key) return null;
+    if (key === 'meal_plan') {
+      return (
+        <button
+          key={key}
+          id="mobile-nav-meal-plan"
+          type="button"
+          onClick={() => navigate('meal-plan')}
+          className={`mobile-nav-item ${activeView === 'meal-plan' ? 'active' : ''}`}
+        >
+          <div style={{ position: 'relative', display: 'inline-flex' }}>
+            <Calendar size={20} />
+            {mealPlanCount > 0 && <span className="mobile-nav-badge">{mealPlanCount}</span>}
+          </div>
+          <span>Plan</span>
+        </button>
+      );
+    }
+    if (key === 'shopping') {
+      return (
+        <button
+          key={key}
+          id="mobile-nav-shopping"
+          type="button"
+          onClick={() => navigate('shopping-list')}
+          className={`mobile-nav-item ${activeView === 'shopping-list' ? 'active' : ''}`}
+        >
+          <div style={{ position: 'relative', display: 'inline-flex' }}>
+            <ShoppingCart size={20} />
+            {shoppingListCount > 0 && <span className="mobile-nav-badge">{shoppingListCount}</span>}
+          </div>
+          <span>Shop</span>
+        </button>
+      );
+    }
+    if (key === 'temps') {
+      return (
+        <button
+          key={key}
+          id="mobile-nav-temps"
+          type="button"
+          onClick={() => navigate('temps')}
+          className={`mobile-nav-item ${activeView === 'temps' ? 'active' : ''}`}
+        >
+          <Thermometer size={20} />
+          <span>Temps</span>
+        </button>
+      );
+    }
+    if (key === 'combustion') {
+      return (
+        <button
+          key={key}
+          id="mobile-nav-combustion"
+          type="button"
+          onClick={() => navigate('combustion')}
+          className={`mobile-nav-item ${activeView === 'combustion' ? 'active' : ''}`}
+        >
+          <Activity size={20} />
+          <span>Probe</span>
+        </button>
+      );
+    }
+    return (
+      <button
+        key={key}
+        id="mobile-nav-history"
+        type="button"
+        onClick={() => navigate('history')}
+        className={`mobile-nav-item ${activeView === 'history' ? 'active' : ''}`}
+      >
+        <History size={20} />
+        <span>History</span>
+      </button>
+    );
+  };
   useEffect(() => {
     const shouldKeepAwake = wakeLockActive || timerRunning;
 
@@ -372,82 +456,94 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="sidebar-count-pill">{recipeCount}</span>
             </button>
 
-            {/* Meal Plan */}
-            {!hiddenSections.has('meal_plan') && (
-            <button
-              onClick={() => navigate('meal-plan')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ position: 'relative' }}
-              title="Meal Plan"
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                <Calendar size={17} />
-                <span className="show-when-sidebar">Meal Plan</span>
-              </span>
-              {mealPlanCount > 0 && (
-                <span className="sidebar-count-pill header-count-badge">
-                  {mealPlanCount}
-                </span>
-              )}
-            </button>
-            )}
-
-            {/* Shopping List */}
-            {!hiddenSections.has('shopping') && (
-            <button
-              onClick={() => navigate('shopping-list')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ position: 'relative' }}
-              title="Shopping List"
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                <ShoppingCart size={17} />
-                <span className="show-when-sidebar">Shopping List</span>
-              </span>
-              {shoppingListCount > 0 && (
-                <span className="sidebar-count-pill header-count-badge">
-                  {shoppingListCount}
-                </span>
-              )}
-            </button>
-            )}
-
-            {/* Desktop Cooking Temperatures Page Button (moved to bottom nav on mobile) */}
-            {!hiddenSections.has('temps') && (
-            <button
-              id="temps-toggle-btn"
-              onClick={() => navigate('temps')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
-              title="Cooking Temperatures"
-            >
-              <Thermometer size={17} />
-              <span className="show-when-sidebar">Cooking Temps</span>
-            </button>
-            )}
-
-            {!hiddenSections.has('combustion') && (
-            <button
-              id="combustion-toggle-btn"
-              onClick={() => navigate('combustion')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'combustion' ? 'btn-primary' : 'btn-ghost'}`}
-              title="Combustion Probe & Cook Histories"
-            >
-              <Activity size={17} />
-              <span className="show-when-sidebar">Combustion Probe</span>
-            </button>
-            )}
-
-            {!hiddenSections.has('history') && (
-            <button
-              id="history-toggle-btn"
-              onClick={() => navigate('history')}
-              className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'history' ? 'btn-primary' : 'btn-ghost'}`}
-              title="Cooking History & Insights"
-            >
-              <History size={17} />
-              <span className="show-when-sidebar">Cooking History</span>
-            </button>
-            )}
+            {sectionOrder.map((key) => {
+              if (hiddenSections.has(key)) return null;
+              if (key === 'meal_plan') {
+                return (
+                  <button
+                    key={key}
+                    onClick={() => navigate('meal-plan')}
+                    className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'meal-plan' ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ position: 'relative' }}
+                    title="Meal Plan"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <Calendar size={17} />
+                      <span className="show-when-sidebar">Meal Plan</span>
+                    </span>
+                    {mealPlanCount > 0 && (
+                      <span className="sidebar-count-pill header-count-badge">
+                        {mealPlanCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              }
+              if (key === 'shopping') {
+                return (
+                  <button
+                    key={key}
+                    onClick={() => navigate('shopping-list')}
+                    className={`btn btn-sm hide-mobile sidebar-nav-item-desktop sidebar-nav-between ${activeView === 'shopping-list' ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ position: 'relative' }}
+                    title="Shopping List"
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <ShoppingCart size={17} />
+                      <span className="show-when-sidebar">Shopping List</span>
+                    </span>
+                    {shoppingListCount > 0 && (
+                      <span className="sidebar-count-pill header-count-badge">
+                        {shoppingListCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              }
+              if (key === 'temps') {
+                return (
+                  <button
+                    key={key}
+                    id="temps-toggle-btn"
+                    onClick={() => navigate('temps')}
+                    className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'temps' ? 'btn-primary' : 'btn-ghost'}`}
+                    title="Cooking Temperatures"
+                  >
+                    <Thermometer size={17} />
+                    <span className="show-when-sidebar">Cooking Temps</span>
+                  </button>
+                );
+              }
+              if (key === 'combustion') {
+                return (
+                  <button
+                    key={key}
+                    id="combustion-toggle-btn"
+                    onClick={() => navigate('combustion')}
+                    className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'combustion' ? 'btn-primary' : 'btn-ghost'}`}
+                    title="Combustion Probe & Cook Histories"
+                  >
+                    <Activity size={17} />
+                    <span className="show-when-sidebar">Combustion Probe</span>
+                  </button>
+                );
+              }
+              if (key === 'history') {
+                return (
+                  <button
+                    key={key}
+                    id="history-toggle-btn"
+                    onClick={() => navigate('history')}
+                    className={`btn btn-sm hide-mobile sidebar-nav-item-desktop ${activeView === 'history' ? 'btn-primary' : 'btn-ghost'}`}
+                    title="Cooking History & Insights"
+                  >
+                    <History size={17} />
+                    <span className="show-when-sidebar">Cooking History</span>
+                  </button>
+                );
+              }
+              return null;
+            })}
 
             <button
               ref={sidebarTimerRef}
@@ -970,22 +1066,7 @@ export const Header: React.FC<HeaderProps> = ({
           <span>Recipes</span>
         </button>
 
-        {!hiddenSections.has('meal_plan') && (
-        <button
-          id="mobile-nav-meal-plan"
-          type="button"
-          onClick={() => navigate('meal-plan')}
-          className={`mobile-nav-item ${activeView === 'meal-plan' ? 'active' : ''}`}
-        >
-          <div style={{ position: 'relative', display: 'inline-flex' }}>
-            <Calendar size={20} />
-            {mealPlanCount > 0 && (
-              <span className="mobile-nav-badge">{mealPlanCount}</span>
-            )}
-          </div>
-          <span>Plan</span>
-        </button>
-        )}
+        {renderMobileNavItem(mobileNavItems[0])}
 
         <div ref={mobileAddRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
           <button
@@ -1043,34 +1124,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {!hiddenSections.has('shopping') && (
-        <button
-          id="mobile-nav-shopping"
-          type="button"
-          onClick={() => navigate('shopping-list')}
-          className={`mobile-nav-item ${activeView === 'shopping-list' ? 'active' : ''}`}
-        >
-          <div style={{ position: 'relative', display: 'inline-flex' }}>
-            <ShoppingCart size={20} />
-            {shoppingListCount > 0 && (
-              <span className="mobile-nav-badge">{shoppingListCount}</span>
-            )}
-          </div>
-          <span>Shop</span>
-        </button>
-        )}
-
-        {!hiddenSections.has('combustion') && (
-        <button
-          id="mobile-nav-combustion"
-          type="button"
-          onClick={() => navigate('combustion')}
-          className={`mobile-nav-item ${activeView === 'combustion' ? 'active' : ''}`}
-        >
-          <Activity size={20} />
-          <span>Probe</span>
-        </button>
-        )}
+        {mobileNavItems.slice(1, 3).map((k) => renderMobileNavItem(k))}
       </nav>
     </>
   );
