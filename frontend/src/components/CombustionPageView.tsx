@@ -290,28 +290,26 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
   return (
     <div id="combustion-page-view" className="container" style={{ maxWidth: 960, padding: '1rem 1rem 3rem' }}>
-      {/* Hero Header */}
+      {/* Compact Header */}
       <div
         className="card"
         style={{
-          padding: '1.1rem 1.25rem',
-          marginBottom: '1rem',
-          display: 'grid',
-          gap: '0.85rem',
-          background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, var(--bg-secondary) 55%)',
+          padding: '0.65rem 1rem',
+          marginBottom: '0.85rem',
+          background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.10) 0%, var(--bg-secondary) 60%)',
           border: '1px solid rgba(245, 158, 11, 0.25)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.35rem 0.55rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.25rem 0.45rem' }}>
               <ArrowLeft size={16} />
             </button>
             <div
               style={{
-                width: 40,
-                height: 40,
-                borderRadius: 12,
+                width: 30,
+                height: 30,
+                borderRadius: 9,
                 background: 'rgba(245, 158, 11, 0.18)',
                 border: '1px solid rgba(245, 158, 11, 0.35)',
                 display: 'flex',
@@ -321,57 +319,21 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                 flexShrink: 0,
               }}
             >
-              <Activity size={20} />
+              <Activity size={16} />
             </div>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
-                Combustion Probe
-              </h2>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                Live telemetry, MeatNet scanner & cook history
-              </div>
-            </div>
+            <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, letterSpacing: '-0.01em' }}>
+              Combustion Probe
+            </h2>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                fontSize: '0.78rem',
-                fontWeight: 600,
-                color: showAllSensors ? '#f59e0b' : 'var(--text-secondary)',
-                cursor: 'pointer',
-                userSelect: 'none',
-                padding: '0.32rem 0.65rem',
-                borderRadius: 999,
-                border: showAllSensors ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid var(--border)',
-                background: showAllSensors ? 'rgba(245, 158, 11, 0.14)' : 'var(--bg-input)',
-              }}
-              title="Show all 8 individual probe sensors (T1–T8) in live view and cook history charts"
-            >
-              <input
-                id="combustion-advanced-toggle"
-                type="checkbox"
-                checked={showAllSensors}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setShowAllSensors(next);
-                  try {
-                    localStorage.setItem('combustion_advanced_sensors', String(next));
-                  } catch {}
-                }}
-              />
-              All Sensors (T1–T8)
-            </label>
+          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
             <div style={{ display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: '1px solid var(--border)', background: 'var(--bg-input)', padding: 2 }}>
               {(['c', 'f'] as const).map((u) => (
                 <button
                   key={u}
                   type="button"
                   className={`btn btn-sm ${tempUnit === u ? 'btn-primary' : 'btn-ghost'}`}
-                  style={{ borderRadius: 999, padding: '0.2rem 0.65rem', fontWeight: 700, fontSize: '0.78rem' }}
+                  style={{ borderRadius: 999, padding: '0.15rem 0.55rem', fontWeight: 700, fontSize: '0.75rem' }}
                   onClick={() => handleToggleUnit(u)}
                 >
                   °{u.toUpperCase()}
@@ -463,6 +425,12 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
           recipeId={targetRecipeId}
           tempUnit={tempUnit}
           showAllSensors={showAllSensors}
+          onToggleAllSensors={(next) => {
+            setShowAllSensors(next);
+            try {
+              localStorage.setItem('combustion_advanced_sensors', String(next));
+            } catch {}
+          }}
           suggestedTargetC={suggestedTargetC}
           onSaved={loadHistory}
         />

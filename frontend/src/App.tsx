@@ -8,6 +8,7 @@ import { ImportModal } from './components/ImportModal';
 import { TimerOverlay } from './components/TimerOverlay';
 import { ToastContainer } from './components/Toast';
 import { findRecipeAllergens } from './utils/allergens';
+import { hydrateLayoutFromPreferences } from './utils/sections';
 import {
   flushOfflineShoppingQueue,
   requestTimerNotificationPermission,
@@ -241,6 +242,7 @@ export const App: React.FC = () => {
           localStorage.setItem('wakelock_auto', String(merged.auto_wakelock_cook));
           localStorage.setItem('shopping_group_by_aisle', String(merged.shopping_group_by_aisle));
           localStorage.setItem('timer_sound_enabled', String(merged.timer_sound));
+          hydrateLayoutFromPreferences(merged);
           if (merged.default_sort) setSortOrder(merged.default_sort);
           if (merged.default_filter_tab) setFilterTab(merged.default_filter_tab);
         })

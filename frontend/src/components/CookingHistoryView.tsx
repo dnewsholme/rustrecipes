@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   ArrowLeft,
   Award,
   BarChart3,
@@ -24,7 +23,7 @@ interface CookingHistoryViewProps {
   recipes: Recipe[];
   onBack: () => void;
   onSelectRecipe: (recipeId: string) => void;
-  onOpenProbe: () => void;
+  onOpenProbe?: () => void;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -81,7 +80,6 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   recipes,
   onBack,
   onSelectRecipe,
-  onOpenProbe,
 }) => {
   const [activeTab, setActiveTab] = useState<'history' | 'insights'>('history');
   const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
@@ -89,7 +87,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [filterMode, setFilterMode] = useState<'all' | 'probe' | 'unassigned'>('all');
   const [query, setQuery] = useState('');
-  const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
+  const [tempUnit] = useState<'c' | 'f'>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
   );
   const [showAllSensors] = useState(
@@ -138,13 +136,6 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       );
     });
   }, [history, filterMode, query]);
-
-  const handleToggleUnit = (u: 'c' | 'f') => {
-    setTempUnit(u);
-    try {
-      localStorage.setItem('temp_unit', u);
-    } catch {}
-  };
 
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
     setSavingEdit(true);
@@ -361,25 +352,6 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                 Every cooked recipe, date &amp; time, Combustion graph, and fun kitchen insights
               </div>
             </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <div style={{ display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: '1px solid var(--border)', background: 'var(--bg-input)', padding: 2 }}>
-              {(['c', 'f'] as const).map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  className={`btn btn-sm ${tempUnit === u ? 'btn-primary' : 'btn-ghost'}`}
-                  style={{ borderRadius: 999, padding: '0.2rem 0.65rem', fontWeight: 700, fontSize: '0.78rem' }}
-                  onClick={() => handleToggleUnit(u)}
-                >
-                  °{u.toUpperCase()}
-                </button>
-              ))}
-            </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenProbe}>
-              <Activity size={14} /> Live Probe
-            </button>
           </div>
         </div>
       </div>

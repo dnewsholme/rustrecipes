@@ -42,6 +42,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 - **Fermentation Calculator** — Estimates proofing times based on yeast/starter amounts and kitchen temperature.
 - **Smart Import** — Scrape recipes from URLs (LD+JSON or Gemini AI fallback), import Paprika archives, or snap a photo of a cookbook page with AI Vision. External recipe images are automatically cached locally.
 - **YouTube Import** — Paste a YouTube URL to generate a recipe from the transcript via Gemini AI, with an embedded player for follow-along.
+- **Meal Planning & Household Sharing** — Drag-and-drop weekly planner with **Suggest Week** auto-fill, daily & weekly nutrition totals (`kcal`, Protein, Carbs, Fat), **Shop Unchecked** / **Shop All** shopping list sync, **Clear Done**, and shared household support.
 - **Shopping Lists & Aisle Grouping** — Select multiple recipes, scale portions, and generate a combined ingredient list auto-grouped by supermarket aisle (Produce, Meat & Fish, Dairy & Eggs, Bakery, Pantry, Spices & Herbs, Frozen, Drinks, Other) with a toggleable flat/grouped view.
 - **Shared Households** — Create or join a household via invite code to share a single weekly meal plan and shopping list across family accounts.
 - **Multi-User & Access Control** — Self-service registration, bcrypt passwords, WebAuthn Passkeys, OpenID Connect (OIDC / Pocket ID), Google OAuth 2.0, per-user recipe ownership, personal API tokens, and public/private visibility toggles.

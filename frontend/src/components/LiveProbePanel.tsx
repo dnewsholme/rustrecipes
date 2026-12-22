@@ -51,6 +51,7 @@ interface LiveProbePanelProps {
   recipeId: string;
   tempUnit?: 'c' | 'f';
   showAllSensors?: boolean;
+  onToggleAllSensors?: (next: boolean) => void;
   suggestedTargetC?: number | null;
   onSaved?: () => void;
 }
@@ -76,6 +77,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   recipeId,
   tempUnit: tempUnitProp = 'c',
   showAllSensors = false,
+  onToggleAllSensors,
   suggestedTargetC = null,
   onSaved,
 }) => {
@@ -2431,6 +2433,29 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
           {settingsTab === 'cook' && (
           <div style={{ display: 'grid', gap: '0.8rem' }}>
+          {onToggleAllSensors && (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                color: showAllSensors ? '#f59e0b' : 'var(--text-secondary)',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+              title="Show all 8 individual probe sensors (T1–T8) in live view and cook history charts"
+            >
+              <input
+                id="combustion-advanced-toggle"
+                type="checkbox"
+                checked={showAllSensors}
+                onChange={(e) => onToggleAllSensors(e.target.checked)}
+              />
+              All Sensors (T1–T8)
+            </label>
+          )}
           {/* Quick pull temperature presets for one-tap mobile setup */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
             {[

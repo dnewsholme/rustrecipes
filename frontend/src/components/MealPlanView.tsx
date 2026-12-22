@@ -13,7 +13,7 @@ import {
   Clock,
   Star,
 } from 'lucide-react';
-import type { MealPlanItem, Recipe, RecentCookLogEntry, UserCookStats } from '../types';
+import type { MealPlanItem, Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveMediaUrl } from '../api';
 
 export const DAYS_OF_WEEK = [
@@ -59,8 +59,6 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const [hhError, setHhError] = useState<string | null>(null);
   const [recentCooks, setRecentCooks] = useState<RecentCookLogEntry[]>([]);
   const [showRecentCooks, setShowRecentCooks] = useState(false);
-  const [cookStats, setCookStats] = useState<UserCookStats | null>(null);
-  const [showCookStats, setShowCookStats] = useState(false);
   const [batchMultipliers, setBatchMultipliers] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(localStorage.getItem('meal_plan_multipliers') || '{}');
@@ -118,7 +116,6 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
 
   const loadRecentCooks = () => {
     api.getRecentCookLogs(20).then((res) => setRecentCooks(res.entries || [])).catch(() => {});
-    api.getCookStats().then((s) => setCookStats(s)).catch(() => {});
   };
 
   useEffect(() => {
@@ -212,6 +209,66 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
       onCountChange?.(0);
       onMealsChange?.();
     }
+  };
+
+  const handleClearCompleted = async () => {
+    const done = meals.filter((m) => m.checked);
+    if (done.length === 0) return;
+    const remaining = meals.filter((m) => !m.checked);
+    setMeals(remaining);
+    onCountChange?.(remaining.length);
+    for (const m of done) {
+      await api.removeFromMealPlan(m.recipe_id).catch(() => {});
+    }
+    onMealsChange?.();
+  };
+
+  const handleShopUnchecked = async () => {
+    const unchecked = meals.filter((m) => !m.checked && !m.recipe_id.startsWith('manual:'));
+    if (unchecked.length === 0) return;
+    setSyncing(true);
+    try {
+      const recipeIds: string[] = [];
+      for (const m of unchecked) {
+        const mult = batchMultipliers[m.recipe_id] || 1;
+        for (let i = 0; i < mult; i++) {
+          recipeIds.push(m.recipe_id);
+        }
+      }
+      await api.generateShoppingList(recipeIds, undefined, 'metric', true);
+      onNavigateToShopping();
+    } catch (err) {
+      console.error('Failed to sync unchecked meals to shopping list', err);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSuggestWeek = async () => {
+    const usedDays = new Set(meals.map((m) => (m.day_of_week || '').toLowerCase()));
+    const emptyDays = DAYS_OF_WEEK.filter((d) => !usedDays.has(d.toLowerCase()));
+    if (emptyDays.length === 0) return;
+    const plannedIds = new Set(meals.map((m) => m.recipe_id));
+    const candidates = availableRecipes
+      .filter((r) => !plannedIds.has(r.id))
+      .map((r) => {
+        let score = 0;
+        if (r.favorite) score += 100;
+        if (r.avg_rating) score += r.avg_rating * 15;
+        if (!r.last_made_at) score += 40;
+        else if (Date.now() / 1000 - r.last_made_at < 7 * 86400) score -= 30;
+        score += Math.random() * 25;
+        return { r, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, emptyDays.length);
+    if (candidates.length === 0) return;
+    for (let i = 0; i < candidates.length; i++) {
+      await api.toggleMealPlan(candidates[i].r.id).catch(() => {});
+      await api.assignMealPlanDay(candidates[i].r.id, emptyDays[i]).catch(() => {});
+    }
+    await loadMeals();
+    onMealsChange?.();
   };
 
   const handleSyncToShoppingList = async () => {
@@ -518,15 +575,43 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
           >
             <span>{label}</span>
           </h2>
-          <span
-            className="badge"
-            style={{
-              fontSize: '0.75rem',
-              padding: '0.15rem 0.5rem',
-            }}
-          >
-            {zoneMeals.length}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            {(() => {
+              const recipeMap = new Map(availableRecipes.map((r) => [r.id, r]));
+              let dayKcal = 0;
+              let dayProt = 0;
+              let hasNut = false;
+              for (const m of zoneMeals) {
+                const n = recipeMap.get(m.recipe_id)?.nutrition;
+                if (n?.calories != null && Number.isFinite(n.calories)) {
+                  dayKcal += n.calories;
+                  hasNut = true;
+                }
+                if (n?.protein_g != null && Number.isFinite(n.protein_g)) {
+                  dayProt += n.protein_g;
+                }
+              }
+              if (!hasNut || zoneKey === 'Unassigned') return null;
+              return (
+                <span
+                  className="badge"
+                  style={{ fontSize: '0.68rem', padding: '0.12rem 0.45rem', background: 'rgba(245,158,11,0.14)', color: '#f59e0b', fontVariantNumeric: 'tabular-nums' }}
+                  title="Total per-serving nutrition for meals on this day"
+                >
+                  {Math.round(dayKcal)} kcal{dayProt > 0 ? ` · ${Math.round(dayProt)}g P` : ''}
+                </span>
+              );
+            })()}
+            <span
+              className="badge"
+              style={{
+                fontSize: '0.75rem',
+                padding: '0.15rem 0.5rem',
+              }}
+            >
+              {zoneMeals.length}
+            </span>
+          </div>
         </div>
 
         {zoneMeals.length === 0 ? (
@@ -580,18 +665,51 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            id="meal-plan-suggest-btn"
+            onClick={handleSuggestWeek}
+            className="btn btn-secondary btn-sm no-print"
+            title="Auto-fill empty days with favorites and least-recently-cooked recipes"
+          >
+            <Plus size={15} />
+            <span>Suggest Week</span>
+          </button>
           {meals.length > 0 && (
             <>
               <button
-                onClick={handleSyncToShoppingList}
-                disabled={syncing}
+                type="button"
+                id="meal-plan-shop-unchecked-btn"
+                onClick={handleShopUnchecked}
+                disabled={syncing || !meals.some((m) => !m.checked && !m.recipe_id.startsWith('manual:'))}
                 className="btn btn-primary btn-sm"
                 style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                title="Add ingredients only for meals you haven't marked as made yet"
               >
                 <ShoppingCart size={15} />
-                <span>{syncing ? 'Adding...' : 'Add Ingredients to Shopping List'}</span>
+                <span>{syncing ? 'Adding...' : 'Shop Unchecked'}</span>
               </button>
+              <button
+                onClick={handleSyncToShoppingList}
+                disabled={syncing}
+                className="btn btn-secondary btn-sm"
+                style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                title="Add ingredients for all scheduled meals"
+              >
+                <ShoppingCart size={15} />
+                <span>Shop All</span>
+              </button>
+              {meals.some((m) => m.checked) && (
+                <button
+                  type="button"
+                  id="meal-plan-clear-done-btn"
+                  onClick={handleClearCompleted}
+                  className="btn btn-secondary btn-sm no-print"
+                >
+                  Clear Done ({meals.filter((m) => m.checked).length})
+                </button>
+              )}
               <button onClick={handleClear} className="btn btn-danger btn-sm">
                 <Trash2 size={15} />
                 <span>Clear</span>
@@ -600,6 +718,51 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Weekly Nutrition Summary Bar */}
+      {(() => {
+        const recipeMap = new Map(availableRecipes.map((r) => [r.id, r]));
+        let kcal = 0;
+        let prot = 0;
+        let carbs = 0;
+        let fat = 0;
+        let count = 0;
+        for (const m of meals) {
+          const n = recipeMap.get(m.recipe_id)?.nutrition;
+          if (!n) continue;
+          if (n.calories != null && Number.isFinite(n.calories)) {
+            kcal += n.calories;
+            count += 1;
+          }
+          if (n.protein_g != null && Number.isFinite(n.protein_g)) prot += n.protein_g;
+          if (n.carbs_g != null && Number.isFinite(n.carbs_g)) carbs += n.carbs_g;
+          if (n.fat_g != null && Number.isFinite(n.fat_g)) fat += n.fat_g;
+        }
+        if (count === 0) return null;
+        return (
+          <div
+            id="meal-plan-nutrition-bar"
+            className="card no-print"
+            style={{
+              padding: '0.6rem 1rem',
+              marginBottom: '1rem',
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '0.5rem 1.2rem',
+              alignItems: 'center',
+              fontSize: '0.8rem',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <strong style={{ color: '#f59e0b' }}>Weekly Nutrition ({count} meals):</strong>
+            <span>Avg <strong>{Math.round(kcal / count)} kcal</strong> / meal</span>
+            <span>Total <strong>{Math.round(kcal)} kcal</strong></span>
+            <span>Protein <strong>{Math.round(prot)}g</strong></span>
+            <span>Carbs <strong>{Math.round(carbs)}g</strong></span>
+            <span>Fat <strong>{Math.round(fat)}g</strong></span>
+          </div>
+        );
+      })()}
 
       {showHousehold && (
         <div className="card no-print" style={{ padding: '1rem 1.25rem', marginBottom: '1rem' }}>
@@ -1003,114 +1166,27 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
         );
       })()}
 
-      {/* Cook Stats / Insights */}
-      <section id="cook-stats-section" className="card" style={{ padding: '1.25rem 1.5rem', marginTop: '1.25rem' }}>
-        <div
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
-          onClick={() => {
-            const next = !showCookStats;
-            setShowCookStats(next);
-            if (next && !cookStats) {
-              api.getCookStats().then((s) => setCookStats(s)).catch(() => {});
-            }
-          }}
-        >
-          <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <Star size={18} style={{ color: 'var(--accent)' }} />
-            Cook Stats &amp; Insights
-            {cookStats && (
-              <span className="badge" style={{ fontSize: '0.72rem' }}>
-                {cookStats.total_cooks} cooks
-              </span>
-            )}
-          </h2>
-          <button type="button" className="btn btn-ghost btn-sm">
-            {showCookStats ? 'Hide' : 'Show'}
-          </button>
-        </div>
-
-        {showCookStats && cookStats && (
-          <div style={{ marginTop: '0.9rem', display: 'grid', gap: '1rem' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.6rem' }}>
-              <div style={{ padding: '0.7rem', borderRadius: '8px', background: 'var(--bg-input)' }}>
-                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Total Cooks</div>
-                <div style={{ fontSize: '1.35rem', fontWeight: 700 }}>{cookStats.total_cooks}</div>
-              </div>
-              <div style={{ padding: '0.7rem', borderRadius: '8px', background: 'var(--bg-input)' }}>
-                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Unique Recipes</div>
-                <div style={{ fontSize: '1.35rem', fontWeight: 700 }}>{cookStats.unique_recipes}</div>
-              </div>
-              <div style={{ padding: '0.7rem', borderRadius: '8px', background: 'var(--bg-input)' }}>
-                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Average Rating</div>
-                <div style={{ fontSize: '1.35rem', fontWeight: 700 }}>
-                  {cookStats.avg_rating != null ? `${cookStats.avg_rating.toFixed(1)}★` : '—'}
-                </div>
-              </div>
-            </div>
-
-            {cookStats.monthly_counts.length > 0 && (
-              <div>
-                <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.4rem' }}>Monthly Cooks</div>
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.6rem', height: 80 }}>
-                  {(() => {
-                    const maxC = Math.max(1, ...cookStats.monthly_counts.map((m) => m.count));
-                    return cookStats.monthly_counts.map((m) => (
-                      <div key={m.month} style={{ flex: 1, display: 'grid', justifyItems: 'center', gap: '0.2rem' }}>
-                        <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>{m.count}</span>
-                        <div
-                          style={{
-                            width: '100%',
-                            maxWidth: 36,
-                            height: `${Math.max(8, Math.round((m.count / maxC) * 48))}px`,
-                            borderRadius: '4px',
-                            background: 'var(--accent)',
-                          }}
-                        />
-                        <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{m.month.slice(5)}</span>
-                      </div>
-                    ));
-                  })()}
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
-              {cookStats.top_recipes.length > 0 && (
-                <div>
-                  <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.35rem' }}>Most Cooked</div>
-                  <div style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem' }}>
-                    {cookStats.top_recipes.map((r) => (
-                      <div key={r.recipe_id} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectRecipe(r.recipe_id)}
-                          style={{ background: 'none', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', padding: 0, textAlign: 'left' }}
-                        >
-                          {r.recipe_title}
-                        </button>
-                        <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>{r.cook_count}×</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {cookStats.top_tags.length > 0 && (
-                <div>
-                  <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.35rem' }}>Top Cooked Tags</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-                    {cookStats.top_tags.map((t) => (
-                      <span key={t.tag} className="badge" style={{ fontSize: '0.74rem' }}>
-                        #{t.tag} ({t.count})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </section>
+      {/* Cook Insights moved to dedicated /history page */}
+      <div
+        id="cook-stats-section"
+        className="card no-print"
+        style={{
+          padding: '0.75rem 1.1rem',
+          marginTop: '1.25rem',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '0.5rem',
+          fontSize: '0.84rem',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        <span>
+          <Star size={14} style={{ color: 'var(--accent)', verticalAlign: '-2px', marginRight: 6 }} />
+          Full Cook Stats, Streaks &amp; Nutrition Insights now live on the <strong>Cooking History</strong> page.
+        </span>
+      </div>
     </div>
   );
 };
