@@ -139,7 +139,8 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     await expect(page.locator('#cooking-temps-page')).toBeVisible();
     await expect(page.locator('#selected-protein-title')).toContainText('Beef Doneness Temperatures');
     await expect(page.locator('#doneness-levels-list')).toContainText('Medium Rare');
-    await expect(page.locator('#doneness-levels-list')).toContainText('57°C');
+    await expect(page.locator('#doneness-levels-list')).toContainText('54°C');
+    await expect(page.locator('#doneness-levels-list')).toContainText('49°C');
 
     // Switch protein to Poultry
     await page.click('#protein-selector button[data-protein="poultry"]');
