@@ -5960,7 +5960,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(hh_res.status(), StatusCode::CREATED);
-        assert!(storage::resolve_household_scope(&admin.id).starts_with("hh_"));
+        let hh_scope = storage::resolve_household_scope(&admin.id);
+        assert!(hh_scope.starts_with("hh_"));
+
+        // Verify meal plan and shopping list saves work under household scope (no FK error)
+        let hh_mp_add = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/meal-plan")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(
+                        r#"{"recipe_ids":["manual:Household Test Meal"]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hh_mp_add.status(), StatusCode::NO_CONTENT);
+        let hh_sl_save = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/shopping-list")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"[{"name":"Milk","amount":1,"unit":"L","checked":false,"source_recipes":[]}]"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hh_sl_save.status(), StatusCode::NO_CONTENT);
+        let _ = storage::delete_meal_plan_item(&hh_scope, "manual:Household Test Meal");
+        let _ = storage::delete_shopping_list(&hh_scope);
 
         let hh_leave = app
             .clone()

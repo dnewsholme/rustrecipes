@@ -665,14 +665,14 @@ pub fn db_init(
             // Drop old table
             conn.execute("DROP TABLE meal_plans", [])?;
 
-            // Create new table
+            // Create new table (no FK on user_id because it holds either user.id or household scope hh_<uuid>)
             conn.execute(
                 "CREATE TABLE meal_plans (
                     user_id TEXT NOT NULL,
                     recipe_id TEXT NOT NULL,
                     checked INTEGER DEFAULT 0,
-                    PRIMARY KEY (user_id, recipe_id),
-                    FOREIGN KEY(user_id) REFERENCES users(id)
+                    day_of_week TEXT,
+                    PRIMARY KEY (user_id, recipe_id)
                 )",
                 [],
             )?;
@@ -688,21 +688,50 @@ pub fn db_init(
                 "Successfully migrated existing global meal plans to administrator account."
             );
         } else {
-            // Create table from scratch
+            // Create table from scratch (no FK on user_id because it holds either user.id or household scope hh_<uuid>)
             conn.execute(
                 "CREATE TABLE meal_plans (
                     user_id TEXT NOT NULL,
                     recipe_id TEXT NOT NULL,
                     checked INTEGER DEFAULT 0,
                     day_of_week TEXT,
-                    PRIMARY KEY (user_id, recipe_id),
-                    FOREIGN KEY(user_id) REFERENCES users(id)
+                    PRIMARY KEY (user_id, recipe_id)
                 )",
                 [],
             )?;
         }
     }
     let _ = conn.execute("ALTER TABLE meal_plans ADD COLUMN day_of_week TEXT", []);
+
+    // Idempotent migration: rebuild meal_plans without FOREIGN KEY(user_id) so household scopes (hh_*) work
+    if let Ok(tbl_sql) = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='meal_plans'",
+        [],
+        |row| row.get::<_, String>(0),
+    ) && tbl_sql.to_ascii_uppercase().contains("FOREIGN KEY")
+    {
+        tracing::info!(
+            "Migrating meal_plans table to remove user_id foreign key for household scope support..."
+        );
+        let _ = conn.execute("DROP TABLE IF EXISTS meal_plans_new", []);
+        conn.execute(
+            "CREATE TABLE meal_plans_new (
+                user_id TEXT NOT NULL,
+                recipe_id TEXT NOT NULL,
+                checked INTEGER DEFAULT 0,
+                day_of_week TEXT,
+                PRIMARY KEY (user_id, recipe_id)
+            )",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO meal_plans_new (user_id, recipe_id, checked, day_of_week)
+             SELECT user_id, recipe_id, checked, day_of_week FROM meal_plans",
+            [],
+        )?;
+        conn.execute("DROP TABLE meal_plans", [])?;
+        conn.execute("ALTER TABLE meal_plans_new RENAME TO meal_plans", [])?;
+    }
 
     // Create user_favorites table
     conn.execute(
@@ -716,16 +745,46 @@ pub fn db_init(
         [],
     )?;
 
-    // Create saved_shopping_lists table
+    // Create saved_shopping_lists table (no FK on user_id because it holds either user.id or household scope hh_<uuid>)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS saved_shopping_lists (
             user_id TEXT PRIMARY KEY,
             items_json TEXT NOT NULL,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )",
         [],
     )?;
+
+    // Idempotent migration: rebuild saved_shopping_lists without FOREIGN KEY(user_id) so household scopes (hh_*) work
+    if let Ok(tbl_sql) = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='saved_shopping_lists'",
+        [],
+        |row| row.get::<_, String>(0),
+    ) && tbl_sql.to_ascii_uppercase().contains("FOREIGN KEY")
+    {
+        tracing::info!(
+            "Migrating saved_shopping_lists table to remove user_id foreign key for household scope support..."
+        );
+        let _ = conn.execute("DROP TABLE IF EXISTS saved_shopping_lists_new", []);
+        conn.execute(
+            "CREATE TABLE saved_shopping_lists_new (
+                user_id TEXT PRIMARY KEY,
+                items_json TEXT NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO saved_shopping_lists_new (user_id, items_json, updated_at)
+             SELECT user_id, items_json, updated_at FROM saved_shopping_lists",
+            [],
+        )?;
+        conn.execute("DROP TABLE saved_shopping_lists", [])?;
+        conn.execute(
+            "ALTER TABLE saved_shopping_lists_new RENAME TO saved_shopping_lists",
+            [],
+        )?;
+    }
 
     // Create spices table
     conn.execute(
