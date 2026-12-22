@@ -438,7 +438,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
       {/* Live Probe & Relay Config */}
       {activeTab === 'live' && (
-      <div className="card" style={{ padding: '1rem', marginBottom: '1.25rem', display: 'grid', gap: '0.85rem' }}>
+      <div className="card" style={{ padding: '1rem', marginBottom: '1.25rem', display: 'grid', gap: '0.85rem', overflow: 'visible' }}>
         <div style={{ display: 'grid', gap: '0.5rem' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Live Probe & Relay Config</h3>
@@ -471,7 +471,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
       {/* Combustion Cook Histories */}
       {activeTab === 'history' && (
-      <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.85rem' }}>
+      <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.85rem', overflow: 'visible' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
           <h3 style={{ margin: 0, fontSize: '1.05rem' }}>
             Combustion Cook Histories ({filteredHistory.length})

@@ -36,7 +36,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 - **Private Recipe Share Links** — Generate expiring, revocable read-only share links (`/share/{token}`) for private recipes without making them public.
 - **Ingredient Scaling & Unit Conversion** — Scale yields (0.5x–2x) and convert between Original, Metric, and Imperial inline with highlighted conversion text.
 - **Baker's Percentage Mode** — Auto-activates for `bread`/`dough` tagged recipes, showing hydration and ratios relative to flour weight.
-- **Combustion Inc. Integration** — Dedicated `/combustion` live probe page with Passive BLE (`watchAdvertisements`), Scan Nearby MeatNet discovery, GATT device configuration (Prediction / SafeCook), phone-as-relay live streaming, multi-probe picker, quick `°C`/`°F` toggle, Wake Lock, stale-reading alerts, `sessionStorage` cook persistence, rest/carryover tracking, and CSV upload/history charts.
+- **Combustion Inc. Integration** — Dedicated `/combustion` live probe page with GATT-first Web Bluetooth (automatic Passive BLE fallback on Android), Scan Nearby MeatNet discovery (Android/experimental desktop), Prediction & SafeCook config + chart marker, automatic historic log catch-up (`0x03`/`0x04`), binary battery & overheating sensor alerts, Probe #/Color/Device Info/Session ID, phone-as-relay live streaming, multi-probe picker, quick `°C`/`°F` toggle, Wake Lock, stale-reading alerts, tab-title live temp, `sessionStorage` persistence, unassigned cook history with move-to-recipe linking, and inline cook note/rating editing.
 - **Fermentation Calculator** — Estimates proofing times based on yeast/starter amounts and kitchen temperature.
 - **Smart Import** — Scrape recipes from URLs (LD+JSON or Gemini AI fallback), import Paprika archives, or snap a photo of a cookbook page with AI Vision. External recipe images are automatically cached locally.
 - **YouTube Import** — Paste a YouTube URL to generate a recipe from the transcript via Gemini AI, with an embedded player for follow-along.
@@ -73,7 +73,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 | `/recipes/{id}/shares/{share_id}` | `DELETE` | Revoke a recipe share link. |
 | `/share/{token}` | `GET` | Public read-only fetch of a shared private recipe. |
 | `/recipes/{id}/cook-log` | `GET`, `POST` | List or add "Made It" cook log entries with optional rating (1–5) and note. |
-| `/recipes/{id}/cook-log/{log_id}` | `DELETE` | Delete a cook log entry. |
+| `/recipes/{id}/cook-log/{log_id}` | `PUT`, `PATCH`, `DELETE` | Update rating/note or delete a cook log entry. |
 | `/combustion/live` | `GET`, `POST` | Long-poll active live probe readings or ingest/clear/archive a live session. |
 | `/household` | `GET`, `POST` | View current shared household or create a new one with an invite code. |
 | `/household/join` | `POST` | Join an existing household using an invite code. |

@@ -123,7 +123,10 @@ Detailed standards are available in [.agents/coding_style.md](file:///home/daryl
    - When changing list markup or layout (e.g., wrapping items in aisle groups or moving a panel to its own route), preserve semantic selectors or update Playwright specs immediately to prevent CI regressions.
 5. **Combustion Inc. BLE & Live Probe Conventions**:
    - Dedicated probe UI lives at `/combustion` (`CombustionPageView.tsx`) using `LiveProbePanel.tsx` (also embedded on recipe detail pages).
-   - Default to Passive BLE (`watchAdvertisements()` with `optionalManufacturerData: [0x09C7]`); decode only Product Type `0x01` (Probe) and `0x02` (MeatNet Repeater) frames while skipping `0x03–0x06` node metadata packets.
-   - Direct UART/GATT settings writes (Set Prediction, SafeCook, Reset SafeCook) are browser-only via Web Bluetooth; the Kubernetes host (`nuc`) has no Bluetooth adapter.
-   - Keep GATT connect/reconnect and the MeatNet picker toggle inside `#probe-settings-panel`, and do not re-add the inline API snippet button to `#live-probe-panel` (documented on `/api`).
+   - Default to **GATT** on all platforms (`handleConnectBle(false)`), with automatic **Passive BLE** (`watchAdvertisements()`, `optionalManufacturerData: [0x09C7]`) fallback on Android if GATT fails. Decode only Product Type `0x01` (Probe) and `0x02` (MeatNet Repeater) frames while skipping `0x03–0x06` metadata packets, and keep a stable `Probe <serial>` status label.
+   - Support official GATT UART commands: Set Prediction (`0x05`), Configure/Reset SafeCook (`0x07`/`0x08`), Read Session Info (`0x03`), and Read Logs (`0x04`) for automatic historic log catch-up after gaps (`>=20s` or `>5` seq records).
+   - Decode and surface SafeCook status (offset `40`, with chart star marker), binary battery status (`bit 0` of VS byte), overheating sensors (`T1–T8`), Probe # / Color ID / Error mode, Device Info (`0x180A`), and Session ID / Sample Period.
+   - Direct UART/GATT settings writes and log sync are browser-only via Web Bluetooth; the Kubernetes host (`nuc`) has no Bluetooth adapter.
+   - Keep `#probe-settings-panel` organized into `Cook Config` and `Connection & Info` tabs (GATT connect/reconnect, Sync Logs, MeatNet toggle, Device Info). Do not re-add the inline API snippet button to `#live-probe-panel` (documented on `/api`).
+   - Saving with no recipe selected stores an `unassigned` cook history entry; linking a cook moves it (deletes the old row) instead of duplicating. Cook notes/ratings are editable via `PUT`/`PATCH /api/v1/recipes/{id}/cook-log/{log_id}`.
    - Run `cargo fmt --all` before committing Rust changes (`src/mcp.rs`, `src/live_probe.rs`, etc.).

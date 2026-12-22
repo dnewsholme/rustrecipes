@@ -918,7 +918,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         return;
       }
 
-      await connectToDevice(device);
+      try {
+        await connectToDevice(device);
+      } catch (gattErr: any) {
+        if (isAndroid) {
+          const deviceName = device.name || 'combustion-ble';
+          setStatus(`GATT failed (${gattErr?.message || gattErr}) — falling back to Passive BLE…`);
+          const ok = await startAdvertisementFallback(device, deviceName).catch(() => false);
+          if (ok) {
+            setStatus(`GATT unavailable — listening via Passive BLE: ${deviceName}…`);
+            return;
+          }
+        }
+        throw gattErr;
+      }
     } catch (err: any) {
       if (err?.name === 'NotFoundError') {
         setStatus('No Bluetooth device selected.');
@@ -1514,8 +1527,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 id="probe-connect-ble-btn"
                 className={`btn btn-sm ${isAndroid && !rememberedDevice ? 'btn-primary' : 'btn-secondary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600, ...(!bleSupported ? { opacity: 0.7 } : {}) }}
-                onClick={() => handleConnectBle(true)}
-                title="Pair directly with your probe and listen passively to live broadcasts (works alongside the Combustion app with no lock). Uses GATT automatically only when writing settings."
+                onClick={() => handleConnectBle(false)}
+                title={
+                  isAndroid
+                    ? 'Connects via GATT first for full SafeCook/settings/log-sync support, and falls back to Passive BLE if GATT is unavailable.'
+                    : 'Pair directly with your probe over GATT for live readings, SafeCook, device settings, and historic log sync.'
+                }
               >
                 <Bluetooth size={15} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
