@@ -836,6 +836,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     try {
       const scan = await nav.bluetooth.requestLEScan({
         filters: [{ manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] }],
+        keepRepeatedDevices: true,
       });
       scanStopRef.current = scan;
       setScanning(true);
@@ -930,7 +931,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         setStatus(null);
         return;
       }
-      setError(`Scan failed: ${err?.message || err}`);
+      const msg = String(err?.message || err);
+      if (err?.name === 'NotAllowedError' || /cancelled|permission/i.test(msg)) {
+        setError(
+          'Scan permission was rejected by the browser (a known Chrome Desktop quirk with experimental requestLEScan, or OS Bluetooth permission is off for Chrome). Try the Bluetooth button instead, or use your phone with Live Stream.'
+        );
+      } else {
+        setError(`Scan failed: ${msg}`);
+      }
       setStatus(null);
     }
   };
