@@ -155,10 +155,16 @@ async fn dynamic_manifest_json(
     }
 
     (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "application/manifest+json; charset=utf-8",
-        )],
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/manifest+json; charset=utf-8",
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "no-cache, must-revalidate",
+            ),
+        ],
         json.to_string(),
     )
 }

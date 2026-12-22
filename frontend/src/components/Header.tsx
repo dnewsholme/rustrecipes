@@ -9,7 +9,6 @@ import {
   LogOut,
   BookOpen,
   Search,
-  Download,
   Shield,
   ChevronDown,
   Thermometer,
@@ -804,18 +803,6 @@ export const Header: React.FC<HeaderProps> = ({
                         <Settings size={16} />
                         <span>Settings</span>
                       </button>
-
-                      <a
-                        id="modern-export-data-btn"
-                        href={`${getAppBase()}/api/v1/user/export`}
-                        download
-                        onClick={() => setProfileDropdownOpen(false)}
-                        className="dropdown-item"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem', textDecoration: 'none', color: 'inherit' }}
-                      >
-                        <Download size={16} />
-                        <span>Export My Data (JSON)</span>
-                      </a>
 
                       <a
                         href={`${getAppBase()}/api/docs`}

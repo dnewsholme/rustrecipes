@@ -89,12 +89,12 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     await expect(page.locator('#profile-dropdown')).toBeVisible();
     await expect(page.locator('#profile-dropdown')).not.toContainText('Cooking Temperatures');
 
-    // Log in and verify User Settings, Export Data, and Admin Panel are under Account Management
+    // Log in and verify User Settings and Admin Panel are under Account Management (Export Data lives in Settings)
     await login(page);
     await expect(page.locator('#modern-manage-passkeys-btn')).toHaveCount(0);
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#user-settings-menu-btn')).toBeVisible();
-    await expect(page.locator('#modern-export-data-btn')).toBeVisible();
+    await expect(page.locator('#modern-export-data-btn')).toHaveCount(0);
     await expect(page.locator('#manage-users-menu-btn')).toBeVisible();
 
     // Open User Settings page and verify Passkeys, API Tokens, and Household Management live there

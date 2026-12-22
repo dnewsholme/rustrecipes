@@ -94,6 +94,7 @@
             "text/csv",
             "text/comma-separated-values",
             "application/csv",
+            "application/octet-stream",
             "text/plain",
             ".csv"
           ]

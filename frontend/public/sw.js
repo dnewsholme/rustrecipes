@@ -1,5 +1,5 @@
 // RustRecipes Service Worker for Mobile PWA
-const CACHE_NAME = 'rustrecipes-pwa-v6';
+const CACHE_NAME = 'rustrecipes-pwa-v7';
 const DATA_CACHE_NAME = 'rustrecipes-data-v1';
 const SHARED_CSV_CACHE = 'rustrecipes-shared-csv';
 
