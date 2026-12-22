@@ -2220,11 +2220,6 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
 
     // #1: Batch remaining unmatched recipes into chunks of 10 per Gemini request.
     if has_key && !gemini_queue.is_empty() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-
         for (chunk_idx, chunk) in gemini_queue
             .chunks_mut(NUTRITION_GEMINI_CHUNK_SIZE)
             .enumerate()
@@ -2245,9 +2240,12 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
                 .collect();
             summary.gemini_calls += 1;
 
-            match rt.block_on(crate::importer::estimate_nutrition_batch_with_gemini(
-                &batch_items,
-            )) {
+            let batch_res = run_async_blocking(async move {
+                crate::importer::estimate_nutrition_batch_with_gemini(&batch_items).await
+            })
+            .unwrap_or_else(|e| Err(format!("Async task panicked: {e}")));
+
+            match batch_res {
                 Ok(mut results) => {
                     for recipe in chunk.iter_mut() {
                         if let Some(info) = results.remove(&recipe.id) {
@@ -2321,6 +2319,33 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
     }
 
     Ok(summary)
+}
+
+/// Runs an async future synchronously without panicking when called inside a Tokio runtime
+/// (such as `spawn_blocking` workers or async tests) by running the current-thread runtime on
+/// a clean OS thread when a runtime context is already entered.
+fn run_async_blocking<F, T>(fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Failed to build Tokio runtime: {e}"))?;
+            Ok(rt.block_on(fut))
+        })
+        .join()
+        .map_err(|_| "Background async thread panicked".to_string())?
+    } else {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to build Tokio runtime: {e}"))?;
+        Ok(rt.block_on(fut))
+    }
 }
 
 pub fn reset_processed_table(table: &str) -> Result<usize, std::io::Error> {
@@ -2510,13 +2535,15 @@ pub fn backfill_external_recipe_images() -> Result<ImageCacheBackfillSummary, st
         return Ok(summary);
     }
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-
     for (id, url) in targets {
-        match rt.block_on(crate::importer::cache_external_image(&url)) {
+        let url_clone = url.clone();
+        let cached =
+            run_async_blocking(
+                async move { crate::importer::cache_external_image(&url_clone).await },
+            )
+            .ok()
+            .flatten();
+        match cached {
             Some(local_path) => {
                 if let Ok(conn) = open_db()
                     && conn
