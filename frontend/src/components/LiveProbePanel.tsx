@@ -80,6 +80,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
   const blePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const gattBusyRef = useRef(false);
   const lastNotifyAtRef = useRef<number>(0);
   const advAbortRef = useRef<AbortController | null>(null);
   const manualDisconnectRef = useRef(false);
@@ -147,6 +148,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     } catch {}
     bleCharRef.current = null;
     bleDeviceRef.current = null;
+    gattBusyRef.current = false;
   };
 
   // Look up previously paired probe via navigator.bluetooth.getDevices() (no picker needed)
@@ -390,6 +392,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       // Read initial value BEFORE startNotifications to avoid GATT "operation in progress" errors
       let readErrMsg: string | null = null;
       setStatus(`Reading initial temps from ${deviceName}…`);
+      gattBusyRef.current = true;
       try {
         const initial: DataView = await withTimeout<DataView>(
           characteristic.readValue(),
@@ -399,15 +402,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         handleValue(initial, false);
       } catch (e: any) {
         readErrMsg = e?.message || String(e);
+      } finally {
+        gattBusyRef.current = false;
       }
 
       lastNotifyAtRef.current = 0;
       setStatus(`Enabling live notifications…`);
       let notifyErrMsg: string | null = null;
+      gattBusyRef.current = true;
       try {
         await withTimeout(characteristic.startNotifications(), 5000, 'Start notifications');
       } catch (ne: any) {
         notifyErrMsg = ne?.message || String(ne);
+      } finally {
+        gattBusyRef.current = false;
       }
       reconnectAttemptsRef.current = 0;
       setSource('ble');
@@ -418,9 +426,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         setStatus(`Connected: ${deviceName} — waiting for notify (read: ${readErrMsg})`);
       }
 
-      // Polling fallback: if Android/probe doesn't push notifications within 4s, poll readValue() every 2.5s
+      // Polling fallback: serialized with gattBusyRef so two GATT operations can NEVER overlap
       blePollRef.current = setInterval(async () => {
+        if (gattBusyRef.current) return;
         if (Date.now() - lastNotifyAtRef.current < 4000) return;
+        gattBusyRef.current = true;
         try {
           const val: DataView = await withTimeout<DataView>(
             characteristic.readValue(),
@@ -430,8 +440,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           handleValue(val, false);
         } catch (pollErr: any) {
           setStatus(`Connected: ${deviceName} — waiting for probe (${pollErr?.message || 'busy'})`);
+        } finally {
+          gattBusyRef.current = false;
         }
-      }, 2500);
+      }, 3500);
     } catch (gattErr: any) {
       // Fallback to passive BLE advertisements (useful on Android when pairing a Booster/Display or GATT fails)
       const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
@@ -575,6 +587,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       return;
     }
     setSendingConfig(true);
+    gattBusyRef.current = true;
     try {
       const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
       const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
@@ -583,6 +596,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     } catch (err: any) {
       setError(`Failed to send command: ${err?.message || err}`);
     } finally {
+      gattBusyRef.current = false;
       setSendingConfig(false);
     }
   };
