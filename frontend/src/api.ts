@@ -774,6 +774,60 @@ export const api = {
     );
   },
 
+  async getCombustionLive(params?: {
+    since?: number;
+    wait?: number;
+    probe_id?: string;
+  }): Promise<{
+    seq: number;
+    probes: Array<{
+      probe_id: string;
+      recipe_id?: string;
+      latest: {
+        probe_id: string;
+        recipe_id?: string;
+        core_c: number;
+        surface_c?: number | null;
+        ambient_c?: number | null;
+        target_c?: number | null;
+        battery_ok?: boolean | null;
+        timestamp_sec: number;
+      };
+      readings: Array<{
+        probe_id: string;
+        core_c: number;
+        surface_c?: number | null;
+        ambient_c?: number | null;
+        target_c?: number | null;
+        timestamp_sec: number;
+      }>;
+      updated_at_sec: number;
+    }>;
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.since != null) qs.set('since', String(params.since));
+    if (params?.wait != null) qs.set('wait', String(params.wait));
+    if (params?.probe_id) qs.set('probe_id', params.probe_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/combustion/live${suffix}`);
+  },
+
+  async ingestCombustionLive(payload: {
+    probe_id?: string;
+    recipe_id?: string;
+    core_c?: number;
+    surface_c?: number | null;
+    ambient_c?: number | null;
+    target_c?: number | null;
+    timestamp_sec?: number;
+    action?: 'clear' | 'archive';
+  }): Promise<any> {
+    return request('/combustion/live', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   // #6 Shared Household
   async getHousehold(): Promise<{ household: any | null }> {
     return request<{ household: any | null }>('/household');

@@ -5,6 +5,7 @@ mod conversions;
 mod email;
 mod importer;
 mod jobs;
+mod live_probe;
 mod logs;
 mod mcp;
 mod mcp_oauth;

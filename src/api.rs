@@ -187,6 +187,10 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/cook-log", get(list_recent_cook_logs_api))
         .route("/cook-log/stats", get(get_cook_stats_api))
         .route(
+            "/combustion/live",
+            get(get_combustion_live_api).post(ingest_combustion_live_api),
+        )
+        .route(
             "/recipes/{id}/cook-log",
             get(list_cook_log_api).post(add_cook_log_api),
         )
@@ -3863,6 +3867,116 @@ async fn list_cook_log_api(
     let uid = user.id.clone();
     let entries = blocking(move || storage::list_cook_logs(&id, &uid)).await?;
     Ok(Json(serde_json::json!({ "entries": entries })))
+}
+
+#[derive(Deserialize)]
+struct CombustionLiveQuery {
+    since: Option<u64>,
+    wait: Option<u64>,
+    probe_id: Option<String>,
+}
+
+async fn get_combustion_live_api(
+    _user: CurrentUser,
+    Query(query): Query<CombustionLiveQuery>,
+) -> ApiResult<Json<crate::live_probe::LiveProbeStateResponse>> {
+    let hub = crate::live_probe::LiveProbeHub::global();
+    if let (Some(since), Some(wait)) = (query.since, query.wait)
+        && wait > 0
+    {
+        return Ok(Json(hub.wait_for_update(since, wait).await));
+    }
+    Ok(Json(hub.snapshot(query.probe_id.as_deref())))
+}
+
+async fn ingest_combustion_live_api(
+    user: CurrentUser,
+    Json(payload): Json<crate::live_probe::LiveProbeIngestRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let hub = crate::live_probe::LiveProbeHub::global();
+    let probe_id = payload
+        .probe_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+
+    if let Some(action) = payload.action.as_deref().map(str::trim) {
+        if action.eq_ignore_ascii_case("clear") {
+            let seq = hub.clear(&probe_id);
+            return Ok(Json(
+                serde_json::json!({ "ok": true, "seq": seq, "action": "clear" }),
+            ));
+        }
+        if action.eq_ignore_ascii_case("archive") {
+            let recipe_id = payload
+                .recipe_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| ApiError::BadRequest("recipe_id is required to archive".into()))?;
+            let _ = load_viewable_recipe(&user, &recipe_id).await?;
+            let snap = hub.take_for_archive(&probe_id).ok_or(ApiError::NotFound)?;
+            let csv = crate::live_probe::readings_to_csv(&snap.readings);
+            let filename = format!("combustion-live-{}.csv", uuid::Uuid::new_v4());
+            let uploads_dir = std::path::Path::new("data/uploads");
+            let _ = std::fs::create_dir_all(uploads_dir);
+            let dest = uploads_dir.join(&filename);
+            std::fs::write(&dest, csv.as_bytes())
+                .map_err(|e| ApiError::Internal(format!("failed to write CSV: {e}")))?;
+            let csv_url = format!("/uploads/{filename}");
+            let peak = snap
+                .readings
+                .iter()
+                .map(|r| r.core_c)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let peak_temp_c = if peak.is_finite() { Some(peak) } else { None };
+            let cook_duration_sec =
+                snap.readings
+                    .last()
+                    .zip(snap.readings.first())
+                    .map(|(last, first)| {
+                        (last.timestamp_sec - first.timestamp_sec).max(0.0).round() as i64
+                    });
+            let meta = storage::CookLogMeta {
+                combustion_csv: Some(csv_url.clone()),
+                cook_duration_sec,
+                peak_temp_c,
+                ..Default::default()
+            };
+            let uid = user.id.clone();
+            let entry = blocking(move || {
+                storage::add_cook_log_with_meta(&recipe_id, &uid, None, "Live probe session", &meta)
+            })
+            .await?
+            .map_err(|e| ApiError::Internal(format!("failed to save cook log: {e}")))?;
+            return Ok(Json(serde_json::json!({
+                "ok": true,
+                "action": "archive",
+                "csv_url": csv_url,
+                "cook_log": entry,
+            })));
+        }
+    }
+
+    let core_c = payload
+        .core_c
+        .ok_or_else(|| ApiError::BadRequest("core_c is required".into()))?;
+    if !core_c.is_finite() || !(-40.0..=350.0).contains(&core_c) {
+        return Err(ApiError::BadRequest("core_c out of valid range".into()));
+    }
+    let reading = crate::live_probe::LiveProbeReading {
+        probe_id,
+        recipe_id: payload.recipe_id,
+        core_c,
+        surface_c: payload.surface_c.filter(|v| v.is_finite()),
+        ambient_c: payload.ambient_c.filter(|v| v.is_finite()),
+        target_c: payload.target_c.filter(|v| v.is_finite()),
+        battery_ok: payload.battery_ok,
+        timestamp_sec: payload.timestamp_sec.unwrap_or(0.0).max(0.0),
+    };
+    let seq = hub.push(reading);
+    Ok(Json(serde_json::json!({ "ok": true, "seq": seq })))
 }
 
 async fn add_cook_log_api(

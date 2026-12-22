@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye, Mic, MicOff } from 'lucide-react';
+import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye, Mic, MicOff, Thermometer } from 'lucide-react';
 import type { Recipe } from '../types';
 import { extractDurations } from '../utils/durations';
+import { LiveProbePanel } from './LiveProbePanel';
 
 interface CookModeModalProps {
   recipe: Recipe;
@@ -15,6 +16,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [showProbePanel, setShowProbePanel] = useState(false);
   const [voiceSupported] = useState(
     () => typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)
   );
@@ -220,6 +222,17 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
             <Eye size={14} />
             <span>Screen Wake Lock Active</span>
           </div>
+          <button
+            type="button"
+            id="cook-mode-probe-btn"
+            className={`btn btn-sm ${showProbePanel ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setShowProbePanel((v) => !v)}
+            title="Live Combustion probe (Bluetooth or Pi/ESP32 stream)"
+            style={{ fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
+          >
+            <Thermometer size={14} />
+            <span>Probe</span>
+          </button>
           {voiceSupported && (
             <button
               type="button"
@@ -240,6 +253,19 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
           <span>Exit</span>
         </button>
       </div>
+
+      {showProbePanel && (
+        <div style={{ marginTop: '1rem' }}>
+          <LiveProbePanel
+            recipeId={recipe.id}
+            tempUnit={
+              (typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f')
+                ? 'f'
+                : 'c'
+            }
+          />
+        </div>
+      )}
 
       {/* Main Grid: Left = Ingredients Checklist, Right = Step Runner */}
       <div style={{

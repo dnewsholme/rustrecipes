@@ -1,6 +1,6 @@
-import React, { useState, useMemo } from 'react';
-import { Activity, X, Check, Star } from 'lucide-react';
-import type { Recipe } from '../types';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Activity, X, Check, Star, Sparkles } from 'lucide-react';
+import type { Recipe, MealPlanItem } from '../types';
 import { api } from '../api';
 import { extractCombustionMetricsFromCsv } from './CombustionChart';
 
@@ -21,6 +21,9 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>(recipes[0]?.id || '');
+  const [autoMatchReason, setAutoMatchReason] = useState<string | null>(null);
+  const [mealPlanItems, setMealPlanItems] = useState<MealPlanItem[]>([]);
+  const [userPickedRecipe, setUserPickedRecipe] = useState(false);
   const [mode, setMode] = useState<'both' | 'cook_log' | 'recipe'>('both');
   const [rating, setRating] = useState<number | null>(5);
   const [note, setNote] = useState('');
@@ -28,6 +31,64 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const metrics = useMemo(() => extractCombustionMetricsFromCsv(csvText), [csvText]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getMealPlan()
+      .then((items) => {
+        if (active && Array.isArray(items)) setMealPlanItems(items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-match best recipe from Meal Plan & filename keywords
+  useEffect(() => {
+    if (userPickedRecipe || recipes.length === 0) return;
+    const stopWords = new Set(['combustion', 'cook', 'probe', 'data', 'csv', 'log', 'export', 'the', 'and', 'with']);
+    const tokens = filename
+      .toLowerCase()
+      .replace(/\.csv$/i, '')
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !stopWords.has(t) && !/^\d+$/.test(t));
+
+    const mealPlanIds = new Set(mealPlanItems.map((m) => m.recipe_id));
+    let bestId = recipes[0].id;
+    let bestScore = 0;
+    let bestReason: string | null = null;
+
+    for (const r of recipes) {
+      let score = 0;
+      const reasons: string[] = [];
+      const titleLower = r.title.toLowerCase();
+
+      if (mealPlanIds.has(r.id)) {
+        score += 5;
+        reasons.push('On Meal Plan');
+      }
+      const matchedTokens = tokens.filter((t) => titleLower.includes(t));
+      if (matchedTokens.length > 0) {
+        score += matchedTokens.length * 4;
+        reasons.push(`Matches "${matchedTokens.slice(0, 2).join(', ')}"`);
+      }
+      if (r.combustion_csv) {
+        score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = r.id;
+        bestReason = reasons.join(' · ') || 'Previous probe recipe';
+      }
+    }
+
+    if (bestScore > 0) {
+      setSelectedRecipeId(bestId);
+      setAutoMatchReason(bestReason);
+    }
+  }, [recipes, mealPlanItems, filename, userPickedRecipe]);
 
   const filteredRecipes = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -118,7 +179,18 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
         </div>
 
         <div style={{ display: 'grid', gap: '0.35rem' }}>
-          <label style={{ fontSize: '0.82rem', fontWeight: 600 }}>Select Recipe</label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600 }}>Select Recipe</label>
+            {autoMatchReason && (
+              <span
+                id="share-csv-auto-match-badge"
+                className="badge"
+                style={{ fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '0.25rem', background: 'rgba(16, 185, 129, 0.14)', color: 'var(--success, #10b981)' }}
+              >
+                <Sparkles size={11} /> {autoMatchReason}
+              </span>
+            )}
+          </div>
           <input
             type="search"
             className="input"
@@ -131,7 +203,11 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
             id="share-csv-recipe-select"
             className="input"
             value={selectedRecipeId}
-            onChange={(e) => setSelectedRecipeId(e.target.value)}
+            onChange={(e) => {
+              setSelectedRecipeId(e.target.value);
+              setUserPickedRecipe(true);
+              setAutoMatchReason(null);
+            }}
             size={Math.min(5, Math.max(2, filteredRecipes.length))}
             style={{ fontSize: '0.86rem' }}
           >
