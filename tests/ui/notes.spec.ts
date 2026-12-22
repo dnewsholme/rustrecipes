@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 
 test.describe('User Recipe Notes', () => {
   const userAEmail = `usera-notes-${Date.now()}@example.com`;

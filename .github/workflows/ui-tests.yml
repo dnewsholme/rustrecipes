@@ -93,6 +93,7 @@ jobs:
       run: npx playwright test --project=chromium --workers=1 --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}
       env:
         CI: true
+        PW_COVERAGE: "1"
         USE_BINARY: "1"
         BINARY_PATH: ./target/debug/recipemanager
         COOKIE_SECURE: "false"
@@ -102,9 +103,50 @@ jobs:
         ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
         SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
 
+    - name: Upload shard V8 coverage
+      if: always() && hashFiles('coverage-playwright/raw/*.json') != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: playwright-coverage-${{ matrix.shardIndex }}
+        path: coverage-playwright/raw/
+        retention-days: 7
+
     - uses: actions/upload-artifact@v4
       if: always()
       with:
         name: playwright-report-${{ matrix.shardIndex }}
         path: playwright-report/
+        retention-days: 30
+
+  coverage-report:
+    needs: test
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20
+
+    - name: Download shard V8 coverage
+      uses: actions/download-artifact@v4
+      with:
+        pattern: playwright-coverage-*
+        path: coverage-playwright/raw
+        merge-multiple: true
+
+    - name: Generate Playwright coverage report
+      run: node scripts/playwright-coverage-report.mjs
+
+    - name: Upload merged Playwright coverage report
+      if: always() && hashFiles('coverage-playwright/summary.md') != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: playwright-coverage-report
+        path: |
+          coverage-playwright/summary.md
+          coverage-playwright/summary.json
         retention-days: 30

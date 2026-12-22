@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 
 test.describe('Multi-User Isolation', () => {
   const userAEmail = `usera-${Date.now()}@example.com`;

@@ -1,7 +1,8 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 import { login } from './helpers';
 
 test.describe('Recent Features Coverage', () => {
+  test.describe.configure({ mode: 'serial' });
   test('Admin branding logo input and theme accent color swatches work', async ({ page }) => {
     await login(page);
     await page.goto('/admin');
@@ -103,5 +104,94 @@ test.describe('Recent Features Coverage', () => {
     page.once('dialog', (d) => d.accept());
     await page.getByRole('button', { name: 'Delete' }).click();
     await page.waitForURL('/', { timeout: 10000 });
+  });
+
+  test('Default recipe privacy preference sets #is_public unchecked on /new', async ({ page }) => {
+    await login(page);
+    await page.goto('/settings');
+
+    await page.getByRole('button', { name: 'Private', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Private', exact: true })).toHaveClass(/btn-primary/);
+
+    await page.goto('/new');
+    await expect(page.locator('#is_public')).toBeVisible();
+    await expect(page.locator('#is_public')).not.toBeChecked();
+
+    // Restore Public default so other specs remain unaffected
+    await page.goto('/settings');
+    await page.getByRole('button', { name: 'Public', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Public', exact: true })).toHaveClass(/btn-primary/);
+  });
+
+  test('AI Photo import exposes both camera capture and gallery upload options', async ({ page }) => {
+    await login(page);
+    await page.goto('/new');
+
+    await page.getByRole('button', { name: /Import/i }).first().click();
+    await page.getByRole('button', { name: /AI Photo/i }).click();
+
+    const cameraBtn = page.locator('#photo-import-camera-btn');
+    const uploadBtn = page.locator('#photo-import-upload-btn');
+    await expect(cameraBtn).toBeVisible();
+    await expect(uploadBtn).toBeVisible();
+    await expect(cameraBtn.locator('input[type="file"]')).toHaveAttribute('capture', 'environment');
+    await expect(uploadBtn.locator('input[type="file"]')).toHaveAttribute('accept', 'image/*');
+  });
+
+  test('Meal plan Recently Made refreshes immediately on tick and supports deletion', async ({ page }) => {
+    await login(page);
+    const title = `TEST-RecentCook-${Date.now()}`;
+    await page.goto('/new');
+    await page.fill('#title', title);
+    await page.fill('#ingredients', '1 egg');
+    await page.fill('#markdown', 'Fry for 2 minutes.');
+    await page.getByRole('button', { name: 'Save Recipe' }).click();
+    await page.waitForURL(/\/recipe\//, { timeout: 10000 });
+    const recipeId = page.url().split('/').pop() || '';
+
+    // Add to meal plan via API and open /meal-plan
+    await page.request.post('/api/v1/meal-plan', { data: { recipe_ids: [recipeId] } });
+    await page.goto('/meal-plan');
+
+    // Expand Recently Made section before ticking
+    await page.getByRole('heading', { name: /Recently Made/i }).click();
+
+    // Tick the recipe card as made (click the recipe title div which calls handleToggle)
+    const card = page.locator('.meal-plan-card').filter({ hasText: title });
+    await expect(card).toBeVisible();
+    await card.getByText(title).click();
+
+    // Entry should appear immediately without reload
+    const deleteCookBtn = page.getByRole('button', { name: `Delete ${title} from recently made` });
+    await expect(deleteCookBtn).toBeVisible({ timeout: 5000 });
+
+    // Delete from Recently Made
+    await deleteCookBtn.click();
+    await expect(deleteCookBtn).toHaveCount(0);
+
+    // Clean up meal plan and temporary recipe
+    await page.request.delete(`/api/v1/meal-plan/${encodeURIComponent(recipeId)}`);
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
+
+  test('Household members can save to meal plan without FK errors', async ({ page }) => {
+    await login(page);
+    const hhRes = await page.request.post('/api/v1/household', { data: { name: 'PW Test Household' } });
+    expect(hhRes.ok()).toBe(true);
+
+    try {
+      const mealName = `TEST-HH-Meal-${Date.now()}`;
+      const addRes = await page.request.post('/api/v1/meal-plan', {
+        data: { recipe_ids: [`manual:${mealName}`] },
+      });
+      expect(addRes.status()).toBe(204);
+
+      await page.goto('/meal-plan');
+      await expect(page.locator('.meal-plan-card').filter({ hasText: mealName })).toBeVisible();
+
+      await page.request.delete(`/api/v1/meal-plan/${encodeURIComponent(`manual:${mealName}`)}`);
+    } finally {
+      await page.request.post('/api/v1/household/leave');
+    }
   });
 });

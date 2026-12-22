@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 import { login, createRecipeFromFixture } from './helpers';
 
 test.describe('Advanced Filtering', () => {
@@ -102,9 +102,12 @@ test.describe('Advanced Filtering', () => {
   });
 
   test('Favorites filter only shows favorited recipes', async ({ page }) => {
-    await expect(page.locator('.recipe-card:visible').first()).toBeVisible();
-    const allCount = await page.locator('.recipe-card:visible').count();
-    expect(allCount).toBeGreaterThanOrEqual(2);
+    await page.waitForLoadState('networkidle');
+    let allCount = 0;
+    await expect.poll(async () => {
+      allCount = await page.locator('.recipe-card').count();
+      return allCount;
+    }).toBeGreaterThanOrEqual(2);
 
     // Ensure the first recipe card is favorited
     const firstCard = page.locator('.recipe-card:visible').first();

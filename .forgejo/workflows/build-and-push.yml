@@ -83,6 +83,38 @@ jobs:
             -d "$BODY" \
             "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" || true
 
+  ui-coverage:
+    name: Playwright UI Tests & Coverage
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Playwright UI tests & generate V8 coverage report
+        run: |
+          set -e
+          npm ci
+          npx playwright install --with-deps chromium
+          (cd frontend && npm ci && npm run build)
+          cargo build --bin recipemanager
+          mkdir -p data/recipes data/uploads
+          PW_EXIT=0
+          CI=true PW_COVERAGE=1 USE_BINARY=1 BINARY_PATH=./target/debug/recipemanager COOKIE_SECURE=false ADMIN_EMAIL=admin@example.com \
+            npx playwright test --project=chromium --workers=1 || PW_EXIT=$?
+          node scripts/playwright-coverage-report.mjs || true
+          exit "$PW_EXIT"
+
+      - name: Upload Playwright coverage report
+        if: always() && hashFiles('coverage-playwright/summary.md') != ''
+        uses: actions/upload-artifact@v3
+        with:
+          name: playwright-coverage-report
+          path: |
+            coverage-playwright/summary.md
+            coverage-playwright/summary.json
+          retention-days: 14
+
   security:
     name: Security & SAST Scans
     needs: test

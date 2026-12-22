@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 import * as path from 'path';
 
 test.describe('Combustion Data', () => {

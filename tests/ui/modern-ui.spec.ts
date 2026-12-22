@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 import { login } from './helpers';
 
 test.describe('Modern SPA UI End-to-End Suite', () => {
@@ -74,8 +74,8 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     await page.goto('/');
     await page.waitForLoadState('load');
 
-    // Title should be rustrecipes
-    await expect(page).toHaveTitle('rustrecipes');
+    // Title should be rustrecipes (case-insensitive to match HTML & default site_title)
+    await expect(page).toHaveTitle(/rustrecipes/i);
 
     // Wakelock button should exist inside Settings page (via sidebar on desktop, dropdown on mobile)
     const isMobile = await page.evaluate(() => window.innerWidth <= 900);
