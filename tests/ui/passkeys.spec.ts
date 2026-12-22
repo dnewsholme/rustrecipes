@@ -32,6 +32,7 @@ test.describe('Passkey (WebAuthn) Authentication', () => {
     await expect(page.locator('#profile-dropdown')).toBeVisible();
     await page.click('#user-settings-menu-btn');
     await expect(page).toHaveURL(/\/settings/);
+    await page.click('#settings-tab-security');
     await page.click('#manage-passkeys-btn');
     await expect(page.locator('#passkeys-modal')).toBeVisible();
     await expect(page.locator('#passkeys-list-container')).not.toContainText('Loading keys...');
@@ -80,6 +81,7 @@ test.describe('Passkey (WebAuthn) Authentication', () => {
     await expect(page.locator('#profile-dropdown')).toBeVisible();
     await page.click('#user-settings-menu-btn');
     await expect(page).toHaveURL(/\/settings/);
+    await page.click('#settings-tab-security');
     await page.click('#manage-passkeys-btn');
     await expect(page.locator('#passkeys-modal')).toBeVisible();
     

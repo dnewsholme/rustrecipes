@@ -101,7 +101,9 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     await page.click('#user-settings-menu-btn');
     await expect(page).toHaveURL(/\/settings/);
     await expect(page.locator('#user-settings-view')).toBeVisible();
+    await page.click('#settings-tab-household');
     await expect(page.locator('#household-settings-section')).toBeVisible();
+    await page.click('#settings-tab-security');
     await expect(page.locator('#manage-passkeys-btn')).toBeVisible();
     await expect(page.locator('#manage-api-tokens-btn')).toBeVisible();
 

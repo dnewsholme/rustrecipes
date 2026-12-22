@@ -32,9 +32,11 @@ test.describe('Additional UI Coverage', () => {
     await login(page);
     await page.goto('/settings');
 
+    await page.click('#settings-tab-security');
     await expect(page.locator('#mfa-settings-section')).toBeVisible();
     await expect(page.locator('#password-settings-section')).toBeVisible();
 
+    await page.click('#settings-tab-general');
     await page.locator('#default-unit-metric-btn').click();
     await expect(page.locator('#default-unit-metric-btn')).toHaveClass(/btn-primary/);
 

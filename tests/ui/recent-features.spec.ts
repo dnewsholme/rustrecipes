@@ -28,9 +28,11 @@ test.describe('Recent Features Coverage', () => {
     await login(page);
     await page.goto('/settings');
 
+    await page.click('#settings-tab-security');
     await expect(page.locator('#active-sessions-section')).toBeVisible();
     await expect(page.locator('#active-sessions-section')).toContainText('Current');
 
+    await page.click('#settings-tab-general');
     await page.getByRole('button', { name: 'Use Blue accent color' }).click();
     const blueAccent = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()

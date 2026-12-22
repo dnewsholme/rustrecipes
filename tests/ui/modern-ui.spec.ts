@@ -54,6 +54,7 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     await page.click('#profile-dropdown-btn');
     await page.click('#user-settings-menu-btn');
     await expect(page).toHaveURL(/\/settings/);
+    await page.click('#settings-tab-security');
     await expect(page.locator('#manage-passkeys-btn')).toBeVisible();
     await page.click('#manage-passkeys-btn');
     await expect(page.locator('#modern-passkeys-list')).toBeVisible();
