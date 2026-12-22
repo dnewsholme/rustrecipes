@@ -100,5 +100,14 @@
         }
       ]
     }
-  }
+  },
+  "file_handlers": [
+    {
+      "action": "./?opened_file=1",
+      "accept": {
+        "text/csv": [".csv"],
+        "text/comma-separated-values": [".csv"]
+      }
+    }
+  ]
 }

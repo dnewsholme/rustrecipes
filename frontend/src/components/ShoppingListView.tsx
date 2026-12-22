@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, CheckCircle2, Circle, Sparkles, ChevronLeft, Users } from 'lucide-react';
 import type { ShoppingListItem } from '../types';
 import { api } from '../api';
+import { queueOfflineShoppingList } from '../utils/pwa';
 
 const AISLE_ORDER = [
   'Produce',
@@ -284,7 +285,8 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
     try {
       await api.updateShoppingList(updated);
     } catch (err) {
-      console.error('Failed to persist shopping list', err);
+      queueOfflineShoppingList(updated);
+      console.warn('Offline: queued shopping list sync for later', err);
     }
   };
 

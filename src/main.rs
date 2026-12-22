@@ -29,6 +29,65 @@ pub(crate) fn set_runtime_log_level(level: &str) {
     }
 }
 
+/// Serves `/manifest.json` dynamically with site branding (custom title, accent color, and logo).
+async fn dynamic_manifest_json() -> impl IntoResponse {
+    let base_raw = std::fs::read_to_string("frontend/dist/manifest.json")
+        .or_else(|_| std::fs::read_to_string("frontend/public/manifest.json"))
+        .unwrap_or_else(|_| "{}".to_string());
+    let mut json: serde_json::Value =
+        serde_json::from_str(&base_raw).unwrap_or_else(|_| serde_json::json!({}));
+
+    if let Some(title) = storage::get_setting("site_title").filter(|s| !s.trim().is_empty()) {
+        json["name"] = serde_json::Value::String(title.clone());
+        json["short_name"] = serde_json::Value::String(title);
+    }
+    if let Some(accent) = storage::get_setting("site_accent_color").filter(|s| !s.trim().is_empty())
+    {
+        let hex = match accent.trim().to_ascii_lowercase().as_str() {
+            "emerald" => Some("#10b981"),
+            "teal" => Some("#14b8a6"),
+            "blue" => Some("#3b82f6"),
+            "violet" => Some("#8b5cf6"),
+            "rose" => Some("#f43f5e"),
+            "orange" => Some("#f97316"),
+            "amber" => Some("#f59e0b"),
+            other if other.starts_with('#') && (other.len() == 4 || other.len() == 7) => {
+                Some(accent.trim())
+            }
+            _ => None,
+        };
+        if let Some(c) = hex {
+            json["theme_color"] = serde_json::Value::String(c.to_string());
+        }
+    }
+    if let Some(logo) = storage::get_setting("site_logo_url").filter(|s| !s.trim().is_empty()) {
+        let icon_type = if logo.to_ascii_lowercase().ends_with(".svg") {
+            "image/svg+xml"
+        } else {
+            "image/png"
+        };
+        if let Some(icons) = json.get_mut("icons").and_then(|v| v.as_array_mut()) {
+            icons.insert(
+                0,
+                serde_json::json!({
+                    "src": logo,
+                    "sizes": "any",
+                    "type": icon_type,
+                    "purpose": "any"
+                }),
+            );
+        }
+    }
+
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        json.to_string(),
+    )
+}
+
 use askama::Template;
 use axum::{
     Form, Router,
@@ -2397,6 +2456,7 @@ async fn main() {
         );
 
     let public_routes = Router::new()
+        .route("/manifest.json", get(dynamic_manifest_json))
         .route("/", get(default_index))
         .route("/new", get(default_index))
         .route("/edit/{id}", get(default_index))

@@ -1,7 +1,25 @@
 // RustRecipes Service Worker for Mobile PWA
-const CACHE_NAME = 'rustrecipes-pwa-v5';
+const CACHE_NAME = 'rustrecipes-pwa-v6';
 const DATA_CACHE_NAME = 'rustrecipes-data-v1';
 const SHARED_CSV_CACHE = 'rustrecipes-shared-csv';
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      if (clients.length > 0) {
+        return clients[0].focus();
+      }
+      return self.clients.openWindow('./');
+    })
+  );
+});
 const PRECACHE_URLS = [
   './',
   './favicon.svg',

@@ -618,7 +618,20 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                   const full = `${window.location.origin}${res.url}`;
                   setShareUrl(full);
                   setShares((prev) => [res.share, ...prev]);
-                  if (navigator.clipboard?.writeText) {
+                  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                    await navigator
+                      .share({
+                        title: recipe.title,
+                        text: `Check out this recipe: ${recipe.title}`,
+                        url: full,
+                      })
+                      .then(() => setShareCopied(true))
+                      .catch(async () => {
+                        if (navigator.clipboard?.writeText) {
+                          await navigator.clipboard.writeText(full).then(() => setShareCopied(true)).catch(() => {});
+                        }
+                      });
+                  } else if (navigator.clipboard?.writeText) {
                     await navigator.clipboard.writeText(full).then(() => setShareCopied(true)).catch(() => { });
                   }
                 } catch (err: any) {

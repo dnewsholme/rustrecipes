@@ -8,6 +8,12 @@ import { ImportModal } from './components/ImportModal';
 import { TimerOverlay } from './components/TimerOverlay';
 import { ToastContainer } from './components/Toast';
 import { findRecipeAllergens } from './utils/allergens';
+import {
+  flushOfflineShoppingQueue,
+  requestTimerNotificationPermission,
+  showTimerNotification,
+  updateAppBadge,
+} from './utils/pwa';
 
 const RecipeDetail = lazy(() =>
   import('./components/RecipeDetail').then((m) => ({ default: m.RecipeDetail }))
@@ -164,6 +170,7 @@ export const App: React.FC = () => {
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [sharedImportUrl, setSharedImportUrl] = useState('');
   const [sharedCsv, setSharedCsv] = useState<{ filename: string; text: string } | null>(null);
+  const [pwaUpdateWorker, setPwaUpdateWorker] = useState<ServiceWorker | null>(null);
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -443,6 +450,54 @@ export const App: React.FC = () => {
     loadRecipes();
   }, [searchQuery, filterTab, auth.user?.id]);
 
+  // #1 Offline shopping sync, #3 PWA update banner, and #7 OS File Handler (launchQueue)
+  useEffect(() => {
+    const onOnline = () => {
+      flushOfflineShoppingQueue().then((synced) => {
+        if (synced) {
+          showToast('Offline shopping list changes synced!');
+        }
+      });
+    };
+    window.addEventListener('online', onOnline);
+    if (navigator.onLine) {
+      onOnline();
+    }
+
+    const onUpdate = (e: Event) => {
+      const worker = (e as CustomEvent<ServiceWorker>).detail;
+      if (worker) setPwaUpdateWorker(worker);
+    };
+    window.addEventListener('pwa-update-available', onUpdate);
+
+    // File Handling API: open .csv directly from OS Files app
+    const lq = (window as any).launchQueue;
+    if (lq && typeof lq.setConsumer === 'function') {
+      lq.setConsumer(async (launchParams: any) => {
+        if (!launchParams?.files?.length) return;
+        try {
+          const handle = launchParams.files[0];
+          const file: File = await handle.getFile();
+          const text = await file.text();
+          setSharedCsv({ filename: file.name || 'combustion.csv', text });
+        } catch {
+          // ignore
+        }
+      });
+    }
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pwa-update-available', onUpdate);
+    };
+  }, []);
+
+  // #4 Update home-screen App Icon Badge with active timers or unchecked shopping items
+  useEffect(() => {
+    const activeTimers = timers.filter((t) => t.isRunning && t.remainingSeconds > 0).length;
+    updateAppBadge(activeTimers > 0 ? activeTimers : shoppingListCount);
+  }, [timers, shoppingListCount]);
+
   // Timers countdown ticker
   useEffect(() => {
     const interval = setInterval(() => {
@@ -451,6 +506,7 @@ export const App: React.FC = () => {
           if (!t.isRunning || t.remainingSeconds <= 0) return t;
           const next = t.remainingSeconds - 1;
           if (next === 0) {
+            showTimerNotification(t.label);
             try {
               const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
               const osc = ctx.createOscillator();
@@ -469,6 +525,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleStartTimer = (label: string, minutes: number) => {
+    requestTimerNotificationPermission();
     const secs = Math.max(1, Math.round(minutes * 60));
     const newTimer: ActiveTimer = {
       id: Math.random().toString(36).substring(7),
@@ -1549,6 +1606,47 @@ export const App: React.FC = () => {
             }}
           />
         </Suspense>
+      )}
+
+      {/* #3 PWA Update Available Banner */}
+      {pwaUpdateWorker && (
+        <div
+          id="pwa-update-banner"
+          className="no-print"
+          style={{
+            position: 'fixed',
+            bottom: '1.25rem',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9998,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            padding: '0.6rem 1rem',
+            borderRadius: '999px',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--accent)',
+            boxShadow: 'var(--shadow-lg)',
+            fontSize: '0.85rem',
+          }}
+        >
+          <span>New version available</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            style={{ padding: '0.2rem 0.65rem', fontSize: '0.78rem' }}
+            onClick={() => {
+              navigator.serviceWorker?.addEventListener(
+                'controllerchange',
+                () => window.location.reload(),
+                { once: true }
+              );
+              pwaUpdateWorker.postMessage({ type: 'SKIP_WAITING' });
+            }}
+          >
+            Refresh
+          </button>
+        </div>
       )}
 
       {/* #5 Lightweight Toast Notification */}

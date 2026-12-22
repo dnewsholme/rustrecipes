@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye } from 'lucide-react';
+import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye, Mic, MicOff } from 'lucide-react';
 import type { Recipe } from '../types';
 import { extractDurations } from '../utils/durations';
 
@@ -14,6 +14,10 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceSupported] = useState(
+    () => typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)
+  );
 
   const steps = recipe.steps.length > 0 ? recipe.steps : [
     { step_number: 1, instruction: recipe.markdown || 'No directions specified.' }
@@ -49,6 +53,52 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [steps.length, onClose]);
+
+  // #5 Hands-free voice control (next step, previous step, start timer N minutes)
+  useEffect(() => {
+    if (!voiceEnabled || !voiceSupported) return;
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) return;
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = 'en-US';
+    rec.onresult = (event: any) => {
+      const last = event.results[event.results.length - 1];
+      const transcript = (last?.[0]?.transcript || '').trim().toLowerCase();
+      if (!transcript) return;
+      if (transcript.includes('next')) {
+        setCurrentStepIdx((i) => Math.min(steps.length - 1, i + 1));
+      } else if (transcript.includes('previous') || transcript.includes('back')) {
+        setCurrentStepIdx((i) => Math.max(0, i - 1));
+      } else {
+        const tm = transcript.match(/timer\s+(?:for\s+)?(\d+)\s*(?:min|minute|minutes)?/);
+        if (tm) {
+          const mins = parseInt(tm[1], 10);
+          if (mins > 0 && mins <= 720) {
+            onStartTimer(`${mins} min`, mins);
+          }
+        }
+      }
+    };
+    rec.onerror = () => {};
+    rec.onend = () => {
+      if (voiceEnabled) {
+        try {
+          rec.start();
+        } catch {}
+      }
+    };
+    try {
+      rec.start();
+    } catch {}
+    return () => {
+      try {
+        rec.onend = null;
+        rec.stop();
+      } catch {}
+    };
+  }, [voiceEnabled, voiceSupported, steps.length, onStartTimer]);
 
   const currentStep = steps[currentStepIdx];
 
@@ -170,6 +220,19 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
             <Eye size={14} />
             <span>Screen Wake Lock Active</span>
           </div>
+          {voiceSupported && (
+            <button
+              type="button"
+              id="cook-mode-voice-btn"
+              className={`btn btn-sm ${voiceEnabled ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setVoiceEnabled((v) => !v)}
+              title='Voice commands: "next step", "previous step", "timer 5 minutes"'
+              style={{ fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
+            >
+              {voiceEnabled ? <Mic size={14} /> : <MicOff size={14} />}
+              <span>{voiceEnabled ? 'Listening' : 'Voice'}</span>
+            </button>
+          )}
         </div>
 
         <button onClick={onClose} className="btn btn-secondary btn-sm" style={{ padding: '0.5rem 1rem' }}>
