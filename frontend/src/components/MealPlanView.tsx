@@ -114,10 +114,14 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
     }
   };
 
+  const loadRecentCooks = () => {
+    api.getRecentCookLogs(20).then((res) => setRecentCooks(res.entries || [])).catch(() => {});
+  };
+
   useEffect(() => {
     loadMeals();
     api.getHousehold().then((res) => setHousehold(res.household)).catch(() => {});
-    api.getRecentCookLogs(20).then((res) => setRecentCooks(res.entries || [])).catch(() => {});
+    loadRecentCooks();
   }, []);
 
   const handleManualMealChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -165,6 +169,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
     setMeals(updated);
     try {
       await api.toggleMealPlan(recipeId);
+      loadRecentCooks();
       onMealsChange?.();
     } catch (err) {
       console.error('Failed to toggle meal item', err);
@@ -887,9 +892,28 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
                       </div>
                     )}
                   </div>
-                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', flexShrink: 0 }}>
-                    {new Date(entry.made_at * 1000).toLocaleDateString()}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                      {new Date(entry.made_at * 1000).toLocaleDateString()}
+                    </span>
+                    <button
+                      type="button"
+                      title="Delete from recently made"
+                      aria-label={`Delete ${entry.recipe_title} from recently made`}
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: 'var(--danger)', padding: '0.25rem' }}
+                      onClick={async () => {
+                        try {
+                          await api.deleteCookLog(entry.recipe_id, entry.id);
+                          setRecentCooks((prev) => prev.filter((x) => x.id !== entry.id));
+                        } catch (err) {
+                          console.error('Failed to delete cook log entry', err);
+                        }
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
