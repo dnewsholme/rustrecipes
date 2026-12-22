@@ -651,6 +651,20 @@ export const api = {
     return res.logs || [];
   },
 
+  async clearAdminJobLogs(id: string): Promise<{ job_id: string; removed: number }> {
+    return request<{ job_id: string; removed: number }>(
+      `/admin/jobs/${encodeURIComponent(id)}/logs`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async resetAdminJobProcessed(id: string): Promise<{ job_id: string; cleared: number }> {
+    return request<{ job_id: string; cleared: number }>(
+      `/admin/jobs/${encodeURIComponent(id)}/reset`,
+      { method: 'POST' }
+    );
+  },
+
   // #1 Connected OAuth Apps
   async getAdminOAuthClients(): Promise<{ clients: any[] }> {
     return request<{ clients: any[] }>('/admin/oauth/clients');

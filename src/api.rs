@@ -153,7 +153,11 @@ pub fn router(_state: AppState) -> Router<AppState> {
             axum::routing::put(admin_update_job).post(admin_update_job),
         )
         .route("/admin/jobs/{id}/run", post(admin_run_job))
-        .route("/admin/jobs/{id}/logs", get(admin_get_job_logs))
+        .route(
+            "/admin/jobs/{id}/logs",
+            get(admin_get_job_logs).delete(admin_clear_job_logs),
+        )
+        .route("/admin/jobs/{id}/reset", post(admin_reset_job_processed))
         .route("/admin/oauth/clients", get(admin_list_oauth_clients))
         .route(
             "/admin/oauth/clients/{id}",
@@ -570,6 +574,8 @@ struct RecipeSummary {
     last_made_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     avg_rating: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ingredients: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -705,6 +711,7 @@ async fn list_recipes(
                 cook_count: cook.map(|c| c.cook_count).unwrap_or(0),
                 last_made_at: cook.map(|c| c.last_made_at),
                 avg_rating: cook.and_then(|c| c.avg_rating),
+                ingredients: r.ingredients,
             }
         })
         .collect();
@@ -2507,10 +2514,15 @@ pub async fn admin_run_job(
         return Err(ApiError::Forbidden);
     }
     let job_id = id.clone();
-    let actor = user.id.clone();
-    let updated = blocking(move || crate::jobs::run_job_now(&job_id, &actor))
-        .await?
-        .map_err(ApiError::BadRequest)?;
+    let user_id = user.id.clone();
+    let updated = blocking(move || {
+        let actor = storage::find_user_by_id(&user_id)
+            .map(|u| u.email)
+            .unwrap_or(user_id);
+        crate::jobs::run_job_now(&job_id, &actor)
+    })
+    .await?
+    .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!(updated)))
 }
 
@@ -2533,6 +2545,50 @@ pub async fn admin_get_job_logs(
         .await?
         .map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!({ "job_id": id, "logs": logs })))
+}
+
+pub async fn admin_clear_job_logs(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let job_id = id.clone();
+    let removed = blocking(move || crate::jobs::clear_job_logs(&job_id))
+        .await?
+        .map_err(ApiError::BadRequest)?;
+    record_audit(
+        &user,
+        "job.logs.clear",
+        format!("Cleared {removed} log entries for scheduled job {id}"),
+    )
+    .await;
+    Ok(Json(
+        serde_json::json!({ "job_id": id, "removed": removed }),
+    ))
+}
+
+pub async fn admin_reset_job_processed(
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let job_id = id.clone();
+    let cleared = blocking(move || crate::jobs::reset_job_processed(&job_id))
+        .await?
+        .map_err(ApiError::BadRequest)?;
+    record_audit(
+        &user,
+        "job.queue.reset",
+        format!("Reset {cleared} processed recipe entries for scheduled job {id}"),
+    )
+    .await;
+    Ok(Json(
+        serde_json::json!({ "job_id": id, "cleared": cleared }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -6537,6 +6593,7 @@ mod tests {
         assert_eq!(run_res.status(), StatusCode::OK);
         let run_body = json_body(run_res).await;
         assert_eq!(run_body["last_status"], "ok");
+        assert!(run_body["last_duration_ms"].as_i64().is_some());
 
         // Fetch logs for the job run
         let logs_req = Request::builder()
@@ -6552,6 +6609,27 @@ mod tests {
         let logs = logs_body["logs"].as_array().expect("logs array");
         assert!(!logs.is_empty());
         assert_eq!(logs[0]["status"], "ok");
+        assert!(logs[0]["trigger"].as_str().unwrap().contains('@'));
+
+        // Clear logs for the job
+        let clear_req = Request::builder()
+            .method("DELETE")
+            .uri("/admin/jobs/sqlite_backup/logs")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let clear_res = app.clone().oneshot(clear_req).await.unwrap();
+        assert_eq!(clear_res.status(), StatusCode::OK);
+
+        // Reset processed queue for recipe_nutrition_backfill
+        let reset_q_req = Request::builder()
+            .method("POST")
+            .uri("/admin/jobs/recipe_nutrition_backfill/reset")
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let reset_q_res = app.clone().oneshot(reset_q_req).await.unwrap();
+        assert_eq!(reset_q_res.status(), StatusCode::OK);
         assert!(
             logs[0]["summary"]
                 .as_str()

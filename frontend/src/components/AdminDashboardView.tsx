@@ -152,6 +152,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [expandedJobLogs, setExpandedJobLogs] = useState<Record<string, boolean>>({});
   const [jobLogs, setJobLogs] = useState<Record<string, ScheduledJobLogEntry[]>>({});
   const [loadingJobLogs, setLoadingJobLogs] = useState<Record<string, boolean>>({});
+  const [jobLogsErrorsOnly, setJobLogsErrorsOnly] = useState<Record<string, boolean>>({});
 
   const loadJobLogs = useCallback(async (jobId: string) => {
     setLoadingJobLogs((prev) => ({ ...prev, [jobId]: true }));
@@ -2494,9 +2495,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
                       </strong>
                     </div>
-                    {jobDurations[job.id] != null && (
+                    {(jobDurations[job.id] ?? job.last_duration_ms) != null && (
                       <div style={{ color: 'var(--success, #10b981)' }}>
-                        Last manual run: <strong>{jobDurations[job.id]}ms</strong>
+                        Last duration: <strong>{jobDurations[job.id] ?? job.last_duration_ms}ms</strong>
                       </div>
                     )}
                   </div>
@@ -2566,9 +2567,40 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     >
                       <Save size={14} /> Save Interval
                     </button>
+
+                    {(job.id === 'recipe_entity_cleanup' ||
+                      job.id === 'recipe_intro_cleanup' ||
+                      job.id === 'recipe_nutrition_backfill') && (
+                      <button
+                        type="button"
+                        id={`reset-job-${job.id}-btn`}
+                        className="btn btn-secondary btn-sm"
+                        disabled={savingJobId === job.id}
+                        title="Clear the processed-recipes queue so the next run re-scans all recipes"
+                        onClick={async () => {
+                          setSavingJobId(job.id);
+                          try {
+                            const res = await api.resetAdminJobProcessed(job.id);
+                            showNotice('ok', `Reset ${res.cleared} processed recipe(s) for "${job.name}".`);
+                          } catch (err: any) {
+                            showNotice('err', err.message || 'Failed to reset job queue');
+                          } finally {
+                            setSavingJobId(null);
+                          }
+                        }}
+                      >
+                        <RotateCcw size={14} /> Reset Queue
+                      </button>
+                    )}
                   </div>
 
-                  {expandedJobLogs[job.id] && (
+                  {expandedJobLogs[job.id] && (() => {
+                    const allEntries = jobLogs[job.id] || [];
+                    const errorsOnly = !!jobLogsErrorsOnly[job.id];
+                    const displayedEntries = errorsOnly
+                      ? allEntries.filter((e) => e.status !== 'ok')
+                      : allEntries;
+                    return (
                     <div
                       id={`job-logs-panel-${job.id}`}
                       style={{
@@ -2578,30 +2610,64 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         gap: '0.5rem',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                         <strong style={{ fontSize: '0.86rem', color: 'var(--text-primary)' }}>
-                          Run History Logs ({(jobLogs[job.id] || []).length})
+                          Run History Logs ({displayedEntries.length}{errorsOnly ? ` / ${allEntries.length}` : ''})
                         </strong>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={!!loadingJobLogs[job.id]}
-                          onClick={() => loadJobLogs(job.id)}
-                          style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem' }}
-                        >
-                          <RefreshCw size={12} /> {loadingJobLogs[job.id] ? 'Loading...' : 'Refresh'}
-                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              id={`job-logs-errors-only-${job.id}`}
+                              checked={errorsOnly}
+                              onChange={(e) =>
+                                setJobLogsErrorsOnly((prev) => ({ ...prev, [job.id]: e.target.checked }))
+                              }
+                            />
+                            Errors only
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={!!loadingJobLogs[job.id]}
+                            onClick={() => loadJobLogs(job.id)}
+                            style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem' }}
+                          >
+                            <RefreshCw size={12} /> {loadingJobLogs[job.id] ? 'Loading...' : 'Refresh'}
+                          </button>
+                          <button
+                            type="button"
+                            id={`clear-job-logs-${job.id}-btn`}
+                            className="btn btn-secondary btn-sm"
+                            disabled={!!loadingJobLogs[job.id] || allEntries.length === 0}
+                            onClick={async () => {
+                              try {
+                                const res = await api.clearAdminJobLogs(job.id);
+                                setJobLogs((prev) => ({ ...prev, [job.id]: [] }));
+                                showNotice('ok', `Cleared ${res.removed} log entr${res.removed === 1 ? 'y' : 'ies'}.`);
+                                loadJobs();
+                              } catch (err: any) {
+                                showNotice('err', err.message || 'Failed to clear logs');
+                              }
+                            }}
+                            style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem' }}
+                          >
+                            <Trash2 size={12} /> Clear
+                          </button>
+                        </div>
                       </div>
 
-                      {loadingJobLogs[job.id] && !(jobLogs[job.id] || []).length ? (
+                      {loadingJobLogs[job.id] && !allEntries.length ? (
                         <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>Loading logs...</div>
-                      ) : (jobLogs[job.id] || []).length === 0 ? (
+                      ) : displayedEntries.length === 0 ? (
                         <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                          No run logs recorded yet. Run the job to capture execution logs.
+                          {errorsOnly
+                            ? 'No error logs recorded for this job.'
+                            : 'No run logs recorded yet. Run the job to capture execution logs.'}
                         </div>
                       ) : (
                         <div style={{ display: 'grid', gap: '0.45rem', maxHeight: '320px', overflowY: 'auto' }}>
-                          {(jobLogs[job.id] || []).map((entry) => (
+                          {displayedEntries.map((entry) => (
                             <div
                               key={entry.id}
                               style={{
@@ -2661,7 +2727,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         </div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               ))
             )}

@@ -178,6 +178,7 @@ pub struct ConvertedRecipe {
     pub leaven_amount: Option<f64>,
     pub total_flour: f64,
     pub total_water: f64,
+    pub nutrition: Option<crate::models::NutritionInfo>,
 }
 
 pub struct RecipeTotals {
@@ -506,6 +507,7 @@ pub fn convert_recipe(
         is_public: recipe.is_public,
         owner_id: recipe.owner_id,
         owner_email: recipe.owner_email,
+        nutrition: recipe.nutrition,
         is_owner: false,
         leaven_type: if detected_starter > 0.0 {
             Some("starter".to_string())

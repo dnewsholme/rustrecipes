@@ -1117,6 +1117,7 @@ export const App: React.FC = () => {
                       canFavorite={!!auth.user}
                       isSelected={selectedRecipeIds.has(recipe.id)}
                       onToggleSelect={handleToggleRecipeSelection}
+                      allergens={prefs.allergens}
                     />
                   ))}
                 </div>

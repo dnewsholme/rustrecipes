@@ -21,6 +21,7 @@ import {
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
 import { showToast } from './Toast';
+import { findRecipeAllergens } from '../utils/allergens';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
 );
@@ -491,29 +492,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       ? recipe.youtube_id
       : null);
 
-  const allergenMatches = (() => {
-    const terms = (allergens || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (terms.length === 0) return [] as { allergen: string; ingredients: string[] }[];
-
-    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const results: { allergen: string; ingredients: string[] }[] = [];
-
-    for (const term of terms) {
-      const re = new RegExp(`\\b${escapeRegex(term)}(?:s|es)?\\b`, 'i');
-      const matchedIngredients = (recipe.ingredients || []).filter((ing) => re.test(ing));
-      const inMeta =
-        re.test(recipe.title || '') ||
-        re.test(recipe.description || '') ||
-        (recipe.tags || []).some((t) => re.test(t));
-      if (matchedIngredients.length > 0 || inMeta) {
-        results.push({ allergen: term, ingredients: matchedIngredients });
-      }
-    }
-    return results;
-  })();
+  const allergenMatches = findRecipeAllergens(recipe, allergens);
 
   return (
     <div className="recipe-content" style={{ display: 'flex', flexDirection: 'column', gap: '2rem', animation: 'fadeIn 0.2s ease-out' }}>
@@ -539,11 +518,21 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             </strong>
             <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
               {allergenMatches
-                .map((m) =>
-                  m.ingredients.length > 0
-                    ? `${m.allergen}: ${m.ingredients.slice(0, 3).join('; ')}${m.ingredients.length > 3 ? ` (+${m.ingredients.length - 3} more)` : ''}`
-                    : `${m.allergen} (mentioned in recipe title, description, or tags)`
-                )
+                .map((m) => {
+                  const parts: string[] = [];
+                  if (m.ingredients.length > 0) {
+                    parts.push(
+                      `${m.allergen}: ${m.ingredients.slice(0, 3).join('; ')}${m.ingredients.length > 3 ? ` (+${m.ingredients.length - 3} more)` : ''}`
+                    );
+                  } else if (m.inDirections) {
+                    parts.push(
+                      `${m.allergen} (in directions${m.matchedTerms.length ? `: ${m.matchedTerms.slice(0, 3).join(', ')}` : ''})`
+                    );
+                  } else {
+                    parts.push(`${m.allergen} (in title, description, or tags)`);
+                  }
+                  return parts.join(', ');
+                })
                 .join(' • ')}
             </div>
           </div>
@@ -739,6 +728,25 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           {recipe.nutrition.fiber_g != null && <span>Fiber {Math.round(recipe.nutrition.fiber_g)}g</span>}
           {recipe.nutrition.sugar_g != null && <span>Sugar {Math.round(recipe.nutrition.sugar_g)}g</span>}
           {recipe.nutrition.sodium_mg != null && <span>Sodium {Math.round(recipe.nutrition.sodium_mg)}mg</span>}
+          {(() => {
+            const pCal = (recipe.nutrition.protein_g ?? 0) * 4;
+            const cCal = (recipe.nutrition.carbs_g ?? 0) * 4;
+            const fCal = (recipe.nutrition.fat_g ?? 0) * 9;
+            const totalMacroCal = pCal + cCal + fCal;
+            if (totalMacroCal <= 0) return null;
+            return (
+              <span
+                id="recipe-macro-split"
+                style={{
+                  marginLeft: 'auto',
+                  fontSize: '0.76rem',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Macros: P {Math.round((pCal / totalMacroCal) * 100)}% · C {Math.round((cCal / totalMacroCal) * 100)}% · F {Math.round((fCal / totalMacroCal) * 100)}%
+              </span>
+            );
+          })()}
         </div>
       )}
       {showCollections && auth.user && (

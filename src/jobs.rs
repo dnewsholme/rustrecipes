@@ -50,6 +50,7 @@ pub struct ScheduledJobView {
     pub next_run_epoch: Option<u64>,
     pub last_status: Option<String>,
     pub last_error: Option<String>,
+    pub last_duration_ms: Option<i64>,
 }
 
 struct JobMeta {
@@ -158,6 +159,7 @@ pub fn get_job_view(id: &str) -> Option<ScheduledJobView> {
     let last_status = storage::get_setting(&format!("job_{id}_last_status"));
     let last_error =
         storage::get_setting(&format!("job_{id}_last_error")).filter(|s| !s.is_empty());
+    let last_duration_ms = storage::get_latest_job_log(id).map(|l| l.duration_ms);
 
     Some(ScheduledJobView {
         id: meta.id.to_string(),
@@ -169,6 +171,7 @@ pub fn get_job_view(id: &str) -> Option<ScheduledJobView> {
         next_run_epoch,
         last_status,
         last_error,
+        last_duration_ms,
     })
 }
 
@@ -215,6 +218,27 @@ pub fn list_job_logs(id: &str, limit: usize) -> Result<Vec<storage::ScheduledJob
         return Err(format!("Unknown job: {id}"));
     }
     Ok(storage::list_job_logs(id, limit))
+}
+
+pub fn clear_job_logs(id: &str) -> Result<usize, String> {
+    if job_meta(id).is_none() {
+        return Err(format!("Unknown job: {id}"));
+    }
+    storage::clear_job_logs(id).map_err(|e| format!("Failed to clear logs: {e}"))
+}
+
+pub fn reset_job_processed(id: &str) -> Result<usize, String> {
+    let table = match id {
+        JOB_RECIPE_ENTITY_CLEANUP => "recipe_cleanup_processed",
+        JOB_RECIPE_INTRO_CLEANUP => "recipe_intro_cleanup_processed",
+        JOB_RECIPE_NUTRITION_BACKFILL => "recipe_nutrition_processed",
+        _ => {
+            return Err(format!(
+                "Job '{id}' does not maintain a processed-recipes queue"
+            ));
+        }
+    };
+    storage::reset_processed_table(table).map_err(|e| format!("Failed to reset job queue: {e}"))
 }
 
 pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
@@ -292,8 +316,13 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                         s.scanned, s.already_present
                     )
                 } else {
+                    let rem = if s.remaining > 0 {
+                        format!(", {} queued for next run", s.remaining)
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "Scanned {} unprocessed recipe(s): estimated {}, already present {}, no ingredients {}, failed {}",
+                        "Scanned {} unprocessed recipe(s): estimated {}, already present {}, no ingredients {}, failed {}{rem}",
                         s.scanned, s.estimated, s.already_present, s.skipped_no_ingredients, s.failed
                     )
                 };
@@ -445,6 +474,17 @@ pub fn spawn_scheduler() {
                 && job.enabled
             {
                 let _ = run_job_now(JOB_RECIPE_ENTITY_CLEANUP, "scheduler");
+            }
+        })
+        .await;
+
+        // Run recipe intro cleanup once on first startup for existing unprocessed recipes
+        let _ = tokio::task::spawn_blocking(|| {
+            if storage::get_setting("job_recipe_intro_cleanup_last_run").is_none()
+                && let Some(job) = get_job_view(JOB_RECIPE_INTRO_CLEANUP)
+                && job.enabled
+            {
+                let _ = run_job_now(JOB_RECIPE_INTRO_CLEANUP, "scheduler");
             }
         })
         .await;

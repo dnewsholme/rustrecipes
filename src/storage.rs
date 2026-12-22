@@ -2030,6 +2030,9 @@ pub struct ExpiredCleanupSummary {
     pub recipe_shares: usize,
 }
 
+const NUTRITION_BACKFILL_BATCH_SIZE: usize = 20;
+const NUTRITION_BACKFILL_DELAY_MS: u64 = 500;
+
 #[derive(Debug, Clone, Default)]
 pub struct NutritionBackfillSummary {
     pub scanned: usize,
@@ -2037,6 +2040,7 @@ pub struct NutritionBackfillSummary {
     pub already_present: usize,
     pub skipped_no_ingredients: usize,
     pub skipped_no_api_key: bool,
+    pub remaining: usize,
     pub failed: usize,
     pub details: Vec<String>,
 }
@@ -2090,6 +2094,8 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
         }
     };
 
+    let mut gemini_calls_this_run = 0usize;
+
     for (id, nutrition_json) in rows {
         let has_existing_nutrition = nutrition_json
             .as_deref()
@@ -2107,6 +2113,11 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
         }
 
         if !has_key {
+            continue;
+        }
+
+        if gemini_calls_this_run >= NUTRITION_BACKFILL_BATCH_SIZE {
+            summary.remaining += 1;
             continue;
         }
 
@@ -2129,6 +2140,13 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
         let Some(ref runtime) = rt else {
             continue;
         };
+
+        if gemini_calls_this_run > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(
+                NUTRITION_BACKFILL_DELAY_MS,
+            ));
+        }
+        gemini_calls_this_run += 1;
 
         match runtime.block_on(crate::importer::estimate_nutrition_with_gemini(
             &recipe.title,
@@ -2199,9 +2217,34 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
             &mut summary.details,
             "Gemini API key not configured; remaining recipes without nutrition were not estimated.".to_string(),
         );
+    } else if summary.remaining > 0 {
+        push_detail_line(
+            &mut summary.details,
+            format!(
+                "Batch cap ({NUTRITION_BACKFILL_BATCH_SIZE}) reached; {} recipe(s) left queued for next run.",
+                summary.remaining
+            ),
+        );
     }
 
     Ok(summary)
+}
+
+pub fn reset_processed_table(table: &str) -> Result<usize, std::io::Error> {
+    let sql = match table {
+        "recipe_cleanup_processed" => "DELETE FROM recipe_cleanup_processed",
+        "recipe_intro_cleanup_processed" => "DELETE FROM recipe_intro_cleanup_processed",
+        "recipe_nutrition_processed" => "DELETE FROM recipe_nutrition_processed",
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Unsupported processed table: {table}"),
+            ));
+        }
+    };
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute(sql, [])
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
 pub fn cleanup_expired_tokens_and_shares() -> Result<ExpiredCleanupSummary, std::io::Error> {
@@ -5424,6 +5467,19 @@ pub fn list_job_logs(job_id: &str, limit: usize) -> Vec<ScheduledJobLogEntry> {
         Ok(iter) => iter.flatten().collect(),
         Err(_) => Vec::new(),
     }
+}
+
+pub fn get_latest_job_log(job_id: &str) -> Option<ScheduledJobLogEntry> {
+    list_job_logs(job_id, 1).into_iter().next()
+}
+
+pub fn clear_job_logs(job_id: &str) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    conn.execute(
+        "DELETE FROM scheduled_job_logs WHERE job_id = ?1",
+        rusqlite::params![job_id],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

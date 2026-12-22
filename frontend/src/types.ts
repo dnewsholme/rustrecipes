@@ -176,6 +176,7 @@ export interface ScheduledJob {
   next_run_epoch?: number | null;
   last_status?: string | null;
   last_error?: string | null;
+  last_duration_ms?: number | null;
 }
 
 export interface ScheduledJobLogEntry {

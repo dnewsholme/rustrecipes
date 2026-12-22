@@ -1,7 +1,8 @@
 import React from 'react';
-import { Star, Clock, Utensils, Users } from 'lucide-react';
+import { Star, Clock, Utensils, Users, AlertTriangle } from 'lucide-react';
 import type { Recipe } from '../types';
 import { resolveMediaUrl, resolveThumbUrl, getAppBase } from '../api';
+import { findRecipeAllergens } from '../utils/allergens';
 
 interface RecipeCardProps {
   recipe: Recipe;
@@ -10,6 +11,7 @@ interface RecipeCardProps {
   canFavorite?: boolean;
   isSelected?: boolean;
   onToggleSelect?: (id: string) => void;
+  allergens?: string;
 }
 
 export const RecipeCard: React.FC<RecipeCardProps> = React.memo(({
@@ -19,6 +21,7 @@ export const RecipeCard: React.FC<RecipeCardProps> = React.memo(({
   canFavorite = false,
   isSelected = false,
   onToggleSelect,
+  allergens = '',
 }) => {
   const [showAllTags, setShowAllTags] = React.useState(false);
   const [imgError, setImgError] = React.useState(false);
@@ -34,6 +37,7 @@ export const RecipeCard: React.FC<RecipeCardProps> = React.memo(({
   if (recipe.has_combustion || recipe.combustion_csv) cardTags.push('has-combustion');
   if (recipe.favorite) cardTags.push('is-favorite');
   const tagsString = cardTags.join(',');
+  const allergenMatches = findRecipeAllergens(recipe, allergens);
 
   return (
     <div
@@ -125,6 +129,32 @@ export const RecipeCard: React.FC<RecipeCardProps> = React.memo(({
           >
             <Star size={18} fill={recipe.favorite ? '#f59e0b' : 'transparent'} />
           </button>
+        )}
+
+        {/* Allergen warning badge */}
+        {allergenMatches.length > 0 && (
+          <div
+            className="recipe-allergen-badge"
+            title={`Allergen warning: ${allergenMatches.map((m) => m.allergen).join(', ')}`}
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              left: 10,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.3rem',
+              padding: '0.2rem 0.55rem',
+              borderRadius: '999px',
+              background: 'rgba(185, 28, 28, 0.92)',
+              color: '#fff',
+              fontSize: '0.72rem',
+              fontWeight: 600,
+              zIndex: 6,
+            }}
+          >
+            <AlertTriangle size={12} />
+            <span>{allergenMatches.map((m) => m.allergen).join(', ')}</span>
+          </div>
         )}
       </div>
 
