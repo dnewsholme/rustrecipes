@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2 } from 'lucide-react';
+import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -18,6 +18,12 @@ import {
   COMBUSTION_PRODUCT_PROBE,
   COMBUSTION_PROBE_STATUS_CHAR_UUID,
   COMBUSTION_SERVICE_UUID,
+  COMBUSTION_UART_RX_CHAR_UUID,
+  COMBUSTION_UART_SERVICE_UUID,
+  SAFECOOK_SIMPLIFIED_PRODUCTS,
+  buildConfigureFoodSafeCommand,
+  buildResetFoodSafeCommand,
+  buildSetPredictionCommand,
   bytesToHex,
   decodeCombustionStatusPayload,
   formatPredictionDuration,
@@ -65,6 +71,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [rememberedDevice, setRememberedDevice] = useState<any | null>(null);
   const [includeMeatNet, setIncludeMeatNet] = useState(false);
   const [lastRssi, setLastRssi] = useState<number | null>(null);
+  const [showProbeSettings, setShowProbeSettings] = useState(false);
+  const [predictionMode, setPredictionMode] = useState<0 | 1 | 2>(1);
+  const [safeCookProduct, setSafeCookProduct] = useState<number>(2);
+  const [sendingConfig, setSendingConfig] = useState(false);
+  const [configStatus, setConfigStatus] = useState<string | null>(null);
 
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
@@ -487,7 +498,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             { services: [COMBUSTION_SERVICE_UUID] },
             { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
           ],
-          optionalServices: [COMBUSTION_SERVICE_UUID],
+          optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
         });
       } else {
         try {
@@ -503,7 +514,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 ],
               },
             ],
-            optionalServices: [COMBUSTION_SERVICE_UUID],
+            optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
           });
         } catch (filterErr: any) {
           // If user cancelled or browser rejected dataPrefix filter, surface cancel or fall back gracefully
@@ -516,7 +527,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               { services: [COMBUSTION_SERVICE_UUID] },
               { manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] },
             ],
-            optionalServices: [COMBUSTION_SERVICE_UUID],
+            optionalServices: [COMBUSTION_SERVICE_UUID, COMBUSTION_UART_SERVICE_UUID],
           });
         }
       }
@@ -531,6 +542,27 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setStatus(null);
       cleanupBle();
       setSource('idle');
+    }
+  };
+
+  const sendUartCommand = async (frame: Uint8Array, successLabel: string) => {
+    setConfigStatus(null);
+    setError(null);
+    const server = bleDeviceRef.current?.gatt;
+    if (!server || !server.connected) {
+      setError('Connect directly to the probe via Bluetooth to send device settings.');
+      return;
+    }
+    setSendingConfig(true);
+    try {
+      const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
+      const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
+      await rxChar.writeValue(frame);
+      setConfigStatus(successLabel);
+    } catch (err: any) {
+      setError(`Failed to send command: ${err?.message || err}`);
+    } finally {
+      setSendingConfig(false);
     }
   };
 
@@ -692,10 +724,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     return { data: { labels, datasets }, options };
   }, [samples, targetC, tempUnit, showAllSensors]);
 
-  const relaySnippet = `curl -X POST "${window.location.origin}${document.querySelector('meta[name="app-base"]')?.getAttribute('content') || ''}/api/v1/combustion/live" \\
-  -H "Authorization: Bearer YOUR_API_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -d '{"probe_id":"meatnet-1","recipe_id":"${recipeId}","core_c":51.2,"surface_c":72.4,"ambient_c":125.0}'`;
+  const relayBaseUrl = `${window.location.origin}${document.querySelector('meta[name="app-base"]')?.getAttribute('content') || ''}`;
+  const relaySnippet = [
+    `POST ${relayBaseUrl}/api/v1/combustion/live`,
+    'Headers: Content-Type: application/json, Authorization: Bearer <api-token>',
+    `Body: {"probe_id":"meatnet-1","recipe_id":"${recipeId}","core_c":51.2,"surface_c":72.4,"ambient_c":125.0}`,
+  ].join('\n');
 
   const isBleMode = source === 'ble' || source === 'ble-adv';
 
@@ -796,6 +830,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               </button>
             </>
           )}
+          <button
+            type="button"
+            id="probe-settings-toggle-btn"
+            className={`btn btn-sm ${showProbeSettings ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setShowProbeSettings((v) => !v)}
+            title="Configure target temperature, prediction mode, and SafeCook on the probe"
+            style={{ fontSize: '0.75rem' }}
+          >
+            <SlidersHorizontal size={13} /> Settings
+          </button>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -959,6 +1003,112 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           >
             <Trash2 size={14} /> Discard
           </button>
+        </div>
+      )}
+
+      {showProbeSettings && (
+        <div
+          id="probe-settings-panel"
+          style={{
+            background: 'var(--bg-input)',
+            padding: '0.75rem 0.85rem',
+            borderRadius: 10,
+            display: 'grid',
+            gap: '0.65rem',
+            fontSize: '0.8rem',
+          }}
+        >
+          <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
+            Probe Device Configuration (Bluetooth UART)
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <span>Target (°{tempUnit.toUpperCase()})</span>
+              <input
+                type="number"
+                className="input"
+                placeholder={tempUnit === 'f' ? '129' : '54'}
+                value={targetInput}
+                onChange={(e) => {
+                  setTargetInput(e.target.value);
+                  setAlertFired(false);
+                }}
+                style={{ width: 80, padding: '0.2rem 0.4rem', fontSize: '0.82rem' }}
+              />
+            </label>
+            <select
+              className="input"
+              value={predictionMode}
+              onChange={(e) => setPredictionMode(Number(e.target.value) as 0 | 1 | 2)}
+              style={{ padding: '0.2rem 0.45rem', fontSize: '0.82rem' }}
+            >
+              <option value={1}>Time to Removal</option>
+              <option value={2}>Removal & Resting</option>
+              <option value={0}>Prediction Off</option>
+            </select>
+            <button
+              type="button"
+              id="probe-apply-prediction-btn"
+              className="btn btn-primary btn-sm"
+              disabled={sendingConfig || (predictionMode !== 0 && targetC == null)}
+              onClick={() => {
+                const c = predictionMode === 0 ? 0 : (targetC ?? 54);
+                const label =
+                  predictionMode === 0
+                    ? 'Prediction turned off on probe.'
+                    : `Target set to ${formatTemp(c, tempUnit)} on probe!`;
+                sendUartCommand(buildSetPredictionCommand(c, predictionMode), label);
+              }}
+            >
+              Apply to Probe
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', borderTop: '1px solid var(--border)', paddingTop: '0.55rem' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <span>SafeCook (USDA)</span>
+              <select
+                className="input"
+                value={safeCookProduct}
+                onChange={(e) => setSafeCookProduct(Number(e.target.value))}
+                style={{ padding: '0.2rem 0.45rem', fontSize: '0.82rem' }}
+              >
+                {SAFECOOK_SIMPLIFIED_PRODUCTS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              id="probe-apply-safecook-btn"
+              className="btn btn-secondary btn-sm"
+              disabled={sendingConfig}
+              onClick={() => {
+                const name = SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === safeCookProduct)?.label || 'SafeCook';
+                sendUartCommand(
+                  buildConfigureFoodSafeCommand(safeCookProduct),
+                  `SafeCook configured: ${name}`
+                );
+              }}
+            >
+              Set SafeCook
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={sendingConfig}
+              onClick={() => sendUartCommand(buildResetFoodSafeCommand(), 'SafeCook timer reset.')}
+              title="Reset SafeCook log reduction and timer on the probe"
+            >
+              <RotateCcw size={13} /> Reset
+            </button>
+          </div>
+
+          {configStatus && (
+            <div style={{ color: '#10b981', fontWeight: 600, fontSize: '0.78rem' }}>{configStatus}</div>
+          )}
         </div>
       )}
 

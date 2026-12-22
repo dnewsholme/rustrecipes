@@ -26,6 +26,83 @@ export const COMBUSTION_PRODUCT_DISPLAY = 0x02;
 export const COMBUSTION_PRODUCT_BOOSTER = 0x03;
 export const COMBUSTION_SERVICE_UUID = '00000100-caab-3792-3d44-97ae51c1407a';
 export const COMBUSTION_PROBE_STATUS_CHAR_UUID = '00000101-caab-3792-3d44-97ae51c1407a';
+export const COMBUSTION_UART_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+export const COMBUSTION_UART_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+export const COMBUSTION_UART_TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+export const SAFECOOK_SIMPLIFIED_PRODUCTS: Array<{ id: number; label: string }> = [
+  { id: 0, label: 'Default / Off' },
+  { id: 1, label: 'Any Poultry' },
+  { id: 2, label: 'Beef Cuts' },
+  { id: 3, label: 'Pork Cuts' },
+  { id: 4, label: 'Veal Cuts' },
+  { id: 5, label: 'Lamb Cuts' },
+  { id: 6, label: 'Ground Meats' },
+];
+
+/** CRC-16-CCITT (polynomial 0x1021, initial value 0xFFFF). */
+export function crc16Ccitt(data: Uint8Array): number {
+  let crc = 0xffff;
+  for (let i = 0; i < data.length; i++) {
+    crc ^= data[i] << 8;
+    for (let b = 0; b < 8; b++) {
+      if (crc & 0x8000) {
+        crc = ((crc << 1) ^ 0x1021) & 0xffff;
+      } else {
+        crc = (crc << 1) & 0xffff;
+      }
+    }
+  }
+  return crc;
+}
+
+/**
+ * Frames a Combustion UART request message:
+ * [0xCA, 0xFE, crcLo, crcHi, msgType, length, ...payload]
+ */
+export function buildUartRequest(msgType: number, payload: Uint8Array): Uint8Array {
+  const crcInput = new Uint8Array(2 + payload.length);
+  crcInput[0] = msgType & 0xff;
+  crcInput[1] = payload.length & 0xff;
+  crcInput.set(payload, 2);
+  const crc = crc16Ccitt(crcInput);
+
+  const frame = new Uint8Array(6 + payload.length);
+  frame[0] = 0xca;
+  frame[1] = 0xfe;
+  frame[2] = crc & 0xff;
+  frame[3] = (crc >> 8) & 0xff;
+  frame.set(crcInput, 4);
+  return frame;
+}
+
+/**
+ * Set Prediction (0x05):
+ * 16-bit LE packed payload: bits 0..9 = setpoint (tempC * 10), bits 10..11 = mode (0=Off, 1=Removal, 2=Removal & Resting).
+ */
+export function buildSetPredictionCommand(targetC: number, mode: 0 | 1 | 2): Uint8Array {
+  const rawSetpoint = Math.max(0, Math.min(1023, Math.round(targetC * 10)));
+  const packed = (rawSetpoint & 0x3ff) | ((mode & 0x3) << 10);
+  const payload = new Uint8Array([packed & 0xff, (packed >> 8) & 0xff]);
+  return buildUartRequest(0x05, payload);
+}
+
+/**
+ * Configure Food Safe / SafeCook (0x07) using Simplified mode (0).
+ * 10-byte LE packed payload: bits 0..2 = mode (0), bits 3..12 = product enum.
+ */
+export function buildConfigureFoodSafeCommand(productId: number): Uint8Array {
+  const payload = new Uint8Array(10);
+  const packedHeader = (productId & 0x3ff) << 3;
+  payload[0] = packedHeader & 0xff;
+  payload[1] = (packedHeader >> 8) & 0xff;
+  return buildUartRequest(0x07, payload);
+}
+
+/** Reset Food Safe / SafeCook calculations (0x08). */
+export function buildResetFoodSafeCommand(): Uint8Array {
+  return buildUartRequest(0x08, new Uint8Array(0));
+}
 
 export function identifyCombustionDevice(mfgPayload: DataView): {
   type: 'probe' | 'display' | 'booster' | 'unknown';
