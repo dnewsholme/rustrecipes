@@ -791,6 +791,9 @@ export const api = {
         ambient_c?: number | null;
         target_c?: number | null;
         battery_ok?: boolean | null;
+        prediction_seconds?: number | null;
+        prediction_state?: string | null;
+        prediction_setpoint_c?: number | null;
         timestamp_sec: number;
       };
       readings: Array<{
@@ -799,6 +802,9 @@ export const api = {
         surface_c?: number | null;
         ambient_c?: number | null;
         target_c?: number | null;
+        prediction_seconds?: number | null;
+        prediction_state?: string | null;
+        prediction_setpoint_c?: number | null;
         timestamp_sec: number;
       }>;
       updated_at_sec: number;
@@ -819,6 +825,9 @@ export const api = {
     surface_c?: number | null;
     ambient_c?: number | null;
     target_c?: number | null;
+    prediction_seconds?: number | null;
+    prediction_state?: string | null;
+    prediction_setpoint_c?: number | null;
     timestamp_sec?: number;
     action?: 'clear' | 'archive';
   }): Promise<any> {

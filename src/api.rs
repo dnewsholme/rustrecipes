@@ -3973,6 +3973,9 @@ async fn ingest_combustion_live_api(
         ambient_c: payload.ambient_c.filter(|v| v.is_finite()),
         target_c: payload.target_c.filter(|v| v.is_finite()),
         battery_ok: payload.battery_ok,
+        prediction_seconds: payload.prediction_seconds,
+        prediction_state: payload.prediction_state,
+        prediction_setpoint_c: payload.prediction_setpoint_c.filter(|v| v.is_finite()),
         timestamp_sec: payload.timestamp_sec.unwrap_or(0.0).max(0.0),
     };
     let seq = hub.push(reading);

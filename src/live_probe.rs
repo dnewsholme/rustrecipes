@@ -21,6 +21,12 @@ pub struct LiveProbeReading {
     pub target_c: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction_setpoint_c: Option<f64>,
     #[serde(default)]
     pub timestamp_sec: f64,
 }
@@ -44,6 +50,9 @@ pub struct LiveProbeIngestRequest {
     pub ambient_c: Option<f64>,
     pub target_c: Option<f64>,
     pub battery_ok: Option<bool>,
+    pub prediction_seconds: Option<u32>,
+    pub prediction_state: Option<String>,
+    pub prediction_setpoint_c: Option<f64>,
     pub timestamp_sec: Option<f64>,
     /// Optional control action: "clear" or "archive".
     pub action: Option<String>,
@@ -213,6 +222,9 @@ mod tests {
             ambient_c: Some(120.0),
             target_c: Some(54.0),
             battery_ok: Some(true),
+            prediction_seconds: Some(900),
+            prediction_state: Some("Predicting".to_string()),
+            prediction_setpoint_c: Some(54.0),
             timestamp_sec: 0.0,
         });
         assert_eq!(seq1, 1);

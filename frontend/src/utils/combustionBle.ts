@@ -1,3 +1,14 @@
+export interface CombustionPrediction {
+  state: number;
+  stateLabel: string;
+  mode: number;
+  type: number;
+  setpointC: number | null;
+  heatStartC: number | null;
+  secondsRemaining: number | null;
+  estimatedCoreC: number | null;
+}
+
 export interface LiveProbeSample {
   timestampSec: number;
   coreC: number;
@@ -5,6 +16,7 @@ export interface LiveProbeSample {
   ambientC?: number | null;
   targetC?: number | null;
   probeId?: string;
+  prediction?: CombustionPrediction | null;
 }
 
 export const COMBUSTION_COMPANY_ID = 0x09c7;
@@ -68,6 +80,67 @@ export function bytesToHex(view: DataView): string {
     .join('');
 }
 
+const PREDICTION_STATE_LABELS: Record<number, string> = {
+  0: 'Not inserted',
+  1: 'Inserted',
+  2: 'Cooking',
+  3: 'Predicting',
+  4: 'Removal done',
+  5: 'Reserved',
+  15: 'Unknown',
+};
+
+/**
+ * Decodes Combustion Inc.'s 7-byte (56-bit) packed prediction status block.
+ */
+export function decodePredictionStatus(
+  bytes: Uint8Array,
+  offset: number
+): CombustionPrediction | null {
+  if (bytes.length < offset + 7) return null;
+  let val = 0n;
+  for (let i = 0; i < 7; i++) {
+    val |= BigInt(bytes[offset + i] ?? 0) << BigInt(i * 8);
+  }
+  const state = Number(val & 0xfn);
+  const mode = Number((val >> 4n) & 0x3n);
+  const type = Number((val >> 6n) & 0x3n);
+  const setpointRaw = Number((val >> 8n) & 0x3ffn);
+  const heatStartRaw = Number((val >> 18n) & 0x3ffn);
+  const secondsRaw = Number((val >> 28n) & 0x1ffffn);
+  const estimatedCoreRaw = Number((val >> 45n) & 0x7ffn);
+
+  const setpointC = setpointRaw > 0 && setpointRaw < 0x3ff ? Math.round(setpointRaw) / 10 : null;
+  const heatStartC = heatStartRaw > 0 && heatStartRaw < 0x3ff ? Math.round(heatStartRaw) / 10 : null;
+  const secondsRemaining =
+    secondsRaw < 0x1ffff && mode !== 0 ? secondsRaw : null;
+  const estimatedCoreC =
+    estimatedCoreRaw > 0 && estimatedCoreRaw < 0x7ff
+      ? Math.round(estimatedCoreRaw - 200) / 10
+      : null;
+
+  return {
+    state,
+    stateLabel: PREDICTION_STATE_LABELS[state] ?? `State ${state}`,
+    mode,
+    type,
+    setpointC,
+    heatStartC,
+    secondsRemaining,
+    estimatedCoreC,
+  };
+}
+
+export function formatPredictionDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${secs.toString().padStart(2, '0')}s`;
+  return `${secs}s`;
+}
+
 /**
  * Decodes a Combustion Inc. probe BLE status notification (GATT) or
  * manufacturer data advertisement payload (0x09C7).
@@ -80,8 +153,8 @@ export function decodeCombustionStatusPayload(
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   if (bytes.length < 18) return null;
 
-  // Advertisement manufacturer data: [productType(1), serial(4), rawTemps(13), modeId(1), vs(1), ...]
-  // GATT probe status notification:  [minSeq(4), maxSeq(4), rawTemps(13), modeId(1), vs(1), ...]
+  // Advertisement manufacturer data: [productType(1), serial(4), rawTemps(13), modeId(1), vs(1), pred(7)?]
+  // GATT probe status notification:  [minSeq(4), maxSeq(4), rawTemps(13), modeId(1), vs(1), pred(7)]
   const isAdv = forceAdv ?? (bytes.length >= 20 && bytes[0] === 0x01 && bytes.length < 28);
   const candidateOffsets = isAdv ? [5, 8] : [8, 5];
 
@@ -97,12 +170,14 @@ export function decodeCombustionStatusPayload(
     const surfaceC = sensors[surfaceIdx] ?? sensors[3];
     const ambientC = sensors[ambientIdx] ?? sensors[7];
     if (Number.isFinite(coreC) && coreC > -19 && coreC < 320) {
+      const prediction = decodePredictionStatus(bytes, tempOffset + 15);
       return {
         timestampSec: Date.now() / 1000,
         coreC,
         surfaceC: Number.isFinite(surfaceC) && surfaceC > -19 && surfaceC < 350 ? surfaceC : null,
         ambientC: Number.isFinite(ambientC) && ambientC > -19 && ambientC < 400 ? ambientC : null,
         probeId,
+        prediction,
       };
     }
   }

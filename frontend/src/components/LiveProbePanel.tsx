@@ -8,6 +8,7 @@ import {
   COMBUSTION_SERVICE_UUID,
   bytesToHex,
   decodeCombustionStatusPayload,
+  formatPredictionDuration,
   formatTemp,
   identifyCombustionDevice,
   isWebBluetoothSupported,
@@ -22,6 +23,9 @@ interface LiveProbePanelProps {
   tempUnit?: 'c' | 'f';
   onSaved?: () => void;
 }
+
+const LAST_PROBE_ID_KEY = 'combustion_last_probe_id';
+const LAST_PROBE_NAME_KEY = 'combustion_last_probe_name';
 
 type ProbeSource = 'idle' | 'ble' | 'ble-adv' | 'stream';
 
@@ -40,8 +44,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [relayEnabled, setRelayEnabled] = useState(true);
   const [relayCount, setRelayCount] = useState(0);
   const [relayError, setRelayError] = useState<string | null>(null);
+  const [packetCount, setPacketCount] = useState(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [showRelayHelp, setShowRelayHelp] = useState(false);
   const [copiedRelay, setCopiedRelay] = useState(false);
+  const [rememberedDevice, setRememberedDevice] = useState<any | null>(null);
 
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
@@ -102,6 +109,25 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     bleDeviceRef.current = null;
   };
 
+  // Look up previously paired probe via navigator.bluetooth.getDevices() (no picker needed)
+  useEffect(() => {
+    const nav = navigator as any;
+    if (!bleSupported || typeof nav.bluetooth?.getDevices !== 'function') return;
+    let active = true;
+    const savedId = localStorage.getItem(LAST_PROBE_ID_KEY);
+    nav.bluetooth
+      .getDevices()
+      .then((devices: any[]) => {
+        if (!active || !Array.isArray(devices) || devices.length === 0) return;
+        const match = (savedId && devices.find((d) => d.id === savedId)) || devices[0];
+        if (match) setRememberedDevice(match);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [bleSupported]);
+
   // Disconnect cleanly on unmount
   useEffect(() => {
     return () => {
@@ -133,8 +159,23 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 ambientC: r.ambient_c,
                 targetC: r.target_c,
                 probeId: r.probe_id,
+                prediction:
+                  r.prediction_state || r.prediction_seconds != null || r.prediction_setpoint_c != null
+                    ? {
+                        state: 3,
+                        stateLabel: r.prediction_state || 'Predicting',
+                        mode: r.prediction_seconds != null ? 1 : 0,
+                        type: 1,
+                        setpointC: r.prediction_setpoint_c ?? null,
+                        heatStartC: null,
+                        secondsRemaining: r.prediction_seconds ?? null,
+                        estimatedCoreC: null,
+                      }
+                    : null,
               }))
             );
+            setPacketCount(probe.readings.length);
+            setLastUpdatedAt(Date.now());
             setStatus(`Live stream: ${probe.probe_id} (${probe.readings.length} pts)`);
           } else {
             setStatus('Waiting for phone proxy or Pi / ESP32 stream…');
@@ -158,6 +199,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       sessionStartRef.current = decoded.timestampSec;
     }
     setSamples((prev) => [...prev.slice(-3599), decoded]);
+    setLastUpdatedAt(Date.now());
+    setPacketCount((c) => c + 1);
 
     // Phone-as-proxy relay: push throttled readings (~1/sec) to /api/v1/combustion/live
     if (relayEnabledRef.current) {
@@ -173,6 +216,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             surface_c: decoded.surfaceC,
             ambient_c: decoded.ambientC,
             target_c: targetCRef.current,
+            prediction_seconds: decoded.prediction?.secondsRemaining ?? null,
+            prediction_state: decoded.prediction?.stateLabel ?? null,
+            prediction_setpoint_c: decoded.prediction?.setpointC ?? null,
             timestamp_sec: relSec,
           })
           .then(() => {
@@ -213,6 +259,92 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     return true;
   };
 
+  const connectToDevice = async (device: any) => {
+    const deviceName = device.name || localStorage.getItem(LAST_PROBE_NAME_KEY) || 'combustion-ble';
+    bleDeviceRef.current = device;
+    try {
+      if (device.id) localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
+      if (device.name) localStorage.setItem(LAST_PROBE_NAME_KEY, device.name);
+      setRememberedDevice(device);
+    } catch {}
+
+    device.addEventListener('gattserverdisconnected', () => {
+      setStatus(`Disconnected from ${deviceName}`);
+    });
+
+    // Try GATT connection first for reliable probe status notifications
+    try {
+      setStatus(`Connecting to ${deviceName}…`);
+      const server = await device.gatt.connect();
+      setStatus(`Discovering Combustion service on ${deviceName}…`);
+      const service = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
+      setStatus(`Subscribing to probe readings…`);
+      const characteristic = await service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
+      bleCharRef.current = characteristic;
+
+      characteristic.addEventListener('characteristicvaluechanged', (ev: any) => {
+        const value: DataView | undefined = ev.target?.value;
+        if (!value) return;
+        const decoded = decodeCombustionStatusPayload(value, deviceName, false);
+        if (decoded) {
+          setStatus(`Connected: ${deviceName}`);
+          setError(null);
+          recordSample(decoded);
+        } else {
+          setStatus(`Raw packet (${value.byteLength}B: ${bytesToHex(value).slice(0, 16)}…)`);
+        }
+      });
+
+      await characteristic.startNotifications();
+      setSource('ble');
+      setStatus(`Connected: ${deviceName}`);
+
+      // Immediately read the current value so temperatures appear right away instead of waiting for the next notify
+      try {
+        const initial: DataView = await characteristic.readValue();
+        if (initial && initial.byteLength > 0) {
+          const decoded = decodeCombustionStatusPayload(initial, deviceName, false);
+          if (decoded) {
+            setStatus(`Connected: ${deviceName}`);
+            recordSample(decoded);
+          } else {
+            setStatus(`Connected: ${deviceName} (packet ${initial.byteLength}B: ${bytesToHex(initial).slice(0, 16)}…)`);
+          }
+        }
+      } catch {
+        setStatus(`Connected: ${deviceName} — waiting for reading…`);
+      }
+    } catch (gattErr: any) {
+      // Fallback to passive BLE advertisements (useful on Android when pairing a Booster/Display or GATT fails)
+      const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
+      if (!fellBack) {
+        throw new Error(
+          `Paired with "${deviceName}", but GATT failed: ${gattErr?.message || gattErr}. Note: enable chrome://flags/#enable-experimental-web-platform-features for passive advertisement mode.`
+        );
+      }
+    }
+  };
+
+  const handleReconnectBle = async () => {
+    if (!rememberedDevice) return;
+    setError(null);
+    setRelayError(null);
+    requestTimerNotificationPermission();
+    cleanupBle();
+    sessionStartRef.current = null;
+    setRelayCount(0);
+    setPacketCount(0);
+    setLastUpdatedAt(null);
+    try {
+      await connectToDevice(rememberedDevice);
+    } catch (err: any) {
+      setError(`${err?.name ? `${err.name}: ` : ''}${err?.message || 'Failed to reconnect. Try pairing again.'}`);
+      setStatus(null);
+      cleanupBle();
+      setSource('idle');
+    }
+  };
+
   const handleConnectBle = async () => {
     setError(null);
     setRelayError(null);
@@ -226,6 +358,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     cleanupBle();
     sessionStartRef.current = null;
     setRelayCount(0);
+    setPacketCount(0);
+    setLastUpdatedAt(null);
 
     try {
       setStatus('Scanning for Combustion Probes (hiding Display/Booster)…');
@@ -261,48 +395,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         });
       }
 
-      const deviceName = device.name || 'combustion-ble';
-      bleDeviceRef.current = device;
-
-      device.addEventListener('gattserverdisconnected', () => {
-        setStatus(`Disconnected from ${deviceName}`);
-      });
-
-      // Try GATT connection first for reliable probe status notifications
-      try {
-        setStatus(`Connecting to ${deviceName}…`);
-        const server = await device.gatt.connect();
-        setStatus(`Discovering Combustion service on ${deviceName}…`);
-        const service = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
-        setStatus(`Subscribing to probe readings…`);
-        const characteristic = await service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
-        bleCharRef.current = characteristic;
-
-        characteristic.addEventListener('characteristicvaluechanged', (ev: any) => {
-          const value: DataView | undefined = ev.target?.value;
-          if (!value) return;
-          const decoded = decodeCombustionStatusPayload(value, deviceName, false);
-          if (decoded) {
-            setStatus(`Connected: ${deviceName}`);
-            setError(null);
-            recordSample(decoded);
-          } else {
-            setStatus(`Raw packet (${value.byteLength}B: ${bytesToHex(value).slice(0, 16)}…)`);
-          }
-        });
-
-        await characteristic.startNotifications();
-        setSource('ble');
-        setStatus(`Connected to ${deviceName} — waiting for first reading…`);
-      } catch (gattErr: any) {
-        // Fallback to passive BLE advertisements (useful on Android when pairing a Booster/Display or GATT fails)
-        const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
-        if (!fellBack) {
-          throw new Error(
-            `Paired with "${deviceName}", but GATT failed: ${gattErr?.message || gattErr}. Note: enable chrome://flags/#enable-experimental-web-platform-features for passive advertisement mode.`
-          );
-        }
-      }
+      await connectToDevice(device);
     } catch (err: any) {
       if (err?.name === 'NotFoundError') {
         setStatus('No Bluetooth device selected.');
@@ -322,10 +415,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setStatus(null);
   };
 
-  const handleSaveCookLog = async () => {
-    if (samples.length === 0) return;
+  const handleEndAndSaveCook = async () => {
+    if (samples.length === 0) {
+      handleDisconnect();
+      return;
+    }
     setSaving(true);
     setError(null);
+    const savedCount = samples.length;
+    const probeIdToClear = latest?.probeId;
+    const wasRelaying = isBleMode && relayEnabledRef.current;
     try {
       const csvText = readingsToCombustionCsv(samples);
       const file = new File([csvText], `combustion-live-${Date.now()}.csv`, { type: 'text/csv' });
@@ -335,7 +434,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         combustion_csv: uploadedUrl,
         ...(metrics || {}),
       });
-      setStatus(`Saved ${samples.length} readings to cook log!`);
+      if (wasRelaying && probeIdToClear) {
+        api.ingestCombustionLive({ probe_id: probeIdToClear, action: 'clear' }).catch(() => {});
+      }
+      streamAbortRef.current = true;
+      cleanupBle();
+      setSource('idle');
+      setSamples([]);
+      setAlertFired(false);
+      setPacketCount(0);
+      setLastUpdatedAt(null);
+      setStatus(`Cook ended & saved (${savedCount} readings) to Cook Log!`);
       onSaved?.();
     } catch (err: any) {
       setError(err?.message || 'Failed to save live session.');
@@ -391,19 +500,30 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
           {source === 'idle' ? (
             <>
+              {rememberedDevice && (
+                <button
+                  type="button"
+                  id="probe-reconnect-ble-btn"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleReconnectBle}
+                  title="Reconnect without the picker. On Chrome, enable chrome://flags/#enable-web-bluetooth-new-permissions-backend to remember devices across reloads."
+                >
+                  <Bluetooth size={14} /> Reconnect{rememberedDevice.name ? `: ${rememberedDevice.name}` : ''}
+                </button>
+              )}
               <button
                 type="button"
                 id="probe-connect-ble-btn"
-                className="btn btn-primary btn-sm"
+                className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
                 onClick={handleConnectBle}
                 style={!bleSupported ? { opacity: 0.7 } : undefined}
                 title={
                   bleSupported
-                    ? 'Connect via Web Bluetooth (Android/Desktop Chrome)'
+                    ? 'Pair via Web Bluetooth. Tip: enable chrome://flags/#enable-web-bluetooth-new-permissions-backend in Chrome to remember the probe across reloads.'
                     : 'Click for Web Bluetooth setup instructions'
                 }
               >
-                <Bluetooth size={14} /> Bluetooth
+                <Bluetooth size={14} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
               <button
                 type="button"
@@ -455,6 +575,27 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       )}
 
       {(latest || source !== 'idle') && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.75rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              display: 'inline-block',
+              background: latest ? '#10b981' : '#f59e0b',
+              boxShadow: latest ? '0 0 0 3px rgba(16,185,129,0.2)' : '0 0 0 3px rgba(245,158,11,0.2)',
+            }}
+          />
+          <span style={{ fontWeight: 600, color: latest ? '#10b981' : '#f59e0b' }}>
+            {latest ? `Live (${packetCount} readings)` : 'Connected — waiting for reading…'}
+          </span>
+          {lastUpdatedAt && (
+            <span>· Last update {new Date(lastUpdatedAt).toLocaleTimeString()}</span>
+          )}
+        </div>
+      )}
+
+      {(latest || source !== 'idle') && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(95px, 1fr))', gap: '0.5rem' }}>
           <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>CORE</div>
@@ -469,6 +610,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>AMBIENT</div>
             <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
+          </div>
+          <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
+            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>ETA (PROBE)</div>
+            <div id="live-probe-prediction" style={{ fontSize: '0.98rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)' }}>
+              {latest?.prediction?.secondsRemaining != null
+                ? formatPredictionDuration(latest.prediction.secondsRemaining)
+                : latest?.prediction?.stateLabel || '—'}
+            </div>
+            {latest?.prediction?.secondsRemaining != null && (
+              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                {new Date(Date.now() + latest.prediction.secondsRemaining * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {latest.prediction.setpointC != null ? ` · ${formatTemp(latest.prediction.setpointC, tempUnit)}` : ''}
+              </div>
+            )}
           </div>
           <div style={{ background: 'var(--bg-input)', padding: '0.45rem 0.6rem', borderRadius: 8 }}>
             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3 }}>
@@ -511,25 +666,30 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         </svg>
       )}
 
-      {samples.length > 0 && (
-        <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'flex-end' }}>
+      {(samples.length > 0 || source !== 'idle') && (
+        <div style={{ display: 'flex', gap: '0.45rem', justifyContent: 'flex-end', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.55rem' }}>
           <button
             type="button"
+            id="probe-end-save-btn"
             className="btn btn-primary btn-sm"
-            disabled={saving}
-            onClick={handleSaveCookLog}
+            disabled={saving || samples.length === 0}
+            onClick={handleEndAndSaveCook}
+            title={samples.length === 0 ? 'Waiting for readings before saving' : 'Disconnect probe and save this session to the Cook Log'}
           >
-            <Save size={14} /> {saving ? 'Saving…' : 'Save to Cook Log'}
+            <Save size={14} /> {saving ? 'Saving…' : `End & Save Cook${samples.length > 0 ? ` (${samples.length})` : ''}`}
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => {
+              handleDisconnect();
               setSamples([]);
               setAlertFired(false);
+              setPacketCount(0);
+              setLastUpdatedAt(null);
             }}
           >
-            <Trash2 size={14} /> Clear
+            <Trash2 size={14} /> Discard
           </button>
         </div>
       )}
