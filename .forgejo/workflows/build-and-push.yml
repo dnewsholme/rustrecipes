@@ -125,6 +125,13 @@ jobs:
             coverage-playwright/summary.json
           retention-days: 14
 
+      - name: Publish Playwright coverage badge
+        if: always() && hashFiles('docs/playwright-coverage.svg') != '' && github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'master')
+        run: |
+          bash scripts/publish-badges.sh \
+            "chore: update playwright coverage badge [skip ci]" \
+            docs/playwright-coverage.svg docs/playwright-coverage.json
+
   security:
     name: Security & SAST Scans
     needs: test

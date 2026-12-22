@@ -36,7 +36,7 @@ import type {
   ScheduledJob,
   User,
 } from '../types';
-import { api } from '../api';
+import { api, resolveMediaUrl } from '../api';
 import { ACCENT_PRESETS, applyAccentColor } from '../utils/theme';
 
 type AdminTab = 'overview' | 'users' | 'oidc' | 'integrations' | 'site' | 'logs' | 'exports' | 'jobs' | 'mcp' | 'about';
@@ -99,6 +99,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [googleSecretInput, setGoogleSecretInput] = useState('');
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [smtpPasswordInput, setSmtpPasswordInput] = useState('');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [testingGemini, setTestingGemini] = useState(false);
   const [geminiTestResult, setGeminiTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [geminiModels, setGeminiModels] = useState<Array<{ id: string; display_name: string }>>([]);
@@ -1584,7 +1585,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                       Custom Logo URL
-                      <SettingHelp text="Optional image URL or uploaded file shown in place of the chef hat icon in the header/sidebar." />
+                      <SettingHelp text="Optional image URL or uploaded PNG/JPG/WebP/SVG file shown in place of the chef hat icon in the header/sidebar." />
                     </label>
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                       <input
@@ -1595,25 +1596,64 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         placeholder="https://... or upload"
                         style={{ ...inputStyle, flex: 1 }}
                       />
-                      <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
-                        Upload
+                      <label
+                        className="btn btn-secondary btn-sm"
+                        style={{ cursor: uploadingLogo ? 'wait' : 'pointer', flexShrink: 0, opacity: uploadingLogo ? 0.7 : 1 }}
+                      >
+                        {uploadingLogo ? 'Uploading…' : 'Upload'}
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/*,.svg"
+                          disabled={uploadingLogo}
                           style={{ display: 'none' }}
                           onChange={async (e) => {
                             const file = e.target.files?.[0];
+                            e.target.value = '';
                             if (!file) return;
+                            setUploadingLogo(true);
                             try {
                               const url = await api.uploadFile(file);
-                              setSettings({ ...settings, site_logo_url: url });
+                              const updated = await api.updateAdminSettings({ site_logo_url: url });
+                              setSettings(updated);
+                              showNotice('ok', 'Custom logo uploaded and saved.');
+                              if (onAuthChanged) onAuthChanged();
                             } catch (err: any) {
-                              alert(err.message || 'Failed to upload logo');
+                              showNotice('err', err.message || 'Failed to upload logo');
+                            } finally {
+                              setUploadingLogo(false);
                             }
                           }}
                         />
                       </label>
                     </div>
+                    {settings.site_logo_url && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem' }}>
+                        <img
+                          src={resolveMediaUrl(settings.site_logo_url)}
+                          alt="Custom logo preview"
+                          style={{ width: 28, height: 28, objectFit: 'contain', borderRadius: 6, border: '1px solid var(--border)' }}
+                        />
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {settings.site_logo_url}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ color: 'var(--danger)', padding: '0.15rem 0.4rem', fontSize: '0.75rem' }}
+                          onClick={async () => {
+                            try {
+                              const updated = await api.updateAdminSettings({ site_logo_url: '' });
+                              setSettings(updated);
+                              if (onAuthChanged) onAuthChanged();
+                            } catch (err: any) {
+                              showNotice('err', err.message || 'Failed to clear logo');
+                            }
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>

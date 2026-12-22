@@ -546,20 +546,95 @@ async fn import_paprika(jar: PrivateCookieJar, mut multipart: Multipart) -> impl
     Json(imported).into_response()
 }
 
+fn is_svg_upload(filename: Option<&str>, bytes: &[u8]) -> bool {
+    let ext_svg = filename
+        .map(|f| f.to_ascii_lowercase().ends_with(".svg"))
+        .unwrap_or(false);
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(512)])
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let trimmed = head.trim_start();
+    ext_svg
+        || trimmed.starts_with("<svg")
+        || (trimmed.starts_with("<?xml") && head.contains("<svg"))
+}
+
+fn sanitize_svg_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let raw = std::str::from_utf8(bytes).map_err(|_| "SVG must be valid UTF-8".to_string())?;
+    if !raw.to_ascii_lowercase().contains("<svg") {
+        return Err("File does not contain an <svg> element".to_string());
+    }
+    let script_re = regex::Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap();
+    let fo_re = regex::Regex::new(r"(?is)<foreignObject\b[^>]*>.*?</foreignObject>").unwrap();
+    let handler_re =
+        regex::Regex::new(r#"(?i)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap();
+    let js_url_re =
+        regex::Regex::new(r#"(?i)(href|xlink:href)\s*=\s*["']\s*javascript:[^"']*["']"#).unwrap();
+    let cleaned = script_re.replace_all(raw, "");
+    let cleaned = fo_re.replace_all(&cleaned, "");
+    let cleaned = handler_re.replace_all(&cleaned, "");
+    let cleaned = js_url_re.replace_all(&cleaned, "");
+    Ok(cleaned.into_owned().into_bytes())
+}
+
 async fn upload_image(mut multipart: Multipart) -> impl IntoResponse {
     while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        let bytes = field.bytes().await.unwrap();
+        let filename = field.file_name().map(|s| s.to_string());
+        let bytes = match field.bytes().await {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
 
-        // Process image: resize and compress
+        if is_svg_upload(filename.as_deref(), &bytes) {
+            let safe_svg = match sanitize_svg_bytes(&bytes) {
+                Ok(b) => b,
+                Err(msg) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(UploadResponse {
+                            data: None,
+                            error: Some(msg),
+                        }),
+                    )
+                        .into_response();
+                }
+            };
+            let new_filename = format!("{}.svg", uuid::Uuid::new_v4());
+            let filepath = format!("data/uploads/{}", new_filename);
+            if std::fs::write(&filepath, safe_svg).is_ok() {
+                let url = format!("uploads/{}", new_filename);
+                return (
+                    StatusCode::OK,
+                    Json(UploadResponse {
+                        data: Some(UploadData { file_path: url }),
+                        error: None,
+                    }),
+                )
+                    .into_response();
+            }
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(UploadResponse {
+                    data: None,
+                    error: Some("Failed to save uploaded SVG".to_string()),
+                }),
+            )
+                .into_response();
+        }
+
+        // Process raster image: resize and compress
         let processed_data = match storage::process_image(&bytes) {
             Ok(d) => d,
             Err(e) => {
                 warn!("Failed to process upload: {:?}", e);
-                return Json(UploadResponse {
-                    data: None,
-                    error: Some("Uploaded file is not a valid image format".to_string()),
-                })
-                .into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(UploadResponse {
+                        data: None,
+                        error: Some("Uploaded file is not a valid image format".to_string()),
+                    }),
+                )
+                    .into_response();
             }
         };
 
@@ -569,19 +644,25 @@ async fn upload_image(mut multipart: Multipart) -> impl IntoResponse {
         if std::fs::write(&filepath, processed_data).is_ok() {
             let _ = storage::generate_or_get_thumbnail(&new_filename);
             let url = format!("uploads/{}", new_filename);
-            return Json(UploadResponse {
-                data: Some(UploadData { file_path: url }),
-                error: None,
-            })
-            .into_response();
+            return (
+                StatusCode::OK,
+                Json(UploadResponse {
+                    data: Some(UploadData { file_path: url }),
+                    error: None,
+                }),
+            )
+                .into_response();
         }
     }
 
-    Json(UploadResponse {
-        data: None,
-        error: Some("Upload failed".to_string()),
-    })
-    .into_response()
+    (
+        StatusCode::BAD_REQUEST,
+        Json(UploadResponse {
+            data: None,
+            error: Some("Upload failed".to_string()),
+        }),
+    )
+        .into_response()
 }
 
 async fn upload_csv(mut multipart: Multipart) -> impl IntoResponse {

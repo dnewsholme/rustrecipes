@@ -437,15 +437,21 @@ export const api = {
       method: 'POST',
       body: formData,
     });
-    return (
+    if (data?.error) {
+      throw new Error(typeof data.error === 'string' ? data.error : 'Upload failed');
+    }
+    const url =
       data.data?.filePath ||
       data.data?.file_path ||
       data.filePath ||
       data.file_path ||
       data.url ||
       data.path ||
-      ''
-    );
+      '';
+    if (!url) {
+      throw new Error('Upload failed: no file path returned');
+    }
+    return url;
   },
 
   async importPhoto(formData: FormData): Promise<any> {

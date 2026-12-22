@@ -5,6 +5,8 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 ![Theme](https://img.shields.io/badge/Theme-Modern_Slate_Kitchen-amber?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/Built_with-Rust-black?style=flat-square&logo=rust)
 ![MCP](https://img.shields.io/badge/MCP-OAuth_2.1_%7C_25_Tools-10b981?style=flat-square)
+![Rust Coverage](docs/coverage.svg)
+![Playwright UI Coverage](docs/playwright-coverage.svg)
 
 ## 📸 Preview
 
