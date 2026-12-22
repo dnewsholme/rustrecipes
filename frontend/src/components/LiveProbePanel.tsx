@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2, SlidersHorizontal, RotateCcw } from 'lucide-react';
+import { Bluetooth, Radio, Save, Trash2, Bell, Copy, Check, Share2, SlidersHorizontal, RotateCcw, Radar } from 'lucide-react';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -43,6 +43,17 @@ interface LiveProbePanelProps {
   onSaved?: () => void;
 }
 
+interface ScannedMeatNetDevice {
+  key: string;
+  name: string;
+  type: 'probe' | 'display' | 'booster' | 'unknown';
+  typeLabel: string;
+  serial: string | null;
+  rssi: number | null;
+  coreC: number | null;
+  lastSeenAt: number;
+}
+
 const LAST_PROBE_ID_KEY = 'combustion_last_probe_id';
 const LAST_PROBE_NAME_KEY = 'combustion_last_probe_name';
 
@@ -76,6 +87,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [safeCookProduct, setSafeCookProduct] = useState<number>(2);
   const [sendingConfig, setSendingConfig] = useState(false);
   const [configStatus, setConfigStatus] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scannedDevices, setScannedDevices] = useState<ScannedMeatNetDevice[]>([]);
+  const [selectedScanKey, setSelectedScanKey] = useState<string | null>(null);
+  const scanStopRef = useRef<{ stop: () => void } | null>(null);
+  const scanListenerRef = useRef<((ev: any) => void) | null>(null);
+  const selectedScanKeyRef = useRef<string | null>(null);
 
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
@@ -109,6 +126,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     targetCRef.current = targetC;
   }, [targetC]);
 
+  useEffect(() => {
+    selectedScanKeyRef.current = selectedScanKey;
+  }, [selectedScanKey]);
+
   // Trigger notification + chime once when core reaches target pull temperature
   useEffect(() => {
     if (!latest || targetC == null || alertFired) return;
@@ -127,7 +148,22 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   }, [latest, targetC, alertFired, tempUnit]);
 
+  const stopLeScan = () => {
+    try {
+      scanStopRef.current?.stop?.();
+    } catch {}
+    scanStopRef.current = null;
+    if (scanListenerRef.current) {
+      try {
+        (navigator as any).bluetooth?.removeEventListener('advertisementreceived', scanListenerRef.current);
+      } catch {}
+      scanListenerRef.current = null;
+    }
+    setScanning(false);
+  };
+
   const cleanupBle = () => {
+    stopLeScan();
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -581,10 +617,21 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const sendUartCommand = async (frame: Uint8Array, successLabel: string) => {
     setConfigStatus(null);
     setError(null);
-    const server = bleDeviceRef.current?.gatt;
+    let server = bleDeviceRef.current?.gatt;
     if (!server || !server.connected) {
-      setError('Connect directly to the probe via Bluetooth to send device settings.');
-      return;
+      if (bleDeviceRef.current?.gatt) {
+        setConfigStatus('Connecting over GATT to apply setting…');
+        try {
+          server = await bleDeviceRef.current.gatt.connect();
+        } catch (connErr: any) {
+          setConfigStatus(null);
+          setError(`GATT connect failed: ${connErr?.message || connErr}. Use "Pair for Settings (GATT)" below.`);
+          return;
+        }
+      } else {
+        setError('Pair with the probe first (or click "Pair for Settings (GATT)" below) to write device settings.');
+        return;
+      }
     }
     setSendingConfig(true);
     gattBusyRef.current = true;
@@ -601,9 +648,81 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   };
 
+  const handleStartLeScan = async () => {
+    setError(null);
+    const nav = navigator as any;
+    if (!bleSupported || typeof nav.bluetooth?.requestLEScan !== 'function') {
+      setError(
+        'Nearby MeatNet Scanner requires Chrome with chrome://flags/#enable-experimental-web-platform-features enabled (or use the Bluetooth / Passive buttons).'
+      );
+      return;
+    }
+    cleanupBle();
+    setScannedDevices([]);
+    setSelectedScanKey(null);
+    setStatus('Scanning nearby MeatNet devices…');
+    try {
+      const scan = await nav.bluetooth.requestLEScan({
+        filters: [{ manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] }],
+      });
+      scanStopRef.current = scan;
+      setScanning(true);
+
+      const onAdv = (event: any) => {
+        const payload: DataView | undefined = event.manufacturerData?.get(COMBUSTION_COMPANY_ID);
+        if (!payload) return;
+        const info = identifyCombustionDevice(payload);
+        const key = info.serial || event.device?.id || event.device?.name || 'unknown';
+        const decoded = decodeCombustionStatusPayload(
+          payload,
+          info.serial ? `${info.label} ${info.serial}` : info.label,
+          true
+        );
+        const rssi = typeof event.rssi === 'number' ? event.rssi : null;
+        if (rssi != null && (!selectedScanKeyRef.current || selectedScanKeyRef.current === key)) {
+          setLastRssi(rssi);
+        }
+
+        setScannedDevices((prev) => {
+          const next = prev.filter((d) => d.key !== key);
+          next.push({
+            key,
+            name: event.device?.name || info.label,
+            type: info.type,
+            typeLabel: info.label,
+            serial: info.serial,
+            rssi,
+            coreC: decoded?.coreC ?? null,
+            lastSeenAt: Date.now(),
+          });
+          next.sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
+          return next;
+        });
+
+        if (selectedScanKeyRef.current === key && decoded) {
+          setStatus(`Listening: ${info.label}${info.serial ? ` ${info.serial}` : ''}`);
+          recordSample(decoded);
+        }
+      };
+
+      scanListenerRef.current = onAdv;
+      nav.bluetooth.addEventListener('advertisementreceived', onAdv);
+    } catch (err: any) {
+      setScanning(false);
+      if (err?.name === 'NotFoundError') {
+        setStatus(null);
+        return;
+      }
+      setError(`Scan failed: ${err?.message || err}`);
+      setStatus(null);
+    }
+  };
+
   const handleDisconnect = () => {
     manualDisconnectRef.current = true;
     streamAbortRef.current = true;
+    setSelectedScanKey(null);
+    setScannedDevices([]);
     cleanupBle();
     setSource('idle');
     setStatus(null);
@@ -806,24 +925,27 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 id="probe-connect-ble-btn"
                 className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
-                onClick={() => handleConnectBle(false)}
-                title={
-                  bleSupported
-                    ? 'Pair via Web Bluetooth (GATT). Tip: enable chrome://flags/#enable-web-bluetooth-new-permissions-backend in Chrome to remember the probe across reloads.'
-                    : 'Click for Web Bluetooth setup instructions'
-                }
+                onClick={() => handleConnectBle(true)}
+                title="Listen passively to 0x09C7 BLE broadcasts (default, zero GATT lock, works alongside the Combustion app). GATT is used automatically when writing settings."
               >
                 <Bluetooth size={15} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
               <button
                 type="button"
-                id="probe-connect-passive-btn"
-                className="btn btn-secondary btn-sm"
+                id="probe-scan-nearby-btn"
+                className={`btn btn-sm ${scanning ? 'btn-primary' : 'btn-secondary'}`}
                 style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
-                onClick={() => handleConnectBle(true)}
-                title="Listen passively to 0x09C7 BLE broadcasts (works while the Combustion app is open, zero GATT lock). Requires chrome://flags/#enable-experimental-web-platform-features."
+                onClick={() => {
+                  if (scanning) {
+                    stopLeScan();
+                    setStatus(null);
+                  } else {
+                    handleStartLeScan();
+                  }
+                }}
+                title="Show all nearby Probe / Display / Booster devices sorted by signal strength (requires chrome://flags/#enable-experimental-web-platform-features)"
               >
-                <Radio size={15} /> Passive
+                <Radar size={15} /> {scanning ? 'Stop Scan' : 'Scan Nearby'}
               </button>
               <button
                 type="button"
@@ -909,6 +1031,106 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
       {error && (
         <div id="live-probe-error" style={{ fontSize: '0.78rem', color: 'var(--danger, #ef4444)', lineHeight: 1.4 }}>{error}</div>
+      )}
+
+      {scanning && (
+        <div
+          id="meatnet-scan-list"
+          style={{
+            background: 'var(--bg-input)',
+            padding: '0.7rem',
+            borderRadius: 10,
+            border: '1px solid var(--border)',
+            display: 'grid',
+            gap: '0.45rem',
+          }}
+        >
+          <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+            Nearby MeatNet Devices (sorted strongest first)
+          </div>
+          {scannedDevices.length === 0 ? (
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              Listening for Combustion broadcasts…
+            </div>
+          ) : (
+            scannedDevices.map((d) => {
+              const sigLabel =
+                d.rssi == null
+                  ? 'Unknown'
+                  : d.rssi >= -60
+                    ? 'Excellent'
+                    : d.rssi >= -70
+                      ? 'Good'
+                      : d.rssi >= -80
+                        ? 'Fair'
+                        : 'Weak';
+              const sigColor =
+                d.rssi == null ? 'var(--text-muted)' : d.rssi >= -70 ? '#10b981' : d.rssi >= -80 ? '#f59e0b' : '#ef4444';
+              const isSelected = selectedScanKey === d.key;
+              return (
+                <div
+                  key={d.key}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    flexWrap: 'wrap',
+                    padding: '0.5rem 0.65rem',
+                    borderRadius: 8,
+                    background: 'var(--bg-secondary)',
+                    border: isSelected ? '1px solid var(--accent)' : '1px solid var(--border)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                    <span
+                      className="badge"
+                      style={{
+                        background:
+                          d.type === 'probe'
+                            ? 'rgba(245, 158, 11, 0.18)'
+                            : d.type === 'booster'
+                              ? 'rgba(59, 130, 246, 0.18)'
+                              : 'rgba(139, 92, 246, 0.18)',
+                        color:
+                          d.type === 'probe' ? '#f59e0b' : d.type === 'booster' ? '#60a5fa' : '#a78bfa',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {d.typeLabel}
+                    </span>
+                    <span style={{ fontWeight: 600 }}>{d.serial || d.name}</span>
+                    {d.coreC != null && (
+                      <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
+                        {formatTemp(d.coreC, tempUnit)}
+                      </span>
+                    )}
+                    <span title={d.rssi != null ? `${d.rssi} dBm` : undefined} style={{ fontSize: '0.75rem', color: sigColor }}>
+                      {sigLabel}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ minHeight: 34 }}
+                    onClick={() => {
+                      requestTimerNotificationPermission();
+                      setSelectedScanKey(d.key);
+                      setSource('ble-adv');
+                      setSamples([]);
+                      setPacketCount(0);
+                      setLastUpdatedAt(null);
+                      sessionStartRef.current = null;
+                      setStatus(`Listening: ${d.typeLabel}${d.serial ? ` ${d.serial}` : ''}`);
+                    }}
+                  >
+                    {isSelected ? 'Watching' : 'Watch'}
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
       )}
       {relayError && (
         <div style={{ fontSize: '0.76rem', color: '#f59e0b' }}>Relay warning: {relayError}</div>
@@ -1077,8 +1299,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             fontSize: '0.84rem',
           }}
         >
-          <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-            Probe Device Configuration (Bluetooth UART)
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+            <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+              Probe Device Configuration (Bluetooth UART)
+            </div>
+            <button
+              type="button"
+              id="probe-connect-gatt-btn"
+              className="btn btn-secondary btn-sm"
+              style={{ fontSize: '0.74rem', minHeight: 32 }}
+              onClick={() => handleConnectBle(false)}
+              title="Open a direct GATT connection for writing settings to the probe"
+            >
+              <Bluetooth size={13} /> Pair for Settings (GATT)
+            </button>
           </div>
 
           {/* Quick pull temperature presets for one-tap mobile setup */}
