@@ -23,54 +23,102 @@ const RecipePicker: React.FC<RecipePickerProps> = ({
   recipes,
   value,
   onChange,
-  placeholder = 'Search recipes…',
-  maxWidth = 280,
+  placeholder = 'Search or select recipe…',
+  maxWidth = 999,
 }) => {
-  const [query, setQuery] = useState('');
+  const selectedRecipe = useMemo(
+    () => recipes.find((r) => r.id === value) || null,
+    [recipes, value]
+  );
+  const [query, setQuery] = useState(selectedRecipe?.title || '');
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery(selectedRecipe?.title || '');
+    }
+  }, [selectedRecipe?.title, open]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return recipes;
-    return recipes.filter((r) => r.title.toLowerCase().includes(q));
-  }, [recipes, query]);
+    const list = !q || q === (selectedRecipe?.title || '').toLowerCase()
+      ? recipes
+      : recipes.filter((r) => r.title.toLowerCase().includes(q));
+    return list.slice(0, 12);
+  }, [recipes, query, selectedRecipe?.title]);
 
   return (
-    <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+    <div style={{ position: 'relative', width: '100%', maxWidth }}>
       <input
+        id={id}
         type="search"
         className="input"
         placeholder={placeholder}
         value={query}
+        autoComplete="off"
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
         onChange={(e) => {
-          const next = e.target.value;
-          setQuery(next);
-          const q = next.trim().toLowerCase();
-          if (q) {
-            const firstMatch = recipes.find((r) => r.title.toLowerCase().includes(q));
-            if (firstMatch) onChange(firstMatch.id);
-          }
+          setQuery(e.target.value);
+          setOpen(true);
+          if (!e.target.value.trim()) onChange('');
         }}
-        style={{ width: 150, fontSize: '0.8rem', padding: '0.22rem 0.45rem' }}
+        style={{ width: '100%', fontSize: '0.9rem', padding: '0.45rem 0.7rem', minHeight: 40 }}
       />
-      <select
-        id={id}
-        className="input"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={{ maxWidth, fontSize: '0.82rem', padding: '0.22rem 0.45rem' }}
-      >
-        {!value && <option value="">Choose recipe…</option>}
-        {filtered.length === 0 ? (
-          <option value="" disabled>
-            No matching recipes
-          </option>
-        ) : (
-          filtered.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.title}
-            </option>
-          ))
-        )}
-      </select>
+      {open && (
+        <ul
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 4px)',
+            left: 0,
+            right: 0,
+            zIndex: 50,
+            listStyle: 'none',
+            margin: 0,
+            padding: '0.25rem',
+            maxHeight: 240,
+            overflowY: 'auto',
+            borderRadius: 10,
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border)',
+            boxShadow: 'var(--shadow-lg)',
+          }}
+        >
+          {filtered.length === 0 ? (
+            <li style={{ padding: '0.55rem 0.7rem', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+              No matching recipes
+            </li>
+          ) : (
+            filtered.map((r) => (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onChange(r.id);
+                    setQuery(r.title);
+                    setOpen(false);
+                  }}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '0.55rem 0.7rem',
+                    border: 'none',
+                    borderRadius: 7,
+                    cursor: 'pointer',
+                    fontSize: '0.86rem',
+                    color: r.id === value ? 'var(--accent)' : 'var(--text-primary)',
+                    fontWeight: r.id === value ? 700 : 400,
+                    background: r.id === value ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+                  }}
+                >
+                  {r.title}
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+      )}
     </div>
   );
 };
@@ -253,12 +301,24 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         </div>
       </div>
 
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.6rem' }}>
+      {/* Segmented Tabs (full-width thumb-friendly on mobile) */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: '0.35rem',
+          padding: '0.25rem',
+          marginBottom: '1rem',
+          borderRadius: 10,
+          background: 'var(--bg-input)',
+          border: '1px solid var(--border)',
+        }}
+      >
         <button
           type="button"
           id="combustion-tab-live"
           className={`btn btn-sm ${activeTab === 'live' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ minHeight: 40, justifyContent: 'center', fontWeight: 700 }}
           onClick={() => setActiveTab('live')}
         >
           Live Probe
@@ -267,6 +327,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
           type="button"
           id="combustion-tab-history"
           className={`btn btn-sm ${activeTab === 'history' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ minHeight: 40, justifyContent: 'center', fontWeight: 700 }}
           onClick={() => setActiveTab('history')}
         >
           Cook Histories ({probeHistory.length})
@@ -275,23 +336,23 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
       {/* Live Probe & Relay Config */}
       {activeTab === 'live' && (
-      <div className="card" style={{ padding: '1rem 1.25rem', marginBottom: '1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.75rem' }}>
+      <div className="card" style={{ padding: '1rem', marginBottom: '1.25rem', display: 'grid', gap: '0.85rem' }}>
+        <div style={{ display: 'grid', gap: '0.5rem' }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: '1.02rem' }}>Live Probe & Relay Config</h3>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Live Probe & Relay Config</h3>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>
               Connect via Bluetooth (and optionally relay to other devices) or watch a live stream.
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem', flexWrap: 'wrap' }}>
-            <span style={{ color: 'var(--text-secondary)' }}>Save cooks to:</span>
+          <div style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem' }}>
+            <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>Save cooks to:</span>
             <RecipePicker
               id="combustion-target-recipe-select"
               recipes={recipes}
               value={targetRecipeId}
               onChange={setTargetRecipeId}
               placeholder="Filter recipes…"
-              maxWidth={260}
+              maxWidth={999}
             />
           </div>
         </div>

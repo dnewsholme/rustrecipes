@@ -745,13 +745,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         border: source !== 'idle' ? '1px solid var(--accent)' : undefined,
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.9rem', flexWrap: 'wrap' }}>
+      <div style={{ display: 'grid', gap: '0.6rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.94rem', flexWrap: 'wrap' }}>
           <Radio size={16} style={{ color: source !== 'idle' ? 'var(--accent)' : 'var(--text-muted)' }} />
           <span>Live Combustion Probe</span>
-          {status && <span style={{ fontSize: '0.75rem', fontWeight: 400, color: 'var(--text-secondary)' }}>· {status}</span>}
+          {status && <span style={{ fontSize: '0.78rem', fontWeight: 400, color: 'var(--text-secondary)' }}>· {status}</span>}
         </div>
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '0.45rem' }}>
           {source === 'idle' ? (
             <>
               {rememberedDevice && (
@@ -759,57 +759,39 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   type="button"
                   id="probe-reconnect-ble-btn"
                   className="btn btn-primary btn-sm"
+                  style={{ minHeight: 40, justifyContent: 'center' }}
                   onClick={handleReconnectBle}
                   title="Reconnect without the picker. On Chrome, enable chrome://flags/#enable-web-bluetooth-new-permissions-backend to remember devices across reloads."
                 >
-                  <Bluetooth size={14} /> Reconnect{rememberedDevice.name ? `: ${rememberedDevice.name}` : ''}
+                  <Bluetooth size={15} /> Reconnect{rememberedDevice.name ? `: ${rememberedDevice.name}` : ''}
                 </button>
               )}
               <button
                 type="button"
                 id="probe-connect-ble-btn"
                 className={`btn btn-sm ${rememberedDevice ? 'btn-secondary' : 'btn-primary'}`}
+                style={{ minHeight: 40, justifyContent: 'center', ...(!bleSupported ? { opacity: 0.7 } : {}) }}
                 onClick={handleConnectBle}
-                style={!bleSupported ? { opacity: 0.7 } : undefined}
                 title={
                   bleSupported
                     ? 'Pair via Web Bluetooth. Tip: enable chrome://flags/#enable-web-bluetooth-new-permissions-backend in Chrome to remember the probe across reloads.'
                     : 'Click for Web Bluetooth setup instructions'
                 }
               >
-                <Bluetooth size={14} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
+                <Bluetooth size={15} /> {rememberedDevice ? 'Pair New' : 'Bluetooth'}
               </button>
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.25rem',
-                  fontSize: '0.74rem',
-                  color: 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                }}
-                title="Include Combustion Display and Booster (MeatNet) nodes in the Bluetooth picker. Note: Chrome's native picker does not let web pages sort by signal strength."
-              >
-                <input
-                  id="probe-meatnet-toggle"
-                  type="checkbox"
-                  checked={includeMeatNet}
-                  onChange={(e) => setIncludeMeatNet(e.target.checked)}
-                />
-                MeatNet
-              </label>
               <button
                 type="button"
                 id="probe-connect-stream-btn"
                 className="btn btn-secondary btn-sm"
+                style={{ minHeight: 40, justifyContent: 'center' }}
                 onClick={() => {
                   requestTimerNotificationPermission();
                   setSource('stream');
                 }}
                 title="Watch a live stream relayed from your phone or a Pi/ESP32"
               >
-                <Radio size={14} /> Live Stream
+                <Radio size={15} /> Live Stream
               </button>
             </>
           ) : (
@@ -819,32 +801,61 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   type="button"
                   id="probe-relay-toggle-btn"
                   className={`btn btn-sm ${relayEnabled ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ minHeight: 40, justifyContent: 'center' }}
                   onClick={() => setRelayEnabled((v) => !v)}
                   title="Use this phone as a proxy to stream probe readings to your other devices"
                 >
-                  <Share2 size={14} /> {relayEnabled ? `Relaying${relayCount > 0 ? ` (${relayCount})` : ''}` : 'Relay Off'}
+                  <Share2 size={15} /> {relayEnabled ? `Relaying${relayCount > 0 ? ` (${relayCount})` : ''}` : 'Relay Off'}
                 </button>
               )}
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleDisconnect}>
+              <button type="button" className="btn btn-secondary btn-sm" style={{ minHeight: 40, justifyContent: 'center' }} onClick={handleDisconnect}>
                 Disconnect
               </button>
             </>
           )}
+        </div>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          {source === 'idle' && (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                fontSize: '0.8rem',
+                color: 'var(--text-secondary)',
+                cursor: 'pointer',
+                userSelect: 'none',
+                padding: '0.35rem 0.65rem',
+                borderRadius: 999,
+                border: '1px solid var(--border)',
+                background: includeMeatNet ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+              }}
+              title="Include Combustion Display and Booster (MeatNet) nodes in the Bluetooth picker. Note: Chrome's native picker does not let web pages sort by signal strength."
+            >
+              <input
+                id="probe-meatnet-toggle"
+                type="checkbox"
+                checked={includeMeatNet}
+                onChange={(e) => setIncludeMeatNet(e.target.checked)}
+              />
+              Include Display / Booster (MeatNet)
+            </label>
+          )}
           <button
             type="button"
             id="probe-settings-toggle-btn"
-            className={`btn btn-sm ${showProbeSettings ? 'btn-primary' : 'btn-ghost'}`}
+            className={`btn btn-sm ${showProbeSettings ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setShowProbeSettings((v) => !v)}
             title="Configure target temperature, prediction mode, and SafeCook on the probe"
-            style={{ fontSize: '0.75rem' }}
+            style={{ fontSize: '0.8rem', minHeight: 34 }}
           >
-            <SlidersHorizontal size={13} /> Settings
+            <SlidersHorizontal size={14} /> Probe Settings
           </button>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
             onClick={() => setShowRelayHelp((v) => !v)}
-            style={{ fontSize: '0.75rem' }}
+            style={{ fontSize: '0.8rem', minHeight: 34 }}
           >
             API
           </button>
@@ -979,20 +990,22 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       )}
 
       {(samples.length > 0 || source !== 'idle') && (
-        <div style={{ display: 'flex', gap: '0.45rem', justifyContent: 'flex-end', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.55rem' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '0.65rem' }}>
           <button
             type="button"
             id="probe-end-save-btn"
             className="btn btn-primary btn-sm"
+            style={{ flex: '2 1 180px', minHeight: 42, justifyContent: 'center', fontWeight: 700 }}
             disabled={saving || samples.length === 0}
             onClick={handleEndAndSaveCook}
             title={samples.length === 0 ? 'Waiting for readings before saving' : 'Disconnect probe and save this session to the Cook Log'}
           >
-            <Save size={14} /> {saving ? 'Saving…' : `End & Save Cook${samples.length > 0 ? ` (${samples.length})` : ''}`}
+            <Save size={15} /> {saving ? 'Saving…' : `End & Save Cook${samples.length > 0 ? ` (${samples.length})` : ''}`}
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            style={{ flex: '1 1 100px', minHeight: 42, justifyContent: 'center' }}
             onClick={() => {
               handleDisconnect();
               setSamples([]);
@@ -1001,7 +1014,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setLastUpdatedAt(null);
             }}
           >
-            <Trash2 size={14} /> Discard
+            <Trash2 size={15} /> Discard
           </button>
         </div>
       )}
@@ -1011,19 +1024,48 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           id="probe-settings-panel"
           style={{
             background: 'var(--bg-input)',
-            padding: '0.75rem 0.85rem',
+            padding: '0.9rem',
             borderRadius: 10,
+            border: '1px solid var(--border)',
             display: 'grid',
-            gap: '0.65rem',
-            fontSize: '0.8rem',
+            gap: '0.8rem',
+            fontSize: '0.84rem',
           }}
         >
-          <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
+          <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
             Probe Device Configuration (Bluetooth UART)
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-              <span>Target (°{tempUnit.toUpperCase()})</span>
+
+          {/* Quick pull temperature presets for one-tap mobile setup */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+            {[
+              { label: 'Rare', c: 46 },
+              { label: 'Med Rare', c: 49 },
+              { label: 'Medium', c: 55 },
+              { label: 'Pork', c: 58 },
+              { label: 'Poultry', c: 74 },
+            ].map((preset) => {
+              const displayVal = tempUnit === 'f' ? Math.round((preset.c * 9) / 5 + 32) : preset.c;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ fontSize: '0.76rem', minHeight: 34, padding: '0.2rem 0.55rem' }}
+                  onClick={() => {
+                    setTargetInput(String(displayVal));
+                    setAlertFired(false);
+                  }}
+                >
+                  {preset.label} {displayVal}°{tempUnit.toUpperCase()}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.5rem', alignItems: 'end' }}>
+            <label style={{ display: 'grid', gap: '0.25rem' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Target (°{tempUnit.toUpperCase()})</span>
               <input
                 type="number"
                 className="input"
@@ -1033,23 +1075,27 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   setTargetInput(e.target.value);
                   setAlertFired(false);
                 }}
-                style={{ width: 80, padding: '0.2rem 0.4rem', fontSize: '0.82rem' }}
+                style={{ width: '100%', padding: '0.45rem 0.6rem', fontSize: '0.92rem', minHeight: 40 }}
               />
             </label>
-            <select
-              className="input"
-              value={predictionMode}
-              onChange={(e) => setPredictionMode(Number(e.target.value) as 0 | 1 | 2)}
-              style={{ padding: '0.2rem 0.45rem', fontSize: '0.82rem' }}
-            >
-              <option value={1}>Time to Removal</option>
-              <option value={2}>Removal & Resting</option>
-              <option value={0}>Prediction Off</option>
-            </select>
+            <label style={{ display: 'grid', gap: '0.25rem' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Prediction Mode</span>
+              <select
+                className="input"
+                value={predictionMode}
+                onChange={(e) => setPredictionMode(Number(e.target.value) as 0 | 1 | 2)}
+                style={{ width: '100%', padding: '0.45rem 0.6rem', fontSize: '0.88rem', minHeight: 40 }}
+              >
+                <option value={1}>Time to Removal</option>
+                <option value={2}>Removal & Resting</option>
+                <option value={0}>Prediction Off</option>
+              </select>
+            </label>
             <button
               type="button"
               id="probe-apply-prediction-btn"
               className="btn btn-primary btn-sm"
+              style={{ minHeight: 40, justifyContent: 'center', fontWeight: 700 }}
               disabled={sendingConfig || (predictionMode !== 0 && targetC == null)}
               onClick={() => {
                 const c = predictionMode === 0 ? 0 : (targetC ?? 54);
@@ -1064,14 +1110,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             </button>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', borderTop: '1px solid var(--border)', paddingTop: '0.55rem' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-              <span>SafeCook (USDA)</span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.5rem', alignItems: 'end', borderTop: '1px solid var(--border)', paddingTop: '0.65rem' }}>
+            <label style={{ display: 'grid', gap: '0.25rem' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>SafeCook (USDA)</span>
               <select
                 className="input"
                 value={safeCookProduct}
                 onChange={(e) => setSafeCookProduct(Number(e.target.value))}
-                style={{ padding: '0.2rem 0.45rem', fontSize: '0.82rem' }}
+                style={{ width: '100%', padding: '0.45rem 0.6rem', fontSize: '0.88rem', minHeight: 40 }}
               >
                 {SAFECOOK_SIMPLIFIED_PRODUCTS.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1084,6 +1130,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               type="button"
               id="probe-apply-safecook-btn"
               className="btn btn-secondary btn-sm"
+              style={{ minHeight: 40, justifyContent: 'center' }}
               disabled={sendingConfig}
               onClick={() => {
                 const name = SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === safeCookProduct)?.label || 'SafeCook';
@@ -1098,16 +1145,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             <button
               type="button"
               className="btn btn-ghost btn-sm"
+              style={{ minHeight: 40, justifyContent: 'center' }}
               disabled={sendingConfig}
               onClick={() => sendUartCommand(buildResetFoodSafeCommand(), 'SafeCook timer reset.')}
               title="Reset SafeCook log reduction and timer on the probe"
             >
-              <RotateCcw size={13} /> Reset
+              <RotateCcw size={14} /> Reset SafeCook
             </button>
           </div>
 
           {configStatus && (
-            <div style={{ color: '#10b981', fontWeight: 600, fontSize: '0.78rem' }}>{configStatus}</div>
+            <div style={{ color: '#10b981', fontWeight: 600, fontSize: '0.82rem' }}>{configStatus}</div>
           )}
         </div>
       )}
