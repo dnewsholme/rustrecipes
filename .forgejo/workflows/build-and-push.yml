@@ -91,6 +91,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Ensure Rust toolchain is available
+        run: |
+          if ! command -v cc >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates
+          fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
       - name: Run Playwright UI tests & generate V8 coverage report
         run: |
           set -e
