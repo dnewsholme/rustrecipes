@@ -18,6 +18,7 @@ export interface LiveProbeSample {
   probeId?: string;
   prediction?: CombustionPrediction | null;
   rawSensorsC?: number[] | null;
+  seq?: number;
 }
 
 export const COMBUSTION_COMPANY_ID = 0x09c7;
@@ -105,6 +106,92 @@ export function buildConfigureFoodSafeCommand(productId: number): Uint8Array {
 /** Reset Food Safe / SafeCook calculations (0x08). */
 export function buildResetFoodSafeCommand(): Uint8Array {
   return buildUartRequest(0x08, new Uint8Array(0));
+}
+
+/** Read Session Information (0x03): returns { sessionId, samplePeriodMs }. */
+export function buildReadSessionInfoCommand(): Uint8Array {
+  return buildUartRequest(0x03, new Uint8Array(0));
+}
+
+/** Read Logs (0x04): requests historic records in [startSeq, endSeq] inclusive. */
+export function buildReadLogsCommand(startSeq: number, endSeq: number): Uint8Array {
+  const payload = new Uint8Array(8);
+  const view = new DataView(payload.buffer);
+  view.setUint32(0, Math.max(0, startSeq >>> 0), true);
+  view.setUint32(4, Math.max(0, endSeq >>> 0), true);
+  return buildUartRequest(0x04, payload);
+}
+
+/**
+ * Parses a Combustion UART response frame:
+ * [0xCA, 0xFE, crcLo, crcHi, msgType, success, payloadLen, ...payload]
+ */
+export function parseUartResponseFrame(
+  view: DataView
+): { msgType: number; success: boolean; payload: Uint8Array } | null {
+  if (view.byteLength < 7) return null;
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  if (bytes[0] !== 0xca || bytes[1] !== 0xfe) return null;
+  const msgType = bytes[4];
+  const success = bytes[5] === 1;
+  const len = bytes[6];
+  if (bytes.length < 7 + len) return null;
+  return {
+    msgType,
+    success,
+    payload: bytes.slice(7, 7 + len),
+  };
+}
+
+export function decodeReadSessionInfoResponse(
+  payload: Uint8Array
+): { sessionId: number; samplePeriodMs: number } | null {
+  if (payload.length < 6) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  return {
+    sessionId: view.getUint32(0, true),
+    samplePeriodMs: view.getUint16(4, true),
+  };
+}
+
+/**
+ * Decodes a Read Log Response (0x04) 24-byte payload:
+ * [seq(4), rawTempData(13), predictionLog(7)]
+ */
+export function decodeReadLogResponse(
+  payload: Uint8Array
+): { seq: number; coreC: number; surfaceC: number | null; ambientC: number | null; rawSensorsC: number[] } | null {
+  if (payload.length < 18) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const seq = view.getUint32(0, true);
+  const sensors = decodeRawSensors(payload, 4);
+  if (sensors.length !== 8) return null;
+  // Byte 17 (first byte of Prediction Log) encodes Virtual Sensors:
+  // bits 0..2 = Core (0..5), bits 3..4 = Surface (0..3 -> T4..T7), bits 5..6 = Ambient (0..3 -> T5..T8)
+  const vs = payload[17] ?? 0;
+  const coreIdx = Math.min(5, vs & 0x07);
+  const surfaceIdx = Math.min(3, (vs >> 3) & 0x03) + 3;
+  const ambientIdx = Math.min(3, (vs >> 5) & 0x03) + 4;
+  const coreC = sensors[coreIdx];
+  const surfaceC = sensors[surfaceIdx] ?? sensors[3];
+  const ambientC = sensors[ambientIdx] ?? sensors[7];
+  if (!Number.isFinite(coreC) || coreC <= -19 || coreC >= 320) return null;
+  return {
+    seq,
+    coreC,
+    surfaceC: Number.isFinite(surfaceC) && surfaceC > -19 && surfaceC < 350 ? surfaceC : null,
+    ambientC: Number.isFinite(ambientC) && ambientC > -19 && ambientC < 400 ? ambientC : null,
+    rawSensorsC: sensors,
+  };
+}
+
+/** Reads [minSeq, maxSeq] from the first 8 bytes of a GATT Probe Status notification. */
+export function decodeProbeStatusLogRange(view: DataView): { minSeq: number; maxSeq: number } | null {
+  if (view.byteLength < 22) return null;
+  const minSeq = view.getUint32(0, true);
+  const maxSeq = view.getUint32(4, true);
+  if (maxSeq < minSeq) return null;
+  return { minSeq, maxSeq };
 }
 
 export function identifyCombustionDevice(mfgPayload: DataView): {
@@ -291,6 +378,7 @@ export function decodeCombustionStatusPayload(
     const ambientC = sensors[ambientIdx] ?? sensors[7];
     if (Number.isFinite(coreC) && coreC > -19 && coreC < 320) {
       const prediction = decodePredictionStatus(bytes, tempOffset + 15);
+      const seq = tempOffset === 8 && bytes.length >= 8 ? view.getUint32(4, true) : undefined;
       return {
         timestampSec: Date.now() / 1000,
         coreC,
@@ -299,6 +387,7 @@ export function decodeCombustionStatusPayload(
         probeId,
         prediction,
         rawSensorsC: sensors,
+        ...(seq != null ? { seq } : {}),
       };
     }
   }

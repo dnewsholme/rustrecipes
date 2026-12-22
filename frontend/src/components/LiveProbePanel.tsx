@@ -20,16 +20,23 @@ import {
   COMBUSTION_SERVICE_UUID,
   COMBUSTION_UART_RX_CHAR_UUID,
   COMBUSTION_UART_SERVICE_UUID,
+  COMBUSTION_UART_TX_CHAR_UUID,
   SAFECOOK_SIMPLIFIED_PRODUCTS,
   buildConfigureFoodSafeCommand,
+  buildReadLogsCommand,
+  buildReadSessionInfoCommand,
   buildResetFoodSafeCommand,
   buildSetPredictionCommand,
   bytesToHex,
   decodeCombustionStatusPayload,
+  decodeProbeStatusLogRange,
+  decodeReadLogResponse,
+  decodeReadSessionInfoResponse,
   formatPredictionDuration,
   formatTemp,
   identifyCombustionDevice,
   isWebBluetoothSupported,
+  parseUartResponseFrame,
   readingsToCombustionCsv,
   type LiveProbeSample,
 } from '../utils/combustionBle';
@@ -113,6 +120,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [predictionMode, setPredictionMode] = useState<0 | 1 | 2>(1);
   const [safeCookProduct, setSafeCookProduct] = useState<number>(2);
   const [sendingConfig, setSendingConfig] = useState(false);
+  const [syncingLogs, setSyncingLogs] = useState(false);
   const [configStatus, setConfigStatus] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanListExpanded, setScanListExpanded] = useState(true);
@@ -870,6 +878,154 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     } finally {
       gattBusyRef.current = false;
       setSendingConfig(false);
+    }
+  };
+
+  const handleSyncProbeLogs = async () => {
+    setConfigStatus(null);
+    setError(null);
+    let server = bleDeviceRef.current?.gatt;
+    if (!server || !server.connected) {
+      if (bleDeviceRef.current?.gatt) {
+        setConfigStatus('Connecting over GATT to catch up historic logs…');
+        try {
+          server = await bleDeviceRef.current.gatt.connect();
+        } catch (connErr: any) {
+          setConfigStatus(null);
+          setError(`GATT connect failed: ${connErr?.message || connErr}. Use "Connect via Bluetooth (GATT)" first.`);
+          return;
+        }
+      } else {
+        setError('Pair with the probe first (or click "Connect via Bluetooth (GATT)") to catch up logs.');
+        return;
+      }
+    }
+    if (gattBusyRef.current) {
+      setError('Another Bluetooth GATT operation is in progress. Wait a moment and try again.');
+      return;
+    }
+
+    setSyncingLogs(true);
+    gattBusyRef.current = true;
+    try {
+      const statusService = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
+      const statusChar = await statusService.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
+      const statusVal: DataView = await statusChar.readValue();
+      const range = decodeProbeStatusLogRange(statusVal);
+      if (!range) {
+        setConfigStatus('No historic logs reported by probe yet.');
+        return;
+      }
+
+      const existingSeqs = samples.map((s) => s.seq).filter((v): v is number => typeof v === 'number');
+      const maxExistingSeq = existingSeqs.length > 0 ? Math.max(...existingSeqs) : -1;
+      const MAX_BATCH = 600;
+      const startSeq =
+        maxExistingSeq >= range.minSeq && maxExistingSeq < range.maxSeq
+          ? maxExistingSeq + 1
+          : Math.max(range.minSeq, range.maxSeq - MAX_BATCH + 1);
+      const endSeq = range.maxSeq;
+      if (startSeq > endSeq) {
+        setConfigStatus(`Already up to date (seq #${range.maxSeq}).`);
+        return;
+      }
+
+      const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
+      const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
+      const txChar = await uartService.getCharacteristic(COMBUSTION_UART_TX_CHAR_UUID);
+
+      const collected: Array<{ seq: number; coreC: number; surfaceC: number | null; ambientC: number | null; rawSensorsC: number[] }> = [];
+      let samplePeriodMs = 5000;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let doneResolve: (() => void) | null = null;
+
+      const finish = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        doneResolve?.();
+      };
+      const bumpIdle = (ms = 1800) => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(finish, ms);
+      };
+
+      const onTx = (ev: any) => {
+        const val: DataView | undefined = ev?.target?.value;
+        if (!val) return;
+        const parsed = parseUartResponseFrame(val);
+        if (!parsed || !parsed.success) return;
+        if (parsed.msgType === 0x03) {
+          const info = decodeReadSessionInfoResponse(parsed.payload);
+          if (info && info.samplePeriodMs >= 100 && info.samplePeriodMs <= 60000) {
+            samplePeriodMs = info.samplePeriodMs;
+          }
+        } else if (parsed.msgType === 0x04) {
+          const rec = decodeReadLogResponse(parsed.payload);
+          if (rec) {
+            collected.push(rec);
+            setConfigStatus(`Syncing logs (${collected.length}/${endSeq - startSeq + 1})…`);
+          }
+          bumpIdle(1500);
+        }
+      };
+
+      await txChar.startNotifications();
+      txChar.addEventListener('characteristicvaluechanged', onTx);
+      try {
+        await rxChar.writeValue(buildReadSessionInfoCommand());
+        await new Promise((r) => setTimeout(r, 250));
+        setConfigStatus(`Requesting logs #${startSeq}–#${endSeq}…`);
+        await rxChar.writeValue(buildReadLogsCommand(startSeq, endSeq));
+        await new Promise<void>((resolve) => {
+          doneResolve = resolve;
+          bumpIdle(4000);
+        });
+      } finally {
+        txChar.removeEventListener('characteristicvaluechanged', onTx);
+        await txChar.stopNotifications().catch(() => {});
+      }
+
+      if (collected.length === 0) {
+        setConfigStatus('No missing log records returned by probe.');
+        return;
+      }
+
+      const nowSec = Date.now() / 1000;
+      const periodSec = samplePeriodMs / 1000;
+      const probeLabel = bleDeviceRef.current?.name || 'ble-probe';
+      setSamples((prev) => {
+        const bySeq = new Map<number, LiveProbeSample>();
+        const withoutSeq: LiveProbeSample[] = [];
+        for (const s of prev) {
+          if (typeof s.seq === 'number') {
+            bySeq.set(s.seq, s);
+          } else {
+            withoutSeq.push(s);
+          }
+        }
+        for (const r of collected) {
+          const estimatedTs = nowSec - Math.max(0, endSeq - r.seq) * periodSec;
+          bySeq.set(r.seq, {
+            timestampSec: estimatedTs,
+            coreC: r.coreC,
+            surfaceC: r.surfaceC,
+            ambientC: r.ambientC,
+            probeId: probeLabel,
+            rawSensorsC: r.rawSensorsC,
+            seq: r.seq,
+          });
+        }
+        const merged = [...withoutSeq, ...Array.from(bySeq.values())];
+        merged.sort((a, b) => a.timestampSec - b.timestampSec);
+        return merged.slice(-3600);
+      });
+      setLastUpdatedAt(Date.now());
+      setPacketCount((c) => Math.max(c, collected.length));
+      setConfigStatus(`Synced ${collected.length} historic reading${collected.length === 1 ? '' : 's'} (#${startSeq}–#${endSeq}).`);
+    } catch (err: any) {
+      setError(`Failed to sync logs: ${err?.message || err}`);
+    } finally {
+      gattBusyRef.current = false;
+      setSyncingLogs(false);
     }
   };
 
@@ -1893,6 +2049,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                     <Bluetooth size={13} /> Reconnect (GATT){rememberedDevice.name ? `: ${rememberedDevice.name}` : ''}
                   </button>
                 )}
+                <button
+                  type="button"
+                  id="probe-sync-logs-btn"
+                  className="btn btn-secondary btn-sm"
+                  style={{ fontSize: '0.74rem', minHeight: 32 }}
+                  disabled={syncingLogs || sendingConfig}
+                  onClick={handleSyncProbeLogs}
+                  title="Download missing historic temperature readings from the probe's onboard memory over GATT UART"
+                >
+                  <RotateCcw size={13} /> {syncingLogs ? 'Syncing…' : 'Catch Up / Sync Logs'}
+                </button>
                 <button
                   type="button"
                   id="probe-connect-gatt-btn"
