@@ -240,10 +240,43 @@ export function decodeCombustionStatusPayload(
     if (bytes.length < tempOffset + 13) continue;
     const sensors = decodeRawSensors(bytes, tempOffset);
     if (sensors.length !== 8) continue;
+
+    // Mode and ID byte (offset + 13): bits 0..1 = Mode (0=Normal, 1=Instant Read, 2=Reserved, 3=Error)
+    const modeByte = bytes[tempOffset + 13] ?? 0;
+    const probeMode = modeByte & 0x03;
+
+    // Instant Read mode: ONLY T1 (sensors[0]) has the reading; T2–T8 are 0 (-20.0°C).
+    if (probeMode === 1) {
+      const instantC = sensors[0];
+      if (Number.isFinite(instantC) && instantC > -19 && instantC < 320) {
+        return {
+          timestampSec: Date.now() / 1000,
+          coreC: instantC,
+          surfaceC: null,
+          ambientC: null,
+          probeId,
+          prediction: {
+            state: 1,
+            stateLabel: 'Instant Read',
+            mode: 0,
+            type: 0,
+            setpointC: null,
+            heatStartC: null,
+            secondsRemaining: null,
+            estimatedCoreC: null,
+          },
+          rawSensorsC: [instantC],
+        };
+      }
+      continue;
+    }
+
+    // Battery Status and Virtual Sensors byte (offset + 14):
+    // bit 0 = Battery status; bits 1..3 = Core (0..5); bits 4..5 = Surface (0..3 -> T4..T7); bits 6..7 = Ambient (0..3 -> T5..T8)
     const vsByte = bytes[tempOffset + 14] ?? 0;
-    const coreIdx = Math.min(5, vsByte & 0x07);
-    const surfaceIdx = Math.min(3, (vsByte >> 3) & 0x03) + 3;
-    const ambientIdx = Math.min(3, (vsByte >> 5) & 0x03) + 4;
+    const coreIdx = Math.min(5, (vsByte >> 1) & 0x07);
+    const surfaceIdx = Math.min(3, (vsByte >> 4) & 0x03) + 3;
+    const ambientIdx = Math.min(3, (vsByte >> 6) & 0x03) + 4;
     const coreC = sensors[coreIdx];
     const surfaceC = sensors[surfaceIdx] ?? sensors[3];
     const ambientC = sensors[ambientIdx] ?? sensors[7];
