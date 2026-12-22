@@ -906,7 +906,8 @@ async fn create_recipe(
 
     let recipe = blocking(move || -> Result<Recipe, std::io::Error> {
         let id = unique_recipe_id(&input.title);
-        let recipe = input.into_recipe(id, user.id, false, true);
+        let default_public = storage::get_user_preferences(&user.id).default_recipe_public;
+        let recipe = input.into_recipe(id, user.id, false, default_public);
         storage::save_recipe(&recipe)?;
         Ok(recipe)
     })

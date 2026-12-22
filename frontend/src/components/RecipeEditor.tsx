@@ -55,11 +55,11 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     setVideoUrl(initialRecipe?.video_url || '');
     setImageUrl(initialRecipe?.image || '');
     setCombustionUrl(initialRecipe?.combustion_csv || '');
-    setIsPublic(initialRecipe?.is_public ?? true);
+    setIsPublic(initialRecipe?.is_public ?? defaultIsPublic);
     setNutrition(initialRecipe?.nutrition ?? null);
     setIngredientsText(initialRecipe?.ingredients?.join('\n') || '');
     setMarkdown(initialRecipe?.markdown || '');
-  }, [initialRecipe]);
+  }, [initialRecipe, defaultIsPublic]);
 
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
