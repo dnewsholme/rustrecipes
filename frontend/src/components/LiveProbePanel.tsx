@@ -52,6 +52,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
+  const blePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastNotifyAtRef = useRef<number>(0);
   const advAbortRef = useRef<AbortController | null>(null);
   const streamAbortRef = useRef(false);
   const lastRelayAtRef = useRef(0);
@@ -95,6 +97,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   }, [latest, targetC, alertFired, tempUnit]);
 
   const cleanupBle = () => {
+    if (blePollRef.current) {
+      clearInterval(blePollRef.current);
+      blePollRef.current = null;
+    }
     try {
       advAbortRef.current?.abort();
     } catch {}
@@ -282,38 +288,50 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       const characteristic = await service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
       bleCharRef.current = characteristic;
 
-      characteristic.addEventListener('characteristicvaluechanged', (ev: any) => {
-        const value: DataView | undefined = ev.target?.value;
-        if (!value) return;
+      const handleValue = (value: DataView | undefined, fromNotify: boolean) => {
+        if (!value || value.byteLength === 0) return;
+        if (fromNotify) lastNotifyAtRef.current = Date.now();
         const decoded = decodeCombustionStatusPayload(value, deviceName, false);
         if (decoded) {
           setStatus(`Connected: ${deviceName}`);
           setError(null);
           recordSample(decoded);
         } else {
-          setStatus(`Raw packet (${value.byteLength}B: ${bytesToHex(value).slice(0, 16)}…)`);
+          setStatus(`Connected: ${deviceName} (raw ${value.byteLength}B: ${bytesToHex(value).slice(0, 20)}…)`);
         }
+      };
+
+      characteristic.addEventListener('characteristicvaluechanged', (ev: any) => {
+        handleValue(ev.target?.value, true);
       });
 
-      await characteristic.startNotifications();
-      setSource('ble');
-      setStatus(`Connected: ${deviceName}`);
-
-      // Immediately read the current value so temperatures appear right away instead of waiting for the next notify
+      // Read initial value BEFORE startNotifications to avoid GATT "operation in progress" errors
+      let readErrMsg: string | null = null;
       try {
         const initial: DataView = await characteristic.readValue();
-        if (initial && initial.byteLength > 0) {
-          const decoded = decodeCombustionStatusPayload(initial, deviceName, false);
-          if (decoded) {
-            setStatus(`Connected: ${deviceName}`);
-            recordSample(decoded);
-          } else {
-            setStatus(`Connected: ${deviceName} (packet ${initial.byteLength}B: ${bytesToHex(initial).slice(0, 16)}…)`);
-          }
-        }
-      } catch {
-        setStatus(`Connected: ${deviceName} — waiting for reading…`);
+        handleValue(initial, false);
+      } catch (e: any) {
+        readErrMsg = e?.message || String(e);
       }
+
+      lastNotifyAtRef.current = 0;
+      await characteristic.startNotifications();
+      setSource('ble');
+
+      if (readErrMsg) {
+        setStatus(`Connected: ${deviceName} — waiting for notify (read: ${readErrMsg})`);
+      }
+
+      // Polling fallback: if Android/probe doesn't push notifications within 4s, poll readValue() every 2.5s
+      blePollRef.current = setInterval(async () => {
+        if (Date.now() - lastNotifyAtRef.current < 4000) return;
+        try {
+          const val: DataView = await characteristic.readValue();
+          handleValue(val, false);
+        } catch (pollErr: any) {
+          setStatus(`Connected: ${deviceName} — waiting for probe (${pollErr?.message || 'busy'})`);
+        }
+      }, 2500);
     } catch (gattErr: any) {
       // Fallback to passive BLE advertisements (useful on Android when pairing a Booster/Display or GATT fails)
       const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
