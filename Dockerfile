@@ -36,6 +36,7 @@ COPY build.rs ./
 COPY src src
 COPY templates templates
 COPY static static
+COPY frontend/public/manifest.json ./frontend/public/manifest.json
 
 # Touch main.rs to force recompilation of the actual code and copy artifacts out of cache mount
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -63,6 +64,7 @@ COPY src src
 COPY tests tests
 COPY templates templates
 COPY static static
+COPY frontend/public/manifest.json ./frontend/public/manifest.json
 
 # Stage 3: Create a minimal runtime image
 FROM debian:bookworm-slim

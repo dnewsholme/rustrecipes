@@ -38,7 +38,7 @@ async fn dynamic_manifest_json(
 ) -> impl IntoResponse {
     let base_raw = std::fs::read_to_string("frontend/dist/manifest.json")
         .or_else(|_| std::fs::read_to_string("frontend/public/manifest.json"))
-        .unwrap_or_else(|_| "{}".to_string());
+        .unwrap_or_else(|_| include_str!("../frontend/public/manifest.json").to_string());
     let mut json: serde_json::Value =
         serde_json::from_str(&base_raw).unwrap_or_else(|_| serde_json::json!({}));
 
