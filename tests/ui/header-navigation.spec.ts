@@ -168,12 +168,12 @@ test.describe('Bottom App-Style Navigation & Menus (Mobile)', () => {
     await expect(page.locator('#mobile-nav-meal-plan')).toBeVisible();
     await expect(page.locator('#mobile-nav-add')).toBeVisible();
     await expect(page.locator('#mobile-nav-shopping')).toBeVisible();
-    await expect(page.locator('#mobile-nav-temps')).toBeVisible();
+    await expect(page.locator('#mobile-nav-combustion')).toBeVisible();
 
-    // Navigate to Cooking Temperatures via bottom bar
-    await page.click('#mobile-nav-temps');
-    await expect(page).toHaveURL(/\/temps/);
-    await expect(page.locator('#cooking-temps-page')).toBeVisible();
+    // Navigate to Combustion Probe via bottom bar
+    await page.click('#mobile-nav-combustion');
+    await expect(page).toHaveURL(/\/combustion/);
+    await expect(page.locator('#combustion-page-view')).toBeVisible();
   });
 
   test('Account management and Settings menus work on mobile', async ({ page }) => {

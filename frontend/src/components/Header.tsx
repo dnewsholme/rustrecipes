@@ -815,6 +815,20 @@ export const Header: React.FC<HeaderProps> = ({
                         <span>Settings</span>
                       </button>
 
+                      <button
+                        id="mobile-menu-temps-btn"
+                        type="button"
+                        onClick={() => {
+                          setProfileDropdownOpen(false);
+                          navigate('temps');
+                        }}
+                        className="dropdown-item hide-when-sidebar"
+                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
+                      >
+                        <Thermometer size={16} />
+                        <span>Cooking Temps</span>
+                      </button>
+
                       <a
                         href={`${getAppBase()}/api/docs`}
                         target="_blank"
@@ -999,16 +1013,6 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
           <span>Shop</span>
-        </button>
-
-        <button
-          id="mobile-nav-temps"
-          type="button"
-          onClick={() => navigate('temps')}
-          className={`mobile-nav-item ${activeView === 'temps' ? 'active' : ''}`}
-        >
-          <Thermometer size={20} />
-          <span>Temps</span>
         </button>
 
         <button

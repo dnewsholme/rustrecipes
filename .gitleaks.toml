@@ -4,7 +4,7 @@ title = "RecipeManager Gitleaks Configuration"
 useDefault = true
 
 [allowlist]
-description = "Ignore intentional test fixtures and lockfiles"
+description = "Ignore intentional test fixtures, lockfiles, and example placeholders"
 paths = [
   '''^tests/''',
   '''^android-twa/''',
@@ -13,4 +13,7 @@ paths = [
   '''^package-lock\.json$''',
   '''^frontend/package-lock\.json$''',
   '''^frontend/dist/''',
+]
+regexes = [
+  '''Bearer (YOUR_API_TOKEN|\$API_TOKEN|<api-token>)''',
 ]
