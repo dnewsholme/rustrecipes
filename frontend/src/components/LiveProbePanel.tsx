@@ -873,15 +873,26 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       lastNotifyAtRef.current = 0;
       setStatus(`Enabling live notifications…`);
       let notifyErrMsg: string | null = null;
+      let notifyTimedOutOrBusy = false;
       gattBusyRef.current = true;
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
+          const t0 = Date.now();
           try {
             await withTimeout(characteristic.startNotifications(), 10000, 'Start notifications');
+            pushBleDiag('info', 'start-notifications', `ok in ${Date.now() - t0}ms (attempt ${attempt + 1})`);
             notifyErrMsg = null;
             break;
           } catch (ne: any) {
-            notifyErrMsg = ne?.message || String(ne);
+            const msg = String(ne?.message || ne);
+            notifyErrMsg = msg;
+            pushBleDiag('warn', 'start-notifications', `fail in ${Date.now() - t0}ms (attempt ${attempt + 1}): ${msg}`);
+            // Never pile a second GATT op on top of a timed-out or in-progress native op on Android Chrome!
+            if (/timed out|in progress|busy/i.test(msg)) {
+              notifyTimedOutOrBusy = true;
+              gattBackoffUntilRef.current = Date.now() + 6000;
+              break;
+            }
             if (attempt === 0) {
               await new Promise((r) => setTimeout(r, 600));
             }
@@ -895,18 +906,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       await new Promise((r) => setTimeout(r, 200));
 
       let readErrMsg: string | null = null;
-      if (Date.now() - lastNotifyAtRef.current > 500) {
+      if (!notifyTimedOutOrBusy && Date.now() - lastNotifyAtRef.current > 500) {
         setStatus(`Reading initial temps from ${deviceName}…`);
         gattBusyRef.current = true;
+        const t0 = Date.now();
         try {
           const initial: DataView = await withTimeout<DataView>(
             characteristic.readValue(),
             6000,
             'Initial read'
           );
+          pushBleDiag('info', 'initial-read', `ok in ${Date.now() - t0}ms`);
           handleValue(initial, false);
         } catch (e: any) {
           readErrMsg = e?.message || String(e);
+          pushBleDiag('warn', 'initial-read', `fail in ${Date.now() - t0}ms: ${readErrMsg}`);
+          if (/timed out|in progress|busy/i.test(readErrMsg || '')) {
+            gattBackoffUntilRef.current = Date.now() + 6000;
+          }
         } finally {
           gattBusyRef.current = false;
         }
@@ -1512,7 +1529,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           info.type === 'probe' || info.type === 'repeater'
             ? decodeCombustionStatusPayload(
                 payload,
-                info.serial ? `${info.label} ${info.serial}` : info.label,
+                info.serial ? `Probe ${info.serial}` : info.label,
                 true
               )
             : null;
