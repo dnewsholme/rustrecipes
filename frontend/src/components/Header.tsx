@@ -29,6 +29,7 @@ import {
 import type { AuthState } from '../types';
 import { getAppBase, resolveMediaUrl } from '../api';
 
+import type { ThemeId } from '../utils/theme';
 interface HeaderProps {
   auth: AuthState;
   activeView: string;
@@ -43,8 +44,8 @@ interface HeaderProps {
   onLogout: () => void;
   onOpenNewRecipe: () => void;
   onOpenImport?: () => void;
-  theme: 'dark' | 'light';
-  setTheme: (t: 'dark' | 'light') => void;
+  theme: ThemeId;
+  setTheme: (t: ThemeId) => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   activeRecipeName?: string;

@@ -130,3 +130,6 @@ Detailed standards are available in [.agents/coding_style.md](file:///home/daryl
    - Keep `#probe-settings-panel` organized into `Cook Config` and `Connection & Info` tabs (GATT connect/reconnect, Sync Logs, MeatNet toggle, Device Info). Do not re-add the inline API snippet button to `#live-probe-panel` (documented on `/api`).
    - Saving with no recipe selected stores an `unassigned` cook history entry; linking a cook moves it (deletes the old row) instead of duplicating. Cook notes/ratings are editable via `PUT`/`PATCH /api/v1/recipes/{id}/cook-log/{log_id}`.
    - Run `cargo fmt --all` before committing Rust changes (`src/mcp.rs`, `src/live_probe.rs`, etc.).
+6. **Keep MCP Server & Documentation Up to Date**:
+   - Whenever adding, removing, or changing REST API endpoints or core features, add/update the corresponding MCP tools in `src/mcp.rs` (with unit test coverage in `mcp::tests`) and update the `mcpTools` list in `frontend/src/components/AdminDashboardView.tsx` so the Admin MCP page tool count stays accurate.
+   - Keep `README.md`, `.agents/AGENTS.md`, and the relevant `wiki/` pages up to date in the same change whenever user-facing features, API/MCP endpoints, scheduled jobs, or conventions change.

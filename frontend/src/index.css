@@ -62,6 +62,82 @@
   --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.05);
 }
 
+[data-theme="botanical"] {
+  --bg-primary: #f4f1ea;
+  --bg-secondary: #fbfaf6;
+  --bg-card: #fbfaf6;
+  --bg-card-hover: #ece7dc;
+  --bg-input: #efeae0;
+  --bg-glass: rgba(244, 241, 234, 0.88);
+  --surface-color: #fbfaf6;
+  --surface-hover: #ece7dc;
+  --border-color: rgba(63, 89, 68, 0.18);
+
+  --text-primary: #1f2922;
+  --text-secondary: #4a5a4e;
+  --text-muted: #768579;
+
+  --border: rgba(63, 89, 68, 0.18);
+  --shadow-lg: 0 10px 25px -5px rgba(31, 41, 34, 0.08), 0 8px 10px -6px rgba(31, 41, 34, 0.05);
+}
+
+[data-theme="nord"] {
+  --bg-primary: #2e3440;
+  --bg-secondary: #353c4a;
+  --bg-card: #3b4252;
+  --bg-card-hover: #434c5e;
+  --bg-input: #353c4a;
+  --bg-glass: rgba(46, 52, 64, 0.88);
+  --surface-color: #353c4a;
+  --surface-hover: #434c5e;
+  --border-color: #4c566a;
+
+  --text-primary: #eceff4;
+  --text-secondary: #c0cadb;
+  --text-muted: #8a97ad;
+
+  --border: #4c566a;
+  --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.32), 0 4px 10px -4px rgba(0, 0, 0, 0.25);
+}
+
+[data-theme="midnight"] {
+  --bg-primary: #000000;
+  --bg-secondary: #08080a;
+  --bg-card: #0c0c0f;
+  --bg-card-hover: #141418;
+  --bg-input: #0a0a0d;
+  --bg-glass: rgba(0, 0, 0, 0.88);
+  --surface-color: #08080a;
+  --surface-hover: #141418;
+  --border-color: #1f1f26;
+
+  --text-primary: #f5f5f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --border: #1f1f26;
+  --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.7), 0 4px 10px -4px rgba(0, 0, 0, 0.6);
+}
+
+[data-theme="espresso"] {
+  --bg-primary: #17120e;
+  --bg-secondary: #1e1712;
+  --bg-card: #221a14;
+  --bg-card-hover: #2c221b;
+  --bg-input: #1e1712;
+  --bg-glass: rgba(23, 18, 14, 0.88);
+  --surface-color: #1e1712;
+  --surface-hover: #2c221b;
+  --border-color: #3a2d24;
+
+  --text-primary: #f3ebe3;
+  --text-secondary: #bfa996;
+  --text-muted: #8c7563;
+
+  --border: #3a2d24;
+  --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.45), 0 4px 10px -4px rgba(0, 0, 0, 0.35);
+}
+
 /* Glassmorphism utility */
 .glass {
   background: var(--bg-glass);

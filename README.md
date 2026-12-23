@@ -98,7 +98,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 | `/admin/oauth/clients/{id}` | `DELETE` | Revoke a registered OAuth MCP client and its tokens (admin). |
 | `/admin/mcp/activity` | `GET` | Recent persistent MCP tool-call activity feed (admin). |
 | `/admin/jobs` | `GET` | List scheduled background jobs (admin). |
-| `/admin/jobs/{id}/run` | `POST` | Trigger a scheduled job immediately (admin). |
+| `/admin/jobs/{id}/run` | `POST` | Trigger a scheduled job immediately; accepts `?force=true` to recalculate all recipes on `recipe_nutrition_backfill` (admin). |
 | `/temps` | `GET` | Internal meat doneness temperature reference. |
 | `/spices` | `GET` | Common kitchen pantry spices list. |
 | `/log7` | `GET` | USDA Log 7 poultry pasteurization hold-time calculator. |
@@ -112,13 +112,13 @@ Bearer token authentication (`Authorization: Bearer <token>`) — supporting per
 
 ## 🤖 MCP Server & OAuth 2.1 (Gemini / AI Clients)
 
-Recipe Manager ships a built-in **Streamable HTTP MCP server** (JSON-RPC 2.0) at `POST /mcp` (and `POST /api/v1/mcp`) with **31 tools**:
+Recipe Manager ships a built-in **Streamable HTTP MCP server** (JSON-RPC 2.0) at `POST /mcp` (and `POST /api/v1/mcp`) with **38 tools**:
 
-- **Recipes**: `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `bulk_update_recipes`, `delete_recipe`, `toggle_favorite`, `get_recipe_notes`, `save_recipe_notes`, `import_recipe_from_url`
-- **Tags & Pantry**: `search_by_ingredients`, `get_tags`, `rename_tag`
-- **Planning & History**: `get_meal_plan`, `add_to_meal_plan`, `remove_from_meal_plan`, `suggest_meal_plan`, `get_shopping_list`, `generate_shopping_list`, `log_recipe_cooked`, `get_cook_history`, `delete_cook_log`
+- **Recipes**: `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `bulk_update_recipes`, `delete_recipe`, `toggle_favorite`, `get_recipe_notes`, `save_recipe_notes`, `import_recipe_from_url`, `list_collections`
+- **Tags & Pantry**: `search_by_ingredients`, `get_tags`, `rename_tag`, `delete_tag`
+- **Planning & History**: `get_meal_plan`, `add_to_meal_plan`, `remove_from_meal_plan`, `suggest_meal_plan`, `get_shopping_list`, `generate_shopping_list`, `log_recipe_cooked`, `get_cook_history`, `update_cook_log`, `get_cook_stats`, `delete_cook_log`, `get_user_preferences`
 - **Combustion Live & History**: `get_combustion_live`, `push_combustion_reading`, `clear_combustion_live`, `archive_combustion_live`, `get_combustion_history`
-- **Reference & Admin**: `get_cooking_temps`, `get_spices`, `get_system_info` (admin), `get_application_logs` (admin)
+- **Reference & Admin**: `get_cooking_temps`, `get_spices`, `get_system_info` (admin), `get_application_logs` (admin), `list_admin_jobs` (admin), `run_admin_job` (admin)
 
 ### OAuth 2.1 Discovery & Endpoints
 Unauthenticated `POST /mcp` requests return `401 Unauthorized` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge so OAuth-only MCP connectors (such as **Gemini**) can connect automatically:

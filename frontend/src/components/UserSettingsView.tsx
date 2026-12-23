@@ -36,12 +36,12 @@ import {
 } from 'lucide-react';
 import type { AuthState, UserPreferences } from '../types';
 import { api, getAppBase } from '../api';
-import { ACCENT_PRESETS, applyAccentColor } from '../utils/theme';
+import { ACCENT_PRESETS, THEME_PRESETS, applyAccentColor, isLightTheme, type ThemeId } from '../utils/theme';
 
 interface UserSettingsViewProps {
   auth: AuthState;
-  theme: 'dark' | 'light';
-  setTheme: (t: 'dark' | 'light') => void;
+  theme: ThemeId;
+  setTheme: (t: ThemeId) => void;
   prefs: UserPreferences;
   setPrefs: (p: UserPreferences) => void;
   canInstallPwa?: boolean;
@@ -417,23 +417,84 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
       <section style={cardStyle}>
         <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Preferences &amp; Cooking Defaults</h2>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Theme</div>
-            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-              Switch between dark and light appearance.
+        <div style={{ display: 'grid', gap: '0.65rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Theme</div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                Pick a color palette for your kitchen workspace.
+              </div>
             </div>
+            <button
+              type="button"
+              id="theme-toggle-btn"
+              onClick={() => setTheme(isLightTheme(theme) ? 'dark' : 'light')}
+              className="btn btn-secondary btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 120, justifyContent: 'center' }}
+            >
+              {isLightTheme(theme) ? <Moon size={15} /> : <Sun size={15} />}
+              <span>{isLightTheme(theme) ? 'Dark Mode' : 'Light Mode'}</span>
+            </button>
           </div>
-          <button
-            type="button"
-            id="theme-toggle-btn"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="btn btn-secondary btn-sm"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 120, justifyContent: 'center' }}
+
+          <div
+            id="theme-preset-grid"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))',
+              gap: '0.5rem',
+            }}
           >
-            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
-          </button>
+            {THEME_PRESETS.map((preset) => {
+              const selected = theme === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  id={`theme-preset-${preset.id}`}
+                  aria-pressed={selected}
+                  onClick={() => setTheme(preset.id)}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    padding: '0.55rem 0.65rem',
+                    borderRadius: 10,
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    background: preset.previewBg,
+                    color: preset.previewText,
+                    border: selected ? '2px solid var(--accent)' : '1px solid var(--border-color)',
+                    boxShadow: selected ? '0 0 0 2px var(--accent-glow)' : 'none',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 24,
+                        height: 12,
+                        borderRadius: 4,
+                        background: preset.previewCard,
+                        border: '1px solid rgba(128,128,128,0.28)',
+                      }}
+                    />
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 8,
+                        height: 8,
+                        borderRadius: '999px',
+                        background: selected ? 'var(--accent)' : 'rgba(128,128,128,0.35)',
+                      }}
+                    />
+                  </div>
+                  <div style={{ fontSize: '0.8rem', fontWeight: 700, lineHeight: 1.2 }}>{preset.label}</div>
+                  <div style={{ fontSize: '0.68rem', opacity: 0.72, lineHeight: 1.2 }}>{preset.description}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div style={rowStyle}>

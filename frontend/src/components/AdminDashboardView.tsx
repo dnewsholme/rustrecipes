@@ -2265,31 +2265,40 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
 
           <div style={cardStyle}>
-            <h4 style={{ margin: '0 0 0.65rem' }}>Available MCP Tools (25)</h4>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', fontSize: '0.8rem' }}>
-              {[
+            {(() => {
+              const mcpTools = [
                 'list_recipes', 'get_recipe', 'create_recipe', 'update_recipe', 'bulk_update_recipes', 'delete_recipe',
                 'toggle_favorite', 'get_recipe_notes', 'save_recipe_notes',
                 'get_meal_plan', 'add_to_meal_plan', 'remove_from_meal_plan', 'suggest_meal_plan',
                 'get_shopping_list', 'generate_shopping_list',
-                'search_by_ingredients', 'get_tags', 'rename_tag',
-                'log_recipe_cooked', 'get_cook_history',
+                'search_by_ingredients', 'get_tags', 'rename_tag', 'delete_tag',
+                'list_collections', 'get_user_preferences',
+                'log_recipe_cooked', 'get_cook_history', 'update_cook_log', 'get_cook_stats', 'delete_cook_log',
+                'get_combustion_live', 'push_combustion_reading', 'clear_combustion_live', 'archive_combustion_live', 'get_combustion_history',
                 'get_cooking_temps', 'get_spices', 'import_recipe_from_url',
-                'get_system_info (admin)', 'get_application_logs (admin)',
-              ].map((t) => (
-                <code
-                  key={t}
-                  style={{
-                    padding: '0.25rem 0.55rem',
-                    borderRadius: '6px',
-                    background: 'var(--bg-primary)',
-                    border: '1px solid var(--border-color)',
-                  }}
-                >
-                  {t}
-                </code>
-              ))}
-            </div>
+                'get_system_info (admin)', 'get_application_logs (admin)', 'list_admin_jobs (admin)', 'run_admin_job (admin)',
+              ];
+              return (
+                <>
+                  <h4 style={{ margin: '0 0 0.65rem' }}>Available MCP Tools ({mcpTools.length})</h4>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', fontSize: '0.8rem' }}>
+                    {mcpTools.map((t) => (
+                      <code
+                        key={t}
+                        style={{
+                          padding: '0.25rem 0.55rem',
+                          borderRadius: '6px',
+                          background: 'var(--bg-primary)',
+                          border: '1px solid var(--border-color)',
+                        }}
+                      >
+                        {t}
+                      </code>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
           {/* Connected OAuth Apps (#1) */}
@@ -2574,159 +2583,169 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </div>
               )}
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', marginTop: 'auto', borderTop: '1px solid var(--border-color)', paddingTop: '0.6rem' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={job.enabled}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', borderTop: '1px solid var(--border-color)', paddingTop: '0.6rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                    <input
+                      type="checkbox"
+                      checked={job.enabled}
+                      disabled={savingJobId === job.id}
+                      onChange={async (e) => {
+                        setSavingJobId(job.id);
+                        try {
+                          await api.updateAdminJob(job.id, { enabled: e.target.checked });
+                          showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
+                          loadJobs();
+                        } catch (err: any) {
+                          showNotice('err', err.message || 'Failed to update job');
+                        } finally {
+                          setSavingJobId(null);
+                        }
+                      }}
+                    />
+                    {job.enabled ? 'On' : 'Off'}
+                  </label>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.8rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                    Every
+                    <input
+                      type="number"
+                      min={1}
+                      max={720}
+                      value={jobIntervals[job.id] ?? String(job.interval_hours)}
+                      onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
+                      style={{ ...inputStyle, width: '62px', padding: '0.22rem 0.4rem', fontSize: '0.8rem', height: 28 }}
+                    />
+                    h
+                  </label>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '0.22rem 0.55rem', fontSize: '0.76rem', minHeight: 28, whiteSpace: 'nowrap' }}
                     disabled={savingJobId === job.id}
-                    onChange={async (e) => {
-                      setSavingJobId(job.id);
-                      try {
-                        await api.updateAdminJob(job.id, { enabled: e.target.checked });
-                        showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
-                        loadJobs();
-                      } catch (err: any) {
-                        showNotice('err', err.message || 'Failed to update job');
-                      } finally {
-                        setSavingJobId(null);
-                      }
-                    }}
-                  />
-                  {job.enabled ? 'On' : 'Off'}
-                </label>
-
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                  Every
-                  <input
-                    type="number"
-                    min={1}
-                    max={720}
-                    value={jobIntervals[job.id] ?? String(job.interval_hours)}
-                    onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
-                    style={{ ...inputStyle, width: '62px', padding: '0.22rem 0.4rem', fontSize: '0.8rem' }}
-                  />
-                  h
-                </label>
-
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem' }}
-                  disabled={savingJobId === job.id}
-                  onClick={async () => {
-                    const hrs = Number(jobIntervals[job.id]);
-                    if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
-                      showNotice('err', 'Interval must be between 1 and 720 hours.');
-                      return;
-                    }
-                    setSavingJobId(job.id);
-                    try {
-                      await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
-                      showNotice('ok', 'Schedule saved.');
-                      loadJobs();
-                    } catch (err: any) {
-                      showNotice('err', err.message || 'Failed to save schedule');
-                    } finally {
-                      setSavingJobId(null);
-                    }
-                  }}
-                >
-                  <Save size={12} /> Save
-                </button>
-
-                {job.id === 'thumbnail_backfill' && (
-                  <button
-                    type="button"
-                    id="rebuild-all-thumbnails-btn"
-                    className="btn btn-secondary btn-sm"
-                    style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem', marginLeft: 'auto' }}
-                    disabled={savingJobId === job.id || runningJobId === job.id}
-                    title="Delete all existing thumbnails and recreate them from the full-resolution uploads"
                     onClick={async () => {
-                      if (!window.confirm('Delete all existing thumbnails and recreate them now?')) return;
+                      const hrs = Number(jobIntervals[job.id]);
+                      if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
+                        showNotice('err', 'Interval must be between 1 and 720 hours.');
+                        return;
+                      }
                       setSavingJobId(job.id);
-                      setRunningJobId(job.id);
                       try {
-                        const res = await api.resetAdminJobProcessed(job.id);
-                        await api.runAdminJob(job.id);
-                        showNotice('ok', `Deleted ${res.cleared} old thumbnail(s) and recreated thumbnails.`);
+                        await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
+                        showNotice('ok', 'Schedule saved.');
                         loadJobs();
-                        if (expandedJobLogs[job.id]) {
-                          loadJobLogs(job.id);
-                        }
                       } catch (err: any) {
-                        showNotice('err', err.message || 'Failed to rebuild thumbnails');
+                        showNotice('err', err.message || 'Failed to save schedule');
                       } finally {
                         setSavingJobId(null);
-                        setRunningJobId(null);
                       }
                     }}
                   >
-                    <RotateCcw size={12} /> {runningJobId === job.id ? 'Rebuilding...' : 'Rebuild All'}
+                    <Save size={12} /> Save
                   </button>
-                )}
+                </div>
 
-                {job.id === 'recipe_nutrition_backfill' && (
-                  <button
-                    type="button"
-                    id="recalculate-all-nutrition-btn"
-                    className="btn btn-secondary btn-sm"
-                    style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem' }}
-                    disabled={savingJobId === job.id || runningJobId === job.id}
-                    title="Recalculate and overwrite nutrition info on all recipes (uses local USDA estimates first, then Gemini if configured)"
-                    onClick={async () => {
-                      if (!window.confirm('Recalculate and overwrite nutrition info on ALL recipes now? (Uses local estimates first, then Gemini batches if configured.)')) return;
-                      setSavingJobId(job.id);
-                      setRunningJobId(job.id);
-                      const started = performance.now();
-                      try {
-                        await api.runAdminJob(job.id, { force: true });
-                        const elapsedMs = Math.round(performance.now() - started);
-                        setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
-                        showNotice('ok', `Recalculated nutrition info across recipes in ${elapsedMs}ms.`);
-                        loadJobs();
-                        if (expandedJobLogs[job.id]) {
-                          loadJobLogs(job.id);
-                        }
-                      } catch (err: any) {
-                        showNotice('err', err.message || 'Failed to recalculate nutrition');
-                        loadJobs();
-                      } finally {
-                        setSavingJobId(null);
-                        setRunningJobId(null);
-                      }
-                    }}
-                  >
-                    <RotateCcw size={12} /> {runningJobId === job.id ? 'Recalculating...' : 'Recalculate All'}
-                  </button>
-                )}
-
-                {(job.id === 'recipe_entity_cleanup' ||
+                {(job.id === 'thumbnail_backfill' ||
+                  job.id === 'recipe_entity_cleanup' ||
                   job.id === 'recipe_intro_cleanup' ||
                   job.id === 'recipe_nutrition_backfill' ||
                   job.id === 'recipe_tag_backfill') && (
-                  <button
-                    type="button"
-                    id={`reset-job-${job.id}-btn`}
-                    className="btn btn-secondary btn-sm"
-                    style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem', marginLeft: 'auto' }}
-                    disabled={savingJobId === job.id}
-                    title="Clear the processed-recipes queue so the next run re-scans all recipes"
-                    onClick={async () => {
-                      setSavingJobId(job.id);
-                      try {
-                        const res = await api.resetAdminJobProcessed(job.id);
-                        showNotice('ok', `Reset ${res.cleared} processed recipe(s) for "${job.name}".`);
-                      } catch (err: any) {
-                        showNotice('err', err.message || 'Failed to reset job queue');
-                      } finally {
-                        setSavingJobId(null);
-                      }
-                    }}
-                  >
-                    <RotateCcw size={12} /> Reset Queue
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', marginLeft: 'auto' }}>
+                    {job.id === 'thumbnail_backfill' && (
+                      <button
+                        type="button"
+                        id="rebuild-all-thumbnails-btn"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '0.22rem 0.55rem', fontSize: '0.76rem', minHeight: 28, whiteSpace: 'nowrap' }}
+                        disabled={savingJobId === job.id || runningJobId === job.id}
+                        title="Delete all existing thumbnails and recreate them from the full-resolution uploads"
+                        onClick={async () => {
+                          if (!window.confirm('Delete all existing thumbnails and recreate them now?')) return;
+                          setSavingJobId(job.id);
+                          setRunningJobId(job.id);
+                          try {
+                            const res = await api.resetAdminJobProcessed(job.id);
+                            await api.runAdminJob(job.id);
+                            showNotice('ok', `Deleted ${res.cleared} old thumbnail(s) and recreated thumbnails.`);
+                            loadJobs();
+                            if (expandedJobLogs[job.id]) {
+                              loadJobLogs(job.id);
+                            }
+                          } catch (err: any) {
+                            showNotice('err', err.message || 'Failed to rebuild thumbnails');
+                          } finally {
+                            setSavingJobId(null);
+                            setRunningJobId(null);
+                          }
+                        }}
+                      >
+                        <RotateCcw size={12} /> {runningJobId === job.id ? 'Rebuilding...' : 'Rebuild All'}
+                      </button>
+                    )}
+
+                    {job.id === 'recipe_nutrition_backfill' && (
+                      <button
+                        type="button"
+                        id="recalculate-all-nutrition-btn"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '0.22rem 0.55rem', fontSize: '0.76rem', minHeight: 28, whiteSpace: 'nowrap' }}
+                        disabled={savingJobId === job.id || runningJobId === job.id}
+                        title="Recalculate and overwrite nutrition info on all recipes (uses local USDA estimates first, then Gemini if configured)"
+                        onClick={async () => {
+                          if (!window.confirm('Recalculate and overwrite nutrition info on ALL recipes now? (Uses local estimates first, then Gemini batches if configured.)')) return;
+                          setSavingJobId(job.id);
+                          setRunningJobId(job.id);
+                          const started = performance.now();
+                          try {
+                            await api.runAdminJob(job.id, { force: true });
+                            const elapsedMs = Math.round(performance.now() - started);
+                            setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
+                            showNotice('ok', `Recalculated nutrition info across recipes in ${elapsedMs}ms.`);
+                            loadJobs();
+                            if (expandedJobLogs[job.id]) {
+                              loadJobLogs(job.id);
+                            }
+                          } catch (err: any) {
+                            showNotice('err', err.message || 'Failed to recalculate nutrition');
+                            loadJobs();
+                          } finally {
+                            setSavingJobId(null);
+                            setRunningJobId(null);
+                          }
+                        }}
+                      >
+                        <RotateCcw size={12} /> {runningJobId === job.id ? 'Recalculating...' : 'Recalculate All'}
+                      </button>
+                    )}
+
+                    {(job.id === 'recipe_entity_cleanup' ||
+                      job.id === 'recipe_intro_cleanup' ||
+                      job.id === 'recipe_nutrition_backfill' ||
+                      job.id === 'recipe_tag_backfill') && (
+                      <button
+                        type="button"
+                        id={`reset-job-${job.id}-btn`}
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '0.22rem 0.55rem', fontSize: '0.76rem', minHeight: 28, whiteSpace: 'nowrap' }}
+                        disabled={savingJobId === job.id}
+                        title="Clear the processed-recipes queue so the next run re-scans all recipes"
+                        onClick={async () => {
+                          setSavingJobId(job.id);
+                          try {
+                            const res = await api.resetAdminJobProcessed(job.id);
+                            showNotice('ok', `Reset ${res.cleared} processed recipe(s) for "${job.name}".`);
+                          } catch (err: any) {
+                            showNotice('err', err.message || 'Failed to reset job queue');
+                          } finally {
+                            setSavingJobId(null);
+                          }
+                        }}
+                      >
+                        <RotateCcw size={12} /> Reset Queue
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 

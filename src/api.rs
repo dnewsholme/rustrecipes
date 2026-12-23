@@ -2305,6 +2305,15 @@ pub async fn create_user_api_token(
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to create API token: {e}")))?;
 
+    crate::email::send_security_alert_to_user_bg(
+        &record.user_id,
+        "API token created",
+        &format!(
+            "A new personal API token (\"{}\", prefix {}) was created.",
+            record.name, record.token_prefix
+        ),
+    );
+
     Ok((
         StatusCode::CREATED,
         Json(CreatedApiTokenResponse {
@@ -2322,12 +2331,18 @@ pub async fn delete_user_api_token(
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let uid = user.id;
-    let deleted = blocking(move || storage::delete_user_api_token(&id, &uid))
+    let uid_del = uid.clone();
+    let deleted = blocking(move || storage::delete_user_api_token(&id, &uid_del))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to delete API token: {e}")))?;
     if deleted == 0 {
         return Err(ApiError::NotFound);
     }
+    crate::email::send_security_alert_to_user_bg(
+        &uid,
+        "API token revoked",
+        "A personal API token was revoked from your account.",
+    );
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
@@ -3587,6 +3602,11 @@ async fn revoke_my_oauth_grant(user: CurrentUser, Path(id): Path<String>) -> Api
     if deleted == 0 {
         return Err(ApiError::NotFound);
     }
+    crate::email::send_security_alert_to_user_bg(
+        &user.id,
+        "OAuth app access revoked",
+        "Access for a connected OAuth / MCP application was revoked.",
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4258,6 +4278,19 @@ async fn change_user_password_api(
         ),
     )
     .await;
+    crate::email::send_security_alert_email_bg(
+        &email,
+        if had_password {
+            "Password changed"
+        } else {
+            "Password set"
+        },
+        if had_password {
+            "Your local account password was changed."
+        } else {
+            "A local password was added to your account."
+        },
+    );
     Ok(Json(serde_json::json!({
         "success": true,
         "has_password": true,
@@ -4338,6 +4371,11 @@ async fn mfa_enable_api(
         .await?
         .map_err(|e| ApiError::Internal(format!("Failed to enable MFA: {e}")))?;
     info!("User {} enabled TOTP MFA", email);
+    crate::email::send_security_alert_email_bg(
+        &email,
+        "Two-factor authentication enabled",
+        "TOTP multi-factor authentication (MFA) was enabled on your account.",
+    );
     Ok(Json(serde_json::json!({
         "enabled": true,
         "recovery_codes": plain,
@@ -4378,6 +4416,11 @@ async fn mfa_disable_api(
         .await?
         .map_err(|e| ApiError::Internal(format!("Failed to disable MFA: {e}")))?;
     info!("User {} disabled TOTP MFA", email);
+    crate::email::send_security_alert_email_bg(
+        &email,
+        "Two-factor authentication disabled",
+        "TOTP multi-factor authentication (MFA) was disabled on your account.",
+    );
     Ok(Json(serde_json::json!({ "enabled": false })))
 }
 
@@ -4394,6 +4437,11 @@ async fn unlink_account_api(
     if !accounts.iter().any(|a| a.id == account_id) {
         return Err(ApiError::NotFound);
     }
+    let unlinked_provider = accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .map(|a| a.provider.clone())
+        .unwrap_or_else(|| "external".to_string());
     let has_other_login = blocking({
         let uid = uid.clone();
         move || {
@@ -4409,12 +4457,18 @@ async fn unlink_account_api(
             "Cannot unlink your only sign-in method. Set a password or add a passkey first.",
         ));
     }
+    let uid_alert = uid.clone();
     let deleted = blocking(move || storage::unlink_account(&uid, &account_id))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to unlink account: {e}")))?;
     if deleted == 0 {
         return Err(ApiError::NotFound);
     }
+    crate::email::send_security_alert_to_user_bg(
+        &uid_alert,
+        "Linked account removed",
+        &format!("Unlinked {unlinked_provider} sign-in provider from your account."),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 

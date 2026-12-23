@@ -49,7 +49,7 @@ const UserSettingsView = lazy(() =>
 import type { Recipe, AuthState, ActiveTimer, UserPreferences, RecipeCollection } from './types';
 import { DEFAULT_USER_PREFERENCES } from './types';
 import { api, getAppBase, resolveMediaUrl } from './api';
-import { applyAccentColor } from './utils/theme';
+import { applyAccentColor, type ThemeId } from './utils/theme';
 import {
   Sparkles,
   Star,
@@ -171,8 +171,12 @@ export const App: React.FC = () => {
   const [mealPlanIds, setMealPlanIds] = useState<Set<string>>(new Set());
 
   // Theme
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    return (localStorage.getItem('theme') as 'dark' | 'light') || 'dark';
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    const saved = localStorage.getItem('theme') as ThemeId | null;
+    if (saved && ['dark', 'light', 'botanical', 'nord', 'midnight', 'espresso'].includes(saved)) {
+      return saved;
+    }
+    return 'dark';
   });
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [sharedImportUrl, setSharedImportUrl] = useState('');

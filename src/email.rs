@@ -370,6 +370,121 @@ async fn send_welcome_email(
     Ok(())
 }
 
+/// Sends a branded security alert email in the background when SMTP is configured.
+/// Controlled by optional `security_email_enabled` setting (defaults to enabled).
+/// Never blocks or fails the caller's request.
+pub fn send_security_alert_email_bg(to_email: &str, event_title: &str, summary: &str) {
+    if matches!(
+        storage::get_setting("security_email_enabled").as_deref(),
+        Some("false") | Some("0")
+    ) {
+        return;
+    }
+    let to = to_email.trim().to_string();
+    if to.is_empty() || !to.contains('@') {
+        return;
+    }
+    let Some(cfg) = load_smtp_config() else {
+        return;
+    };
+    let title = event_title.trim().to_string();
+    let detail = summary.trim().to_string();
+    tokio::spawn(async move {
+        if let Err(err) = send_security_alert_email(&cfg, &to, &title, &detail).await {
+            warn!("Failed to send security alert email to {}: {}", to, err);
+        } else {
+            info!("Sent security alert email '{}' to {}", title, to);
+        }
+    });
+}
+
+/// Looks up the user's email address by ID and sends a security alert email in the background.
+pub fn send_security_alert_to_user_bg(user_id: &str, event_title: &str, summary: &str) {
+    if let Some(u) = storage::find_user_by_id(user_id) {
+        send_security_alert_email_bg(&u.email, event_title, summary);
+    }
+}
+
+async fn send_security_alert_email(
+    cfg: &SmtpConfig,
+    to_email: &str,
+    event_title: &str,
+    summary: &str,
+) -> Result<(), String> {
+    let from_addr = cfg
+        .from_email
+        .parse()
+        .map_err(|e| format!("Invalid from_email '{}': {e}", cfg.from_email))?;
+    let from = Mailbox::new(Some(cfg.from_name.clone()), from_addr);
+    let to_addr = to_email
+        .parse()
+        .map_err(|e| format!("Invalid recipient '{}': {e}", to_email))?;
+    let to = Mailbox::new(None, to_addr);
+
+    let app_name = brand_name(cfg);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let timestamp = crate::logs::format_unix_secs_rfc3339(now_secs, 0);
+    let plain_body = format!(
+        "Security Alert — {app_name}\n\n\
+         Event: {event_title}\n\
+         Account: {to_email}\n\
+         Time: {timestamp}\n\
+         Details: {summary}\n\n\
+         If you did not make this change, sign in immediately, change your password, and revoke active sessions."
+    );
+
+    let body_html = format!(
+        r#"<p style="margin:0 0 14px;">A security change was just made to your account (<strong style="color:#f9fafb;">{}</strong>).</p>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#0f1115;border:1px solid #272b36;border-radius:10px;">
+          <tr><td style="padding:11px 16px;font-size:13px;color:#9ca3af;">Event</td><td style="padding:11px 16px;font-size:13px;color:#f59e0b;text-align:right;font-weight:700;">{}</td></tr>
+          <tr><td style="padding:11px 16px;border-top:1px solid #272b36;font-size:13px;color:#9ca3af;">Time</td><td style="padding:11px 16px;border-top:1px solid #272b36;font-size:13px;color:#f3f4f6;text-align:right;">{}</td></tr>
+          <tr><td style="padding:11px 16px;border-top:1px solid #272b36;font-size:13px;color:#9ca3af;">Details</td><td style="padding:11px 16px;border-top:1px solid #272b36;font-size:13px;color:#f3f4f6;text-align:right;">{}</td></tr>
+        </table>
+        <p style="margin:14px 0 0;font-size:13px;color:#fca5a5;">If you did not make this change, sign in immediately, update your password, and revoke any active sessions or tokens.</p>"#,
+        html_escape::encode_text(to_email),
+        html_escape::encode_text(event_title),
+        html_escape::encode_text(&timestamp),
+        html_escape::encode_text(summary),
+    );
+
+    let html_body = render_branded_email(
+        &app_name,
+        event_title,
+        &body_html,
+        None,
+        &format!("Automated security notification from {app_name}."),
+    );
+
+    let message = Message::builder()
+        .from(from)
+        .to(to)
+        .subject(format!("[{app_name}] Security alert: {event_title}"))
+        .multipart(
+            MultiPart::alternative()
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_PLAIN)
+                        .body(plain_body),
+                )
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_HTML)
+                        .body(html_body),
+                ),
+        )
+        .map_err(|e| format!("Failed to build security alert email: {e}"))?;
+
+    build_mailer(cfg)?
+        .send(message)
+        .await
+        .map_err(format_smtp_error)?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +629,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(send_err_empty_base.starts_with("SMTP send failed:"));
+
+        // Security alert email guards and MIME build + error formatting
+        let _ = storage::set_setting("security_email_enabled", "false");
+        send_security_alert_email_bg("user@example.com", "MFA enabled", "Enabled TOTP.");
+        let _ = storage::delete_setting("security_email_enabled");
+        send_security_alert_email_bg("not-an-email", "MFA enabled", "Enabled TOTP.");
+        send_security_alert_to_user_bg("nonexistent-user-id", "Passkey added", "Added key.");
+
+        let sec_err = send_security_alert_email(
+            &closed_cfg,
+            "user@example.com",
+            "Password changed",
+            "Your password was updated.",
+        )
+        .await
+        .unwrap_err();
+        assert!(sec_err.starts_with("SMTP send failed:"));
     }
 }

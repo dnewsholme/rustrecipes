@@ -1346,11 +1346,21 @@ async fn login_google_callback(
 
     if let Some(target_uid) = link_target_uid {
         return match storage::link_account(&target_uid, "google", &provider_uid, &user_info.email) {
-            Ok(_) => (
-                jar,
-                Redirect::to(&format!("{}/settings?linked=google", state.app_base)),
-            )
-                .into_response(),
+            Ok(_) => {
+                email::send_security_alert_to_user_bg(
+                    &target_uid,
+                    "Google account linked",
+                    &format!(
+                        "Linked Google account ({}) to your profile.",
+                        user_info.email
+                    ),
+                );
+                (
+                    jar,
+                    Redirect::to(&format!("{}/settings?linked=google", state.app_base)),
+                )
+                    .into_response()
+            }
             Err(e) => (
                 jar,
                 Redirect::to(&format!(
@@ -2015,11 +2025,18 @@ async fn login_oidc_callback(
 
     if let Some(target_uid) = link_target_uid {
         return match storage::link_account(&target_uid, "oidc", &oidc_sub, &email) {
-            Ok(_) => (
-                jar,
-                Redirect::to(&format!("{}/settings?linked=oidc", state.app_base)),
-            )
-                .into_response(),
+            Ok(_) => {
+                email::send_security_alert_to_user_bg(
+                    &target_uid,
+                    "OIDC account linked",
+                    &format!("Linked OIDC account ({email}) to your profile."),
+                );
+                (
+                    jar,
+                    Redirect::to(&format!("{}/settings?linked=oidc", state.app_base)),
+                )
+                    .into_response()
+            }
             Err(e) => (
                 jar,
                 Redirect::to(&format!(

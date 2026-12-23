@@ -32,7 +32,7 @@ impl Default for LogBuffer {
     }
 }
 
-fn format_unix_secs_rfc3339(secs: u64, millis: u32) -> String {
+pub fn format_unix_secs_rfc3339(secs: u64, millis: u32) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;

@@ -795,6 +795,62 @@ pub fn tool_catalog() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "update_cook_log",
+            "description": "Update the rating (1-5) and/or note on a cook log / Combustion history entry owned by the authenticated user.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["log_id"],
+                "properties": {
+                    "log_id": { "type": "string" },
+                    "rating": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 },
+                    "note": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_cook_stats",
+            "description": "Get cooking history stats and streaks for the authenticated user (top cooked recipes, monthly counts, streaks, ratings).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "get_user_preferences",
+            "description": "Get the authenticated user's saved preferences (unit system, theme, hidden sections, sidebar order, mobile nav shortcuts).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "list_collections",
+            "description": "List recipe collections / cookbooks for the authenticated user.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "delete_tag",
+            "description": "Remove a tag case-insensitively from all recipes owned by the authenticated user (or all recipes if admin).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["tag"],
+                "properties": {
+                    "tag": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_admin_jobs",
+            "description": "Admin only: list all scheduled background jobs and their status, schedule, and last run info.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "run_admin_job",
+            "description": "Admin only: trigger a scheduled background job immediately by ID (optional force=true recalculates all recipes for recipe_nutrition_backfill).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "force": { "type": "boolean" }
+                }
+            }
+        }),
     ]
 }
 
@@ -1694,6 +1750,98 @@ async fn tools_call(
                 }
             }
         },
+        "update_cook_log" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(log_id) = args
+                    .get("log_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: log_id"));
+                };
+                let rating = args.get("rating").and_then(Value::as_i64).map(|v| v as i32);
+                let note = args.get("note").and_then(Value::as_str).unwrap_or("");
+                match storage::update_cook_log(log_id, &c.id, rating, note) {
+                    Ok(0) => tool_error(format!("Cook log not found: {log_id}")),
+                    Ok(_) => tool_text(&json!({ "ok": true, "updated": log_id })),
+                    Err(e) => tool_error(format!("Failed to update cook log: {e}")),
+                }
+            }
+        },
+        "get_cook_stats" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let stats = storage::get_user_cook_stats(&c.id);
+                tool_text(&json!(stats))
+            }
+        },
+        "get_user_preferences" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let prefs = storage::get_user_preferences(&c.id);
+                tool_text(&json!(prefs))
+            }
+        },
+        "list_collections" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let collections = storage::list_collections_for_user(&c.id);
+                tool_text(&json!({ "collections": collections, "count": collections.len() }))
+            }
+        },
+        "delete_tag" => match require_auth(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(target_tag) = args
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: tag"));
+                };
+                let mut updated = 0usize;
+                for mut r in storage::list_recipes_for_user(Some(&c.id)) {
+                    if r.owner_id != c.id && !c.is_admin {
+                        continue;
+                    }
+                    let before = r.tags.len();
+                    r.tags.retain(|t| !t.eq_ignore_ascii_case(target_tag));
+                    if r.tags.len() != before && storage::save_recipe(&r).is_ok() {
+                        updated += 1;
+                    }
+                }
+                tool_text(&json!({ "ok": true, "tag": target_tag, "recipes_updated": updated }))
+            }
+        },
+        "list_admin_jobs" => match require_admin(caller) {
+            Err(e) => e,
+            Ok(_) => {
+                let jobs = crate::jobs::list_jobs();
+                tool_text(&json!({ "jobs": jobs, "count": jobs.len() }))
+            }
+        },
+        "run_admin_job" => match require_admin(caller) {
+            Err(e) => e,
+            Ok(c) => {
+                let Some(job_id) = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    return Err(RpcError::params("Missing required argument: id"));
+                };
+                let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let actor = storage::find_user_by_id(&c.id)
+                    .map(|u| u.email)
+                    .unwrap_or_else(|| c.id.clone());
+                match crate::jobs::run_job_now_with_options(job_id, &actor, force) {
+                    Ok(job) => tool_text(&json!(job)),
+                    Err(e) => tool_error(e),
+                }
+            }
+        },
         other => {
             return Err(RpcError::new(
                 METHOD_NOT_FOUND,
@@ -2170,6 +2318,61 @@ mod tests {
                 .iter()
                 .any(|e| e["id"] == log_id)
         );
+
+        // Update cook log rating & note
+        let (_, upd_log) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 50, "method": "tools/call",
+                "params": { "name": "update_cook_log", "arguments": { "log_id": log_id, "rating": 5, "note": "Updated via MCP" } }
+            }),
+        )
+        .await;
+        assert_eq!(upd_log["result"]["isError"], false);
+
+        // New read/admin MCP tools
+        for tool in [
+            "get_cook_stats",
+            "get_user_preferences",
+            "list_collections",
+            "list_admin_jobs",
+        ] {
+            let (_, resp) = call_mcp(
+                &app,
+                auth,
+                json!({
+                    "jsonrpc": "2.0", "id": 51, "method": "tools/call",
+                    "params": { "name": tool, "arguments": {} }
+                }),
+            )
+            .await;
+            assert_eq!(resp["result"]["isError"], false, "tool {tool} failed");
+        }
+
+        // Delete tag
+        let (_, del_tag) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 52, "method": "tools/call",
+                "params": { "name": "delete_tag", "arguments": { "tag": "nonexistent-mcp-tag" } }
+            }),
+        )
+        .await;
+        assert_eq!(del_tag["result"]["isError"], false);
+
+        // Run admin job
+        let (_, run_job) = call_mcp(
+            &app,
+            auth,
+            json!({
+                "jsonrpc": "2.0", "id": 53, "method": "tools/call",
+                "params": { "name": "run_admin_job", "arguments": { "id": "job_log_prune" } }
+            }),
+        )
+        .await;
+        assert_eq!(run_job["result"]["isError"], false);
 
         // Delete cook log
         let (_, del_log) = call_mcp(

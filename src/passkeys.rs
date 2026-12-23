@@ -162,6 +162,11 @@ pub async fn passkeys_register_finish(
             }
 
             tracing::info!("Passkey registered successfully for user_id='{}'", user_id);
+            crate::email::send_security_alert_to_user_bg(
+                &user_id,
+                "Passkey added",
+                &format!("A new passkey (\"{}\") was registered.", user_passkey.name),
+            );
             (StatusCode::OK, "Passkey registered successfully").into_response()
         }
         Err(e) => {
@@ -377,6 +382,11 @@ pub async fn passkeys_delete(jar: PrivateCookieJar, Path(id): Path<String>) -> i
     match storage::delete_passkey_by_id(&id, &user_id) {
         Ok(_) => {
             tracing::info!("Passkey deleted: id='{}' for user_id='{}'", id, user_id);
+            crate::email::send_security_alert_to_user_bg(
+                &user_id,
+                "Passkey removed",
+                "A passkey was deleted from your account.",
+            );
             (StatusCode::OK, "Passkey deleted").into_response()
         }
         Err(e) => {

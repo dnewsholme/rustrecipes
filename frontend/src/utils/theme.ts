@@ -1,3 +1,28 @@
+export type ThemeId = 'dark' | 'light' | 'botanical' | 'nord' | 'midnight' | 'espresso';
+
+export interface ThemePreset {
+  id: ThemeId;
+  label: string;
+  description: string;
+  isLight: boolean;
+  previewBg: string;
+  previewCard: string;
+  previewText: string;
+}
+
+export const THEME_PRESETS: ThemePreset[] = [
+  { id: 'dark', label: 'Slate Dark', description: 'Modern dark kitchen', isLight: false, previewBg: '#0f1115', previewCard: '#181b22', previewText: '#f3f4f6' },
+  { id: 'light', label: 'Crisp Light', description: 'Clean bright workspace', isLight: true, previewBg: '#f8fafc', previewCard: '#ffffff', previewText: '#0f172a' },
+  { id: 'botanical', label: 'Botanical', description: 'Warm cream & sage', isLight: true, previewBg: '#f4f1ea', previewCard: '#fbfaf6', previewText: '#1f2922' },
+  { id: 'nord', label: 'Nordic Frost', description: 'Cool arctic slate', isLight: false, previewBg: '#2e3440', previewCard: '#3b4252', previewText: '#eceff4' },
+  { id: 'midnight', label: 'Midnight OLED', description: 'True pure black', isLight: false, previewBg: '#000000', previewCard: '#0c0c0f', previewText: '#f5f5f5' },
+  { id: 'espresso', label: 'Espresso', description: 'Cozy warm coffee', isLight: false, previewBg: '#17120e', previewCard: '#221a14', previewText: '#f3ebe3' },
+];
+
+export function isLightTheme(id?: string | null): boolean {
+  return THEME_PRESETS.find((t) => t.id === id)?.isLight ?? false;
+}
+
 export interface AccentPreset {
   id: string;
   label: string;
