@@ -495,7 +495,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setSelectedStreamProbeId(probe.probe_id);
             }
             const probeSwitched = lastProbeKey != null && lastProbeKey !== probe.probe_id;
-            lastProbeKey = probe.probe_id;
             const serverStartMs =
               probe.started_at_sec && probe.started_at_sec > 1e9
                 ? probe.started_at_sec * 1000
@@ -531,6 +530,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   : null,
             }));
             if (mapped.length > 0) {
+              lastProbeKey = probe.probe_id;
               lastSeenTs = Math.max(lastSeenTs, mapped[mapped.length - 1].timestampSec);
               if (wasFirst || probeSwitched) {
                 setSamples(mapped);
@@ -2266,7 +2266,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 type="button"
                 className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
                 style={{ minHeight: 28, padding: '0 0.55rem', fontSize: '0.72rem', fontWeight: 600 }}
-                onClick={() => setSelectedStreamProbeId(p.probe_id)}
+                onClick={() => {
+                  setSelectedStreamProbeId(p.probe_id);
+                  setStreamRestartKey((k) => k + 1);
+                }}
               >
                 {p.probe_id} ({p.count})
               </button>
