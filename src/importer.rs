@@ -1960,4 +1960,29 @@ mod tests {
         assert_eq!(p_nut.sugar_g, Some(5.0));
         assert_eq!(p_nut.sodium_mg, Some(520.0));
     }
+
+    #[tokio::test]
+    async fn test_batch_gemini_helpers_empty_and_canonical_aisles() {
+        assert!(
+            estimate_nutrition_batch_with_gemini(&[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            classify_tags_batch_with_gemini(&[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            classify_aisles_batch_with_gemini(&[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(CANONICAL_AISLES.contains(&"Produce"));
+        assert!(CANONICAL_AISLES.contains(&"Pantry"));
+        assert!(CANONICAL_AISLES.contains(&"Other"));
+    }
 }

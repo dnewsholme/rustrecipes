@@ -7744,4 +7744,115 @@ mod tests {
         assert!(delete_user_session_by_id(&uid, &sid1).unwrap());
         assert!(resolve_session_user_id(&t1).is_none());
     }
+
+    #[test]
+    fn test_aisle_classification_duration_and_auto_cook_log_preservation() {
+        db_init("", "admin@example.com").unwrap();
+        let admin = find_user_by_email("admin@example.com").unwrap();
+
+        // Aisle local classifier
+        assert!(is_categorized_locally_for_aisle("chicken breast"));
+        assert!(is_categorized_locally_for_aisle("extra virgin olive oil"));
+        assert!(is_categorized_locally_for_aisle("sourdough bread"));
+        assert!(!is_categorized_locally_for_aisle("za'atar blend"));
+        assert!(!is_categorized_locally_for_aisle("miso"));
+
+        // Duration parser & objective tags
+        assert_eq!(parse_simple_duration_mins("15 mins"), Some(15));
+        assert_eq!(parse_simple_duration_mins("1 hr 20 min"), Some(80));
+        assert_eq!(parse_simple_duration_mins("2h"), Some(120));
+        assert_eq!(parse_simple_duration_mins(""), None);
+
+        let r = crate::models::Recipe {
+            id: "storage-cov-test".to_string(),
+            title: "Quick Beef Stir Fry".to_string(),
+            prep_time: Some("10m".to_string()),
+            cook_time: Some("15m".to_string()),
+            owner_id: admin.id.clone(),
+            is_public: true,
+            nutrition: Some(crate::models::NutritionInfo {
+                calories: Some(450.0),
+                protein_g: Some(32.0),
+                carbs_g: Some(15.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        save_recipe(&r).unwrap();
+        let tags = compute_local_objective_tags(&r);
+        assert!(tags.contains(&"quick".to_string()));
+        assert!(tags.contains(&"high-protein".to_string()));
+        assert!(tags.contains(&"low-carb".to_string()));
+
+        // Auto cook log removal preserves rated or probe-attached logs
+        let plain = add_cook_log(&r.id, &admin.id, None, "Marked as made from meal plan").unwrap();
+        let removed = remove_recent_auto_cook_log(&r.id, &admin.id, 12 * 3600).unwrap();
+        assert_eq!(removed, 1);
+        assert!(
+            !list_cook_logs(&r.id, &admin.id)
+                .iter()
+                .any(|l| l.id == plain.id)
+        );
+
+        let rated =
+            add_cook_log(&r.id, &admin.id, Some(5), "Marked as made from meal plan").unwrap();
+        let removed_rated = remove_recent_auto_cook_log(&r.id, &admin.id, 12 * 3600).unwrap();
+        assert_eq!(removed_rated, 0);
+        assert!(
+            list_cook_logs(&r.id, &admin.id)
+                .iter()
+                .any(|l| l.id == rated.id)
+        );
+        let _ = delete_cook_log(&rated.id, &admin.id);
+    }
+
+    #[test]
+    fn test_recalculate_all_nutrition_overwrites_existing_and_job_log_prune() {
+        db_init("", "admin@example.com").unwrap();
+        let admin = find_user_by_email("admin@example.com").unwrap();
+
+        let r = crate::models::Recipe {
+            id: "recalc-nut-cov".to_string(),
+            title: "Simple Flour Dough".to_string(),
+            servings: Some(4),
+            ingredients: vec!["400 g/14oz plain flour".to_string()],
+            owner_id: admin.id,
+            is_public: true,
+            nutrition: Some(crate::models::NutritionInfo {
+                calories: Some(99999.0),
+                source: Some("local".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        save_recipe(&r).unwrap();
+
+        let res = recalculate_all_recipe_nutrition().unwrap();
+        assert!(res.estimated_local >= 1);
+        let after = read_recipe(&r.id).unwrap();
+        let cal = after.nutrition.and_then(|n| n.calories).unwrap();
+        assert!(
+            cal < 1000.0,
+            "expected recalculated calories < 1000, got {cal}"
+        );
+
+        // Prune job logs trims rows beyond keep_per_job
+        for i in 0..15 {
+            append_job_log(&NewJobLog {
+                job_id: "cov_prune_test",
+                started_at: i,
+                finished_at: i + 1,
+                duration_ms: 10,
+                status: "ok",
+                trigger: "test",
+                summary: "ok",
+                details: None,
+            })
+            .unwrap();
+        }
+        let pruned = prune_all_job_logs(10).unwrap();
+        assert_eq!(pruned, 5);
+        assert_eq!(list_job_logs("cov_prune_test", 50).len(), 10);
+        let _ = clear_job_logs("cov_prune_test");
+    }
 }

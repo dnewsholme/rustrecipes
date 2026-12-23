@@ -399,4 +399,120 @@ mod tests {
         let _ = storage::delete_setting("smtp_tls");
         let _ = storage::delete_setting("smtp_from_name");
     }
+
+    #[test]
+    fn test_render_branded_email_and_brand_name() {
+        storage::db_init("", "admin@example.com").unwrap();
+        let _ = storage::delete_setting("site_title");
+
+        let cfg = SmtpConfig {
+            host: "127.0.0.1".into(),
+            port: 2525,
+            user: String::new(),
+            password: String::new(),
+            from_email: "kitchen@example.com".into(),
+            from_name: "Fallback Brand".into(),
+            tls: "none".into(),
+        };
+        assert_eq!(brand_name(&cfg), "Fallback Brand");
+
+        let _ = storage::set_setting("site_title", "Daryl's <Kitchen>");
+        assert_eq!(brand_name(&cfg), "Daryl's <Kitchen>");
+        let _ = storage::delete_setting("site_title");
+
+        let html = render_branded_email(
+            "Brand <One>",
+            "Hello & Welcome",
+            "<p>Body content</p>",
+            Some(("Open App", "https://example.com/app")),
+            "Footer <note>",
+        );
+        assert!(html.contains("Brand &lt;One&gt;"));
+        assert!(html.contains("Hello &amp; Welcome"));
+        assert!(html.contains("https://example.com/app"));
+        assert!(html.contains("Footer &lt;note&gt;"));
+
+        let no_js = render_branded_email(
+            "Brand",
+            "Title",
+            "<p>Body</p>",
+            Some(("Bad CTA", "javascript:alert(1)")),
+            "Footer",
+        );
+        assert!(!no_js.contains("javascript:"));
+    }
+
+    #[tokio::test]
+    async fn test_build_mailer_and_validation_errors() {
+        storage::db_init("", "admin@example.com").unwrap();
+
+        for tls in ["tls", "none", "starttls"] {
+            let cfg = SmtpConfig {
+                host: "127.0.0.1".into(),
+                port: 1,
+                user: if tls == "tls" {
+                    "user".into()
+                } else {
+                    String::new()
+                },
+                password: "secret".into(),
+                from_email: "from@example.com".into(),
+                from_name: "Test".into(),
+                tls: tls.into(),
+            };
+            assert!(build_mailer(&cfg).is_ok());
+        }
+
+        // Validation errors on send_test_email
+        assert!(send_test_email("").await.is_err());
+        assert!(send_test_email("not-an-email").await.is_err());
+
+        // Welcome email background early-return guards
+        let _ = storage::set_setting("welcome_email_enabled", "false");
+        send_welcome_email_bg("user@example.com", "https://example.com");
+        let _ = storage::delete_setting("welcome_email_enabled");
+        send_welcome_email_bg("invalid-email", "https://example.com");
+
+        // Full MIME message build + error formatting against closed local port
+        let bad_from = SmtpConfig {
+            host: "127.0.0.1".into(),
+            port: 1,
+            user: String::new(),
+            password: String::new(),
+            from_email: "not-valid".into(),
+            from_name: "Test".into(),
+            tls: "none".into(),
+        };
+        assert!(
+            send_welcome_email(&bad_from, "user@example.com", "https://example.com")
+                .await
+                .unwrap_err()
+                .contains("Invalid from_email")
+        );
+
+        let closed_cfg = SmtpConfig {
+            host: "127.0.0.1".into(),
+            port: 1,
+            user: String::new(),
+            password: String::new(),
+            from_email: "from@example.com".into(),
+            from_name: "Test".into(),
+            tls: "none".into(),
+        };
+        assert!(
+            send_welcome_email(&closed_cfg, "bad-recipient", "https://example.com")
+                .await
+                .unwrap_err()
+                .contains("Invalid recipient")
+        );
+        let send_err = send_welcome_email(&closed_cfg, "user@example.com", "/recipes")
+            .await
+            .unwrap_err();
+        assert!(send_err.starts_with("SMTP send failed:"));
+
+        let send_err_empty_base = send_welcome_email(&closed_cfg, "user@example.com", "")
+            .await
+            .unwrap_err();
+        assert!(send_err_empty_base.starts_with("SMTP send failed:"));
+    }
 }

@@ -184,4 +184,98 @@ test.describe('Combustion Data', () => {
     await page.click('#reset-layout-btn');
     await expect(tempsToggle).toContainText('Shown');
   });
+
+  test('combustion page header controls, recipe picker, and probe history CRUD', async ({ page }) => {
+    const uniqueTitle = `Combustion Coverage Steak ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['1 ribeye steak'],
+        markdown: '1. Sear and rest.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const createdRecipe = await createRes.json();
+    const recipeId = createdRecipe.id;
+
+    // Seed an unassigned Combustion cook log with telemetry
+    const seedRes = await page.request.post('/api/v1/recipes/unassigned/cook-log', {
+      data: {
+        rating: 4,
+        note: 'Initial probe coverage test',
+        combustion_csv: '/uploads/coverage-probe-test.csv',
+        cook_duration_sec: 1800,
+        pull_temp_c: 52.0,
+        peak_temp_c: 55.5,
+        carryover_c: 3.5,
+      },
+    });
+    expect(seedRes.ok()).toBeTruthy();
+
+    await page.goto('/combustion');
+    await expect(page.locator('#combustion-page-view')).toBeVisible();
+
+    // Header °F / °C toggle
+    await page.locator('#combustion-page-view').getByRole('button', { name: '°F', exact: true }).first().click();
+    await page.locator('#combustion-page-view').getByRole('button', { name: '°C', exact: true }).first().click();
+
+    // Target RecipePicker search, empty state, and selection (exercises suggestedTargetC)
+    const targetPicker = page.locator('#combustion-target-recipe-select');
+    await targetPicker.fill('zzz-no-match-xyz');
+    await expect(page.locator('text=No matching recipes')).toBeVisible();
+    await targetPicker.fill(uniqueTitle);
+    await page.locator('#combustion-page-view ul button', { hasText: uniqueTitle }).first().click();
+
+    // Switch to Probe Histories tab
+    await page.click('#combustion-tab-history');
+    await expect(page.getByText('Combustion Cook Histories')).toBeVisible();
+    await expect(page.getByText('Total Cooks')).toBeVisible();
+    await expect(page.getByText('Avg Carryover')).toBeVisible();
+    await expect(page.getByText('Longest Cook')).toBeVisible();
+
+    // Filter pills & search box
+    await page.click('#history-filter-unassigned-btn');
+    await page.click('#history-filter-all-btn');
+    const searchInput = page.locator('input[placeholder="Search cook histories by recipe or note…"]');
+    await searchInput.fill('zzz-no-history-match');
+    await expect(page.getByText('No cook histories match your search.')).toBeVisible();
+    await searchInput.fill('Initial probe coverage test');
+
+    const entryRow = page.locator('#combustion-page-view ul > li').first();
+    await expect(entryRow).toContainText('Initial probe coverage test');
+
+    // Edit note & rating inline (Cancel + Save)
+    await entryRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await entryRow.getByRole('button', { name: 'Cancel' }).click();
+    await entryRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await entryRow.locator('div[aria-label="Edit rating"] button').nth(4).click();
+    const noteInput = entryRow.locator('input[placeholder="Add a note about this cook…"]');
+    await noteInput.fill('Updated juicy steak');
+    await entryRow.getByRole('button', { name: 'Save' }).click();
+
+    await searchInput.fill('Updated juicy steak');
+    const updatedRow = page.locator('#combustion-page-view ul > li').first();
+    await expect(updatedRow).toContainText('Updated juicy steak');
+
+    // Expand / collapse inline chart
+    await updatedRow.getByRole('button', { name: 'Show Chart' }).click();
+    await expect(updatedRow.getByRole('button', { name: 'Hide Chart' })).toBeVisible();
+    await updatedRow.getByRole('button', { name: 'Hide Chart' }).click();
+
+    // Link unassigned cook to the created recipe (moves instead of duplicating)
+    const assocPicker = updatedRow.locator('input[placeholder="Search recipe…"]');
+    await assocPicker.fill(uniqueTitle);
+    await updatedRow.locator('ul button', { hasText: uniqueTitle }).first().click();
+    await updatedRow.getByRole('button', { name: 'Link to Cook Log' }).click();
+    await expect(page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first()).toBeVisible({ timeout: 10000 });
+
+    // Delete the linked cook history entry
+    const linkedRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
+    page.once('dialog', (d) => d.accept());
+    await linkedRow.locator('button[aria-label="Delete cook history entry"]').click();
+    await expect(linkedRow).toHaveCount(0);
+
+    // Clean up test recipe
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
 });
