@@ -105,7 +105,7 @@ test.describe('Meal Planner', () => {
     await manualInput.fill('Burger Night');
     await manualInput.press('Enter');
 
-    const mealPlanCards = page.locator('main .card');
+    const mealPlanCards = page.locator('main .meal-plan-card');
     await expect(mealPlanCards).toHaveCount(2);
 
     const linkedCard = mealPlanCards.filter({ hasText: recipeTitle });
@@ -139,7 +139,7 @@ test.describe('Meal Planner', () => {
     await manualInput.fill('Taco Tuesday');
     await manualInput.press('Enter');
 
-    const mealPlanCards = page.locator('main .card');
+    const mealPlanCards = page.locator('main .meal-plan-card');
     await expect(mealPlanCards).toHaveCount(2);
 
     const linkedCard = mealPlanCards.filter({ hasText: recipeTitle });
