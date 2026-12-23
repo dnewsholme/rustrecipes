@@ -2944,7 +2944,7 @@ mod oauth_tests {
         if !index_file.exists() {
             let _ = std::fs::write(
                 index_file,
-                "<!DOCTYPE html><html><head><title>SPA</title></head><body><div id=\"root\"></div></body></html>",
+                r#"<!DOCTYPE html><html><head><title>SPA</title><link rel="manifest" href="manifest.json" /><link rel="apple-touch-icon" href="icon-192.png" /></head><body><div id="root"></div></body></html>"#,
             );
         }
         let rp_id = "localhost".to_string();
