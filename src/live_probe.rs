@@ -62,6 +62,8 @@ pub struct LiveProbeIngestRequest {
     pub timestamp_sec: Option<f64>,
     /// Optional control action: "clear" or "archive".
     pub action: Option<String>,
+    /// Optional batch of historic/catch-up readings to merge idempotently by timestamp.
+    pub readings: Option<Vec<LiveProbeReading>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -483,6 +485,111 @@ impl LiveProbeHub {
         seq
     }
 
+    /// Merges a batch of readings (e.g. from Catch Up / Sync Logs) idempotently,
+    /// preserving the earliest cook `started_at_sec` and compacting the NDJSON journal once.
+    pub fn push_batch(&self, probe_id: &str, mut batch: Vec<LiveProbeReading>) -> u64 {
+        if batch.is_empty() {
+            return self.inner.read().expect("live probe lock poisoned").seq;
+        }
+        let now = Self::now_secs();
+        let pid = if probe_id.trim().is_empty() {
+            "default".to_string()
+        } else {
+            probe_id.to_string()
+        };
+        for r in &mut batch {
+            if r.probe_id.trim().is_empty() {
+                r.probe_id = pid.clone();
+            }
+            if r.timestamp_sec <= 0.0 {
+                r.timestamp_sec = now as f64;
+            }
+        }
+        let mut guard = self.inner.write().expect("live probe lock poisoned");
+        guard.seq += 1;
+        let seq = guard.seq;
+
+        let earliest_batch = batch
+            .iter()
+            .map(|r| r.timestamp_sec)
+            .filter(|t| *t > 1e9)
+            .fold(f64::INFINITY, f64::min);
+        let initial_started = if earliest_batch.is_finite() {
+            earliest_batch as u64
+        } else {
+            now
+        };
+
+        let entry = guard
+            .probes
+            .entry(pid.clone())
+            .or_insert_with(|| LiveProbeSnapshot {
+                probe_id: pid.clone(),
+                recipe_id: batch.iter().find_map(|r| r.recipe_id.clone()),
+                latest: batch[0].clone(),
+                readings: Vec::new(),
+                started_at_sec: initial_started,
+                updated_at_sec: now,
+            });
+
+        if earliest_batch.is_finite()
+            && (entry.started_at_sec == 0 || (earliest_batch as u64) < entry.started_at_sec)
+        {
+            entry.started_at_sec = earliest_batch as u64;
+        }
+        if let Some(rid) = batch.iter().rev().find_map(|r| r.recipe_id.clone()) {
+            entry.recipe_id = Some(rid);
+        }
+
+        // Deduplicate by timestamp bucket (0.2s) so repeated Catch Up syncs are idempotent.
+        for r in batch {
+            let bucket = (r.timestamp_sec * 5.0).round() as i64;
+            if let Some(pos) = entry
+                .readings
+                .iter()
+                .position(|existing| (existing.timestamp_sec * 5.0).round() as i64 == bucket)
+            {
+                entry.readings[pos] = r;
+            } else {
+                entry.readings.push(r);
+            }
+        }
+        entry
+            .readings
+            .sort_by(|a, b| a.timestamp_sec.total_cmp(&b.timestamp_sec));
+        if entry.readings.len() > MAX_READINGS_PER_PROBE {
+            let overflow = entry.readings.len() - MAX_READINGS_PER_PROBE;
+            entry.readings.drain(0..overflow);
+        }
+        if let Some(last) = entry.readings.last().cloned() {
+            entry.latest = last;
+        }
+        entry.updated_at_sec = now;
+
+        let compact_snap = self
+            .persist_dir
+            .as_ref()
+            .map(|dir| (journal_path(dir, &pid), entry.clone()));
+        if compact_snap.is_some() {
+            guard.cursors.insert(
+                pid.clone(),
+                PersistCursor {
+                    last_flushed_sec: now,
+                    pending_readings: Vec::new(),
+                    meta_dirty: false,
+                    header_written: true,
+                },
+            );
+        }
+        drop(guard);
+
+        if let Some((path, snap)) = compact_snap {
+            rewrite_journal_file(&path, &snap);
+        }
+        self.notify.notify_waiters();
+        seq
+    }
+
     pub fn clear(&self, probe_id: &str) -> u64 {
         let mut guard = self.inner.write().expect("live probe lock poisoned");
         guard.seq += 1;
@@ -503,6 +610,14 @@ impl LiveProbeHub {
     }
 
     pub fn snapshot(&self, probe_id: Option<&str>) -> LiveProbeStateResponse {
+        self.snapshot_since(probe_id, None)
+    }
+
+    pub fn snapshot_since(
+        &self,
+        probe_id: Option<&str>,
+        after_ts: Option<f64>,
+    ) -> LiveProbeStateResponse {
         let guard = self.inner.read().expect("live probe lock poisoned");
         let mut probes: Vec<LiveProbeSnapshot> = match probe_id {
             Some(id) if !id.trim().is_empty() => {
@@ -510,6 +625,11 @@ impl LiveProbeHub {
             }
             _ => guard.probes.values().cloned().collect(),
         };
+        if let Some(ts) = after_ts.filter(|v| v.is_finite() && *v > 0.0) {
+            for p in &mut probes {
+                p.readings.retain(|r| r.timestamp_sec > ts);
+            }
+        }
         probes.sort_by_key(|a| std::cmp::Reverse(a.updated_at_sec));
         LiveProbeStateResponse {
             seq: guard.seq,
@@ -530,7 +650,13 @@ impl LiveProbeHub {
         Some(snap)
     }
 
-    pub async fn wait_for_update(&self, since: u64, wait_secs: u64) -> LiveProbeStateResponse {
+    pub async fn wait_for_update(
+        &self,
+        since: u64,
+        wait_secs: u64,
+        probe_id: Option<&str>,
+        after_ts: Option<f64>,
+    ) -> LiveProbeStateResponse {
         let clamped = wait_secs.min(15);
         if clamped > 0 {
             let current_seq = { self.inner.read().expect("live probe lock poisoned").seq };
@@ -539,7 +665,7 @@ impl LiveProbeHub {
                 let _ = tokio::time::timeout(Duration::from_secs(clamped), notified).await;
             }
         }
-        self.snapshot(None)
+        self.snapshot_since(probe_id, after_ts)
     }
 }
 
@@ -628,5 +754,28 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_push_batch_dedup_earliest_start_and_snapshot_since() {
+        let hub = LiveProbeHub::new_in_memory();
+        hub.push(sample_reading("p1", 30.0, 1_700_000_100.0));
+        hub.push_batch(
+            "p1",
+            vec![
+                sample_reading("p1", 20.0, 1_700_000_010.0),
+                sample_reading("p1", 25.0, 1_700_000_050.0),
+                sample_reading("p1", 30.5, 1_700_000_100.0), // overwrites duplicate ts
+            ],
+        );
+        let full = hub.snapshot(Some("p1"));
+        assert_eq!(full.probes.len(), 1);
+        assert_eq!(full.probes[0].readings.len(), 3);
+        assert_eq!(full.probes[0].started_at_sec, 1_700_000_010);
+        assert_eq!(full.probes[0].latest.core_c, 30.5);
+
+        let delta = hub.snapshot_since(Some("p1"), Some(1_700_000_050.0));
+        assert_eq!(delta.probes[0].readings.len(), 1);
+        assert_eq!(delta.probes[0].readings[0].core_c, 30.5);
     }
 }

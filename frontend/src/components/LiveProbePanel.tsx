@@ -456,11 +456,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     streamAbortRef.current = false;
     let seq = 0;
     let firstFetch = true;
+    let lastSeenTs = 0;
+    let lastProbeKey: string | null = null;
 
     const loop = async () => {
       while (!streamAbortRef.current) {
         try {
-          const res = await api.getCombustionLive({ since: seq, wait: firstFetch ? 0 : 12 });
+          const wanted = selectedStreamProbeIdRef.current;
+          const res = await api.getCombustionLive({
+            since: seq,
+            wait: firstFetch ? 0 : 12,
+            probe_id: wanted || undefined,
+            after_ts: !firstFetch && lastSeenTs > 0 ? lastSeenTs : undefined,
+          });
+          const wasFirst = firstFetch;
           firstFetch = false;
           if (streamAbortRef.current) break;
           seq = res.seq;
@@ -471,7 +480,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               count: p.readings.length,
             }))
           );
-          const wanted = selectedStreamProbeIdRef.current;
           const probe =
             (wanted ? res.probes.find((p) => p.probe_id === wanted) : null) ||
             res.probes.find((p) => p.recipe_id === recipeId) ||
@@ -480,48 +488,65 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             if (!wanted && res.probes.length > 1) {
               setSelectedStreamProbeId(probe.probe_id);
             }
-            if (probe.readings.length > 0) {
-              const serverStartMs =
-                probe.started_at_sec && probe.started_at_sec > 1e9
-                  ? probe.started_at_sec * 1000
-                  : null;
-              const firstReadingMs =
-                probe.readings[0].timestamp_sec > 1e9
-                  ? probe.readings[0].timestamp_sec * 1000
-                  : null;
-              const trueStartMs = serverStartMs ?? firstReadingMs;
-              if (trueStartMs != null) {
-                sessionStartRef.current = trueStartMs;
-              }
+            const probeSwitched = lastProbeKey != null && lastProbeKey !== probe.probe_id;
+            lastProbeKey = probe.probe_id;
+            const serverStartMs =
+              probe.started_at_sec && probe.started_at_sec > 1e9
+                ? probe.started_at_sec * 1000
+                : null;
+            const firstReadingMs =
+              probe.readings.length > 0 && probe.readings[0].timestamp_sec > 1e9
+                ? probe.readings[0].timestamp_sec * 1000
+                : null;
+            const trueStartMs = serverStartMs ?? firstReadingMs;
+            if (trueStartMs != null) {
+              sessionStartRef.current = trueStartMs;
             }
-            setSamples(
-              probe.readings.map((r) => ({
-                timestampSec: r.timestamp_sec,
-                coreC: r.core_c,
-                surfaceC: r.surface_c,
-                ambientC: r.ambient_c,
-                targetC: r.target_c,
-                probeId: r.probe_id,
-                batteryOk: r.battery_ok ?? undefined,
-                prediction:
-                  r.prediction_state || r.prediction_seconds != null || r.prediction_setpoint_c != null
-                    ? {
-                        state: 3,
-                        stateLabel: r.prediction_state || 'Predicting',
-                        mode: r.prediction_seconds != null ? 1 : 0,
-                        type: 1,
-                        setpointC: r.prediction_setpoint_c ?? null,
-                        heatStartC: null,
-                        secondsRemaining: r.prediction_seconds ?? null,
-                        estimatedCoreC: null,
-                      }
-                    : null,
-              }))
+            const mapped: LiveProbeSample[] = probe.readings.map((r) => ({
+              timestampSec: r.timestamp_sec,
+              coreC: r.core_c,
+              surfaceC: r.surface_c,
+              ambientC: r.ambient_c,
+              targetC: r.target_c,
+              probeId: r.probe_id,
+              batteryOk: r.battery_ok ?? undefined,
+              prediction:
+                r.prediction_state || r.prediction_seconds != null || r.prediction_setpoint_c != null
+                  ? {
+                      state: 3,
+                      stateLabel: r.prediction_state || 'Predicting',
+                      mode: r.prediction_seconds != null ? 1 : 0,
+                      type: 1,
+                      setpointC: r.prediction_setpoint_c ?? null,
+                      heatStartC: null,
+                      secondsRemaining: r.prediction_seconds ?? null,
+                      estimatedCoreC: null,
+                    }
+                  : null,
+            }));
+            if (mapped.length > 0) {
+              lastSeenTs = Math.max(lastSeenTs, mapped[mapped.length - 1].timestampSec);
+              if (wasFirst || probeSwitched) {
+                setSamples(mapped);
+                setPacketCount(mapped.length);
+              } else {
+                setSamples((prev) => {
+                  const next = [...prev, ...mapped];
+                  next.sort((a, b) => a.timestampSec - b.timestampSec);
+                  const sliced = next.slice(-3600);
+                  setPacketCount(sliced.length);
+                  return sliced;
+                });
+              }
+              setLastUpdatedAt(Date.now());
+            }
+            setStatus(
+              `Live stream: ${probe.probe_id} (${
+                wasFirst || probeSwitched ? mapped.length : Math.max(samplesRef.current.length + mapped.length, mapped.length)
+              } pts)`
             );
-            setPacketCount(probe.readings.length);
-            setLastUpdatedAt(Date.now());
-            setStatus(`Live stream: ${probe.probe_id} (${probe.readings.length} pts)`);
           } else {
+            lastSeenTs = 0;
             setStatus('Waiting for phone proxy or Pi / ESP32 stream…');
           }
           setError(null);
@@ -1016,7 +1041,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     pushBleDiag('info', 'reconnect', `starting GATT reconnect to ${rememberedDevice.name || 'probe'}`);
     try {
       await connectToDevice(rememberedDevice);
-      pushBleDiag('info', 'reconnect', 'connected');
+      if (rememberedDevice.gatt?.connected) {
+        pushBleDiag('info', 'reconnect', 'connected (GATT)');
+      } else {
+        pushBleDiag('warn', 'reconnect', 'passive-fallback (GATT unavailable)');
+      }
     } catch (err: any) {
       pushBleDiag('error', 'reconnect', `${err?.name ? `${err.name}: ` : ''}${err?.message || err}`);
       setError(`${err?.name ? `${err.name}: ` : ''}${err?.message || 'Failed to reconnect. Try pairing again.'}`);
@@ -1411,6 +1440,30 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setError(null);
       pushBleDiag('info', 'sync-logs', `synced ${collected.length} reading(s) (#${startSeq}-#${endSeq})`);
       setConfigStatus(`Synced ${collected.length} historic reading${collected.length === 1 ? '' : 's'} (#${startSeq}–#${endSeq}).`);
+      // Mirror caught-up onboard history to the server relay in a single batch so Live Stream matches
+      if (relayEnabledRef.current && collected.length > 0) {
+        const batchReadings = collected.map((r) => ({
+          probe_id: 'combustion-ble',
+          recipe_id: recipeId || undefined,
+          core_c: r.coreC,
+          surface_c: r.surfaceC ?? undefined,
+          ambient_c: r.ambientC ?? undefined,
+          target_c: targetCRef.current ?? undefined,
+          timestamp_sec: nowSec - Math.max(0, endSeq - r.seq) * periodSec,
+        }));
+        api
+          .ingestCombustionLive({
+            probe_id: 'combustion-ble',
+            recipe_id: recipeId || undefined,
+            readings: batchReadings,
+          })
+          .then(() => {
+            pushBleDiag('info', 'sync-relay', `mirrored ${batchReadings.length} catch-up reading(s) to Live Stream`);
+          })
+          .catch((re: any) => {
+            pushBleDiag('warn', 'sync-relay', `failed: ${re?.message || re}`);
+          });
+      }
     } catch (err: any) {
       pushBleDiag('error', 'sync-logs', `${err?.message || err}`);
       setError(`Failed to sync logs: ${err?.message || err}`);
@@ -1815,6 +1868,18 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '0.5rem' }}>
           {source === 'idle' ? (
             <>
+              {rememberedDevice && bleSupported && (
+                <button
+                  type="button"
+                  id="probe-header-reconnect-btn"
+                  className="btn btn-primary btn-sm"
+                  style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }}
+                  onClick={handleReconnectBle}
+                  title="Reconnect to your previously paired Combustion probe without reopening the Bluetooth picker"
+                >
+                  <Bluetooth size={15} /> Reconnect
+                </button>
+              )}
               <button
                 type="button"
                 id="probe-connect-ble-btn"

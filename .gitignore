@@ -22,3 +22,5 @@ geminiapikey.txt
 tasks
 
 coverage-playwright/
+scripts/combustion-*-report.json
+scripts/combustion-stability-*.json

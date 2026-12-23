@@ -3913,6 +3913,7 @@ struct CombustionLiveQuery {
     since: Option<u64>,
     wait: Option<u64>,
     probe_id: Option<String>,
+    after_ts: Option<f64>,
 }
 
 async fn get_combustion_live_api(
@@ -3923,9 +3924,14 @@ async fn get_combustion_live_api(
     if let (Some(since), Some(wait)) = (query.since, query.wait)
         && wait > 0
     {
-        return Ok(Json(hub.wait_for_update(since, wait).await));
+        return Ok(Json(
+            hub.wait_for_update(since, wait, query.probe_id.as_deref(), query.after_ts)
+                .await,
+        ));
     }
-    Ok(Json(hub.snapshot(query.probe_id.as_deref())))
+    Ok(Json(
+        hub.snapshot_since(query.probe_id.as_deref(), query.after_ts),
+    ))
 }
 
 async fn ingest_combustion_live_api(
@@ -3999,6 +4005,36 @@ async fn ingest_combustion_live_api(
                 "cook_log": entry,
             })));
         }
+    }
+
+    if let Some(batch) = payload.readings {
+        if batch.len() > 3600 {
+            return Err(ApiError::BadRequest(
+                "readings batch exceeds max of 3600".into(),
+            ));
+        }
+        let cleaned: Vec<crate::live_probe::LiveProbeReading> = batch
+            .into_iter()
+            .filter(|r| r.core_c.is_finite() && (-40.0..=350.0).contains(&r.core_c))
+            .map(|mut r| {
+                r.probe_id = probe_id.clone();
+                if r.recipe_id.is_none() {
+                    r.recipe_id = payload.recipe_id.clone();
+                }
+                r.surface_c = r.surface_c.filter(|v| v.is_finite());
+                r.ambient_c = r.ambient_c.filter(|v| v.is_finite());
+                r.target_c = r.target_c.filter(|v| v.is_finite());
+                r.prediction_setpoint_c = r.prediction_setpoint_c.filter(|v| v.is_finite());
+                r
+            })
+            .collect();
+        let count = cleaned.len();
+        let seq = hub.push_batch(&probe_id, cleaned);
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "seq": seq,
+            "ingested": count,
+        })));
     }
 
     let core_c = payload

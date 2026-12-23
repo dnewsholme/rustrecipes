@@ -1561,7 +1561,7 @@ async fn tools_call(
                 let snap = if let (Some(s), Some(w)) = (since, wait)
                     && w > 0
                 {
-                    hub.wait_for_update(s, w).await
+                    hub.wait_for_update(s, w, probe_id, None).await
                 } else {
                     hub.snapshot(probe_id)
                 };

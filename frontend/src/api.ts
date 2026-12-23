@@ -794,6 +794,7 @@ export const api = {
     since?: number;
     wait?: number;
     probe_id?: string;
+    after_ts?: number;
   }): Promise<{
     seq: number;
     probes: Array<{
@@ -832,6 +833,7 @@ export const api = {
     if (params?.since != null) qs.set('since', String(params.since));
     if (params?.wait != null) qs.set('wait', String(params.wait));
     if (params?.probe_id) qs.set('probe_id', params.probe_id);
+    if (params?.after_ts != null && params.after_ts > 0) qs.set('after_ts', String(params.after_ts));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request(`/combustion/live${suffix}`);
   },
@@ -849,6 +851,19 @@ export const api = {
     prediction_setpoint_c?: number | null;
     timestamp_sec?: number;
     action?: 'clear' | 'archive';
+    readings?: Array<{
+      probe_id: string;
+      recipe_id?: string;
+      core_c: number;
+      surface_c?: number | null;
+      ambient_c?: number | null;
+      target_c?: number | null;
+      battery_ok?: boolean | null;
+      prediction_seconds?: number | null;
+      prediction_state?: string | null;
+      prediction_setpoint_c?: number | null;
+      timestamp_sec: number;
+    }>;
   }): Promise<any> {
     return request('/combustion/live', {
       method: 'POST',
