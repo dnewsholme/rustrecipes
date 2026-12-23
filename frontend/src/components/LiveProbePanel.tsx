@@ -1128,13 +1128,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setConfigStatus(null);
     setError(null);
     const hex = Array.from(frame).map((b) => b.toString(16).padStart(2, '0')).join(' ');
-    // Wait briefly for any in-flight poll read to finish instead of failing immediately
+    // Wait for any in-flight poll or historic log sync to finish instead of failing early
     const waitStart = Date.now();
-    while ((gattBusyRef.current || syncingLogsRef.current) && Date.now() - waitStart < 3000) {
-      await new Promise((r) => setTimeout(r, 120));
+    if (gattBusyRef.current || syncingLogsRef.current) {
+      setConfigStatus(syncingLogsRef.current ? 'Waiting for log sync to finish…' : 'Waiting for Bluetooth operation…');
+    }
+    while ((gattBusyRef.current || syncingLogsRef.current) && Date.now() - waitStart < 15000) {
+      await new Promise((r) => setTimeout(r, 150));
     }
     if (gattBusyRef.current || syncingLogsRef.current) {
-      pushBleDiag('warn', 'uart-write', `skipped (${hex}): GATT still busy after 3s`);
+      pushBleDiag('warn', 'uart-write', `skipped (${hex}): GATT still busy after 15s`);
       setError('Another Bluetooth GATT operation is in progress. Wait a moment and try again.');
       return;
     }
@@ -1374,6 +1377,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       });
       setLastUpdatedAt(Date.now());
       setPacketCount((c) => Math.max(c, collected.length));
+      setError(null);
       pushBleDiag('info', 'sync-logs', `synced ${collected.length} reading(s) (#${startSeq}-#${endSeq})`);
       setConfigStatus(`Synced ${collected.length} historic reading${collected.length === 1 ? '' : 's'} (#${startSeq}–#${endSeq}).`);
     } catch (err: any) {
