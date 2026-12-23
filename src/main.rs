@@ -87,7 +87,25 @@ async fn dynamic_manifest_json(
         .and_then(|v| v.as_str())
         .map(str::to_string)
     {
-        json["share_target"]["action"] = serde_json::Value::String(resolve_rel(&action));
+        let rel = resolve_rel(&action);
+        let host = headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(axum::http::header::HOST))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https");
+        let resolved = if let Some(h) = host {
+            format!("{proto}://{h}{rel}")
+        } else {
+            rel
+        };
+        json["share_target"]["action"] = serde_json::Value::String(resolved);
     }
 
     let user_agent = headers

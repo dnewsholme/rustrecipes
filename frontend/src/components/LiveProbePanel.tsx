@@ -1442,8 +1442,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setConfigStatus(`Synced ${collected.length} historic reading${collected.length === 1 ? '' : 's'} (#${startSeq}–#${endSeq}).`);
       // Mirror caught-up onboard history to the server relay in a single batch so Live Stream matches
       if (relayEnabledRef.current && collected.length > 0) {
+        const relayProbeId = bleDeviceRef.current?.name || 'combustion-ble';
         const batchReadings = collected.map((r) => ({
-          probe_id: 'combustion-ble',
+          probe_id: relayProbeId,
           recipe_id: recipeId || undefined,
           core_c: r.coreC,
           surface_c: r.surfaceC ?? undefined,
@@ -1453,7 +1454,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }));
         api
           .ingestCombustionLive({
-            probe_id: 'combustion-ble',
+            probe_id: relayProbeId,
             recipe_id: recipeId || undefined,
             readings: batchReadings,
           })
