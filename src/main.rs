@@ -2521,6 +2521,7 @@ async fn main() {
     };
 
     storage::db_init(&state.password_hash, &admin_email).unwrap();
+    live_probe::LiveProbeHub::global().hydrate_from_disk();
     jobs::spawn_scheduler();
 
     let protected_routes = Router::new()

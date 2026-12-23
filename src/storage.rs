@@ -129,6 +129,14 @@ fn get_db_path() -> String {
         .unwrap_or_else(|| "data/recipes.db".to_string())
 }
 
+pub fn get_data_dir() -> PathBuf {
+    PathBuf::from(get_db_path())
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("data"))
+}
+
 pub fn get_recipes_dir() -> PathBuf {
     PathBuf::from(RECIPES_DIR)
 }

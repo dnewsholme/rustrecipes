@@ -825,6 +825,7 @@ export const api = {
         timestamp_sec: number;
       }>;
       updated_at_sec: number;
+      started_at_sec?: number;
     }>;
   }> {
     const qs = new URLSearchParams();

@@ -169,6 +169,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const bleCharRef = useRef<any>(null);
   const blePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const gattBusyRef = useRef(false);
+  const gattBackoffUntilRef = useRef(0);
   const lastNotifyAtRef = useRef<number>(0);
   const advAbortRef = useRef<AbortController | null>(null);
   const disconnectHandlerRef = useRef<(() => void) | null>(null);
@@ -184,6 +185,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const sessionStartRef = useRef<number | null>(null);
   const relayEnabledRef = useRef(relayEnabled);
   const targetCRef = useRef<number | null>(null);
+  const targetInputFocusedRef = useRef(false);
+  const lastProbeSetpointRef = useRef<number | null>(null);
 
   const bleSupported = useMemo(() => isWebBluetoothSupported(), []);
   const latest = samples[samples.length - 1] ?? null;
@@ -211,11 +214,26 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   }, [selectedScanKey]);
 
   // #3 Auto-suggest pull target when a recipe with a recognized protein is selected
+  // Fall back to recipe-suggested target when no target is entered and probe has no active setpoint
   useEffect(() => {
+    if (latest?.prediction?.setpointC != null) return;
     if (suggestedTargetC == null || targetInput.trim() !== '') return;
     const val = tempUnit === 'f' ? Math.round((suggestedTargetC * 9) / 5 + 32) : suggestedTargetC;
     setTargetInput(String(val));
-  }, [suggestedTargetC, tempUnit, targetInput]);
+  }, [suggestedTargetC, tempUnit, targetInput, latest?.prediction?.setpointC]);
+
+  // Sync the displayed PULL temp from the probe's active prediction setpoint when it changes
+  useEffect(() => {
+    const sp = latest?.prediction?.setpointC;
+    if (sp == null || !Number.isFinite(sp) || sp <= 0) return;
+    if (targetInputFocusedRef.current) return;
+    const roundedC = Math.round(sp * 10) / 10;
+    if (lastProbeSetpointRef.current === roundedC) return;
+    lastProbeSetpointRef.current = roundedC;
+    const displayVal = tempUnit === 'f' ? Math.round((roundedC * 9) / 5 + 32) : Math.round(roundedC * 10) / 10;
+    setTargetInput(String(displayVal));
+    setAlertFired(false);
+  }, [latest?.prediction?.setpointC, tempUnit]);
 
   // #2 Live rest timer tick once the user marks the cook as pulled
   useEffect(() => {
@@ -431,9 +449,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setSelectedStreamProbeId(probe.probe_id);
             }
             if (probe.readings.length > 0) {
-              const firstTsMs = probe.readings[0].timestamp_sec * 1000;
-              if (sessionStartRef.current == null || firstTsMs < sessionStartRef.current) {
-                sessionStartRef.current = firstTsMs;
+              const serverStartMs =
+                probe.started_at_sec && probe.started_at_sec > 1e9
+                  ? probe.started_at_sec * 1000
+                  : null;
+              const firstReadingMs =
+                probe.readings[0].timestamp_sec > 1e9
+                  ? probe.readings[0].timestamp_sec * 1000
+                  : null;
+              const trueStartMs = serverStartMs ?? firstReadingMs;
+              if (trueStartMs != null) {
+                sessionStartRef.current = trueStartMs;
               }
             }
             setSamples(
@@ -572,7 +598,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       const now = Date.now();
       if (now - lastRelayAtRef.current >= 1000) {
         lastRelayAtRef.current = now;
-        const relSec = Math.max(0, decoded.timestampSec - (sessionStartRef.current ?? decoded.timestampSec));
+        const tsSec = decoded.timestampSec > 1e9 ? decoded.timestampSec : now / 1000;
         api
           .ingestCombustionLive({
             probe_id: decoded.probeId || 'phone-proxy',
@@ -585,7 +611,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             prediction_seconds: decoded.prediction?.secondsRemaining ?? null,
             prediction_state: decoded.prediction?.stateLabel ?? null,
             prediction_setpoint_c: decoded.prediction?.setpointC ?? null,
-            timestamp_sec: relSec,
+            timestamp_sec: tsSec,
           })
           .then(() => {
             setRelayCount((c) => c + 1);
@@ -875,6 +901,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           return;
         }
         if (gattBusyRef.current || syncingLogsRef.current) return;
+        if (Date.now() < gattBackoffUntilRef.current) return;
         if (Date.now() - lastNotifyAtRef.current < 4000) return;
         gattBusyRef.current = true;
         try {
@@ -886,7 +913,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           handleValue(val, false);
         } catch (pollErr: any) {
           const msg = String(pollErr?.message || 'busy');
-          if (!/in progress/i.test(msg)) {
+          if (/in progress|busy/i.test(msg)) {
+            // Back off 6s so Chrome's internal GATT queue can drain cleanly
+            gattBackoffUntilRef.current = Date.now() + 6000;
+          } else {
             setStatus(`Connected: ${deviceName} — waiting for probe (${msg})`);
           }
         } finally {
@@ -1153,14 +1183,18 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }
       }
 
-      const statusService = await withGattRetry<any>(
-        () => server.getPrimaryService(COMBUSTION_SERVICE_UUID),
-        'Status service'
-      );
-      const statusChar = await withGattRetry<any>(
-        () => statusService.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID),
-        'Status characteristic'
-      );
+      const statusChar =
+        bleCharRef.current ||
+        (await (async () => {
+          const statusService = await withGattRetry<any>(
+            () => server.getPrimaryService(COMBUSTION_SERVICE_UUID),
+            'Status service'
+          );
+          return withGattRetry<any>(
+            () => statusService.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID),
+            'Status characteristic'
+          );
+        })());
       const statusVal: DataView = await withGattRetry<DataView>(
         () => statusChar.readValue(),
         'Read status'
@@ -1184,9 +1218,18 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         return;
       }
 
-      const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
-      const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
-      const txChar = await uartService.getCharacteristic(COMBUSTION_UART_TX_CHAR_UUID);
+      const uartService = await withGattRetry<any>(
+        () => server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID),
+        'UART service'
+      );
+      const rxChar = await withGattRetry<any>(
+        () => uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID),
+        'UART RX'
+      );
+      const txChar = await withGattRetry<any>(
+        () => uartService.getCharacteristic(COMBUSTION_UART_TX_CHAR_UUID),
+        'UART TX'
+      );
 
       const collected: Array<{ seq: number; coreC: number; surfaceC: number | null; ambientC: number | null; rawSensorsC: number[] }> = [];
       let samplePeriodMs = 5000;
@@ -1222,20 +1265,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }
       };
 
-      await txChar.startNotifications();
+      let txStarted = false;
+      await withGattRetry(() => txChar.startNotifications(), 'UART notify');
+      txStarted = true;
       txChar.addEventListener('characteristicvaluechanged', onTx);
       try {
-        await rxChar.writeValue(buildReadSessionInfoCommand());
+        await withGattRetry(() => rxChar.writeValue(buildReadSessionInfoCommand()), 'Read session info');
         await new Promise((r) => setTimeout(r, 250));
         setConfigStatus(`Requesting logs #${startSeq}–#${endSeq}…`);
-        await rxChar.writeValue(buildReadLogsCommand(startSeq, endSeq));
+        await withGattRetry(() => rxChar.writeValue(buildReadLogsCommand(startSeq, endSeq)), 'Request logs');
         await new Promise<void>((resolve) => {
           doneResolve = resolve;
           bumpIdle(4000);
         });
       } finally {
         txChar.removeEventListener('characteristicvaluechanged', onTx);
-        await txChar.stopNotifications().catch(() => {});
+        if (txStarted) {
+          await txChar.stopNotifications().catch(() => {});
+        }
       }
 
       if (collected.length === 0) {
@@ -2258,23 +2305,36 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               samples.length >= 2
                 ? Math.max(0, Math.round(samples[samples.length - 1].timestampSec - samples[0].timestampSec))
                 : 0;
+            const rawStart = sessionStartRef.current;
+            const startMs = rawStart != null ? (rawStart < 1e12 ? rawStart * 1000 : rawStart) : null;
+            const firstSampleMs =
+              samples.length > 0 && samples[0].timestampSec > 1e9
+                ? samples[0].timestampSec * 1000
+                : null;
+            const anchorMs =
+              firstSampleMs != null && startMs != null
+                ? Math.min(firstSampleMs, startMs)
+                : firstSampleMs ?? startMs;
             const liveSpanSec =
-              sessionStartRef.current != null
-                ? Math.max(0, Math.floor((nowTs - sessionStartRef.current) / 1000))
+              anchorMs != null && nowTs >= anchorMs
+                ? Math.max(0, Math.floor((nowTs - anchorMs) / 1000))
                 : 0;
-            const elapsedSec = Math.max(sampleSpanSec, liveSpanSec);
+            // Guard against any corrupted/uninitialized timestamp spans (> 7 days)
+            const elapsedSec = Math.max(sampleSpanSec, liveSpanSec) < 7 * 86400
+              ? Math.max(sampleSpanSec, liveSpanSec)
+              : sampleSpanSec;
             const h = Math.floor(elapsedSec / 3600);
             const m = Math.floor((elapsedSec % 3600) / 60);
             const s = elapsedSec % 60;
             const elapsedLabel =
-              samples.length === 0 && sessionStartRef.current == null
+              samples.length === 0 && anchorMs == null
                 ? '—'
                 : h > 0
                   ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
                   : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
             const startedAtMs =
-              sessionStartRef.current != null
-                ? sessionStartRef.current
+              anchorMs != null && elapsedSec === Math.max(sampleSpanSec, liveSpanSec)
+                ? anchorMs
                 : samples.length > 0
                   ? nowTs - elapsedSec * 1000
                   : null;
@@ -2293,14 +2353,25 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             );
           })()}
           <div style={{ background: 'var(--bg-input)', padding: '0.8rem 0.95rem', borderRadius: 12, border: `1px solid ${targetC != null ? 'rgba(245,158,11,0.38)' : 'var(--border)'}` }}>
-            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: targetC != null ? '#f59e0b' : 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.07em' }}>
-              <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
+            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: targetC != null ? '#f59e0b' : 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 3, letterSpacing: '0.07em' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
+              </span>
+              {latest?.prediction?.setpointC != null && (
+                <span style={{ fontSize: '0.62rem', color: '#10b981', fontWeight: 700 }}>PROBE</span>
+              )}
             </div>
             <input
               type="number"
               className="input"
               placeholder={tempUnit === 'f' ? '120' : '49'}
               value={targetInput}
+              onFocus={() => {
+                targetInputFocusedRef.current = true;
+              }}
+              onBlur={() => {
+                targetInputFocusedRef.current = false;
+              }}
               onChange={(e) => {
                 setTargetInput(e.target.value);
                 setAlertFired(false);
