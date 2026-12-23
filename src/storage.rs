@@ -1017,10 +1017,9 @@ pub fn db_init(
                 None => continue,
             };
 
-            let (id, is_bak) = if let Some(stripped) = filename.strip_suffix(".md.bak") {
-                (stripped.to_string(), true)
-            } else if let Some(stripped) = filename.strip_suffix(".md") {
-                (stripped.to_string(), false)
+            // Only migrate fresh `.md` files. Never resurrect deleted recipes from `.md.bak` backups.
+            let id = if let Some(stripped) = filename.strip_suffix(".md") {
+                stripped.to_string()
             } else {
                 continue;
             };
@@ -1050,12 +1049,10 @@ pub fn db_init(
                 }
             }
 
-            // For .md files, rename them to .md.bak to prevent duplicate migration runs in future
-            if !is_bak {
-                let mut bak_path = path.clone();
-                bak_path.set_extension("md.bak");
-                let _ = std::fs::rename(&path, bak_path);
-            }
+            // Rename migrated .md file to .md.bak so it is never re-imported on future startups
+            let mut bak_path = path.clone();
+            bak_path.set_extension("md.bak");
+            let _ = std::fs::rename(&path, bak_path);
         }
         if migrated_count > 0 {
             tracing::info!(
@@ -1666,6 +1663,15 @@ pub fn delete_recipe(id: &str) -> Result<(), std::io::Error> {
     let _ = conn.execute("DELETE FROM recipe_ingredients WHERE recipe_id = ?1", [id]);
     let _ = conn.execute("DELETE FROM recipe_steps WHERE recipe_id = ?1", [id]);
     let _ = conn.execute("DELETE FROM recipe_tags WHERE recipe_id = ?1", [id]);
+    let _ = conn.execute("DELETE FROM recipe_shares WHERE recipe_id = ?1", [id]);
+    let _ = conn.execute("DELETE FROM recipe_user_shares WHERE recipe_id = ?1", [id]);
+    let _ = conn.execute("DELETE FROM user_favorites WHERE recipe_id = ?1", [id]);
+    // Also remove any legacy markdown / backup file so the recipe cannot be resurrected on restart
+    let dir = get_recipes_dir();
+    if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.md")));
+        let _ = std::fs::remove_file(dir.join(format!("{id}.md.bak")));
+    }
     conn.execute("DELETE FROM recipes WHERE id = ?1", [id])
         .map(|_| bump_recipes_version())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
@@ -7897,5 +7903,48 @@ mod tests {
         assert_eq!(pruned, 5);
         assert_eq!(list_job_logs("cov_prune_test", 50).len(), 10);
         let _ = clear_job_logs("cov_prune_test");
+    }
+
+    #[test]
+    fn test_deleted_private_recipe_is_not_resurrected_from_md_bak() {
+        let _ = db_init("", "admin@example.com");
+        let admin = find_user_by_email("admin@example.com").unwrap();
+        let id = format!("test-private-del-{}", uuid::Uuid::new_v4());
+        let dir = get_recipes_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let md_path = dir.join(format!("{id}.md"));
+        let bak_path = dir.join(format!("{id}.md.bak"));
+        let md_body = "# Secret Recipe\n\n## Ingredients\n- 1 tsp salt\n\n## Method\n1. Mix.\n";
+
+        // 1. Even if a `.md.bak` exists on disk after deletion, `db_init()` must NOT resurrect it as public.
+        std::fs::write(&bak_path, md_body).unwrap();
+        let _ = db_init("", "admin@example.com");
+        assert!(
+            read_recipe(&id).is_none(),
+            "db_init must not resurrect a deleted recipe from .md.bak"
+        );
+
+        // 2. Saving a private recipe with leftover `.md`/`.md.bak` files and deleting it removes all of them.
+        std::fs::write(&md_path, md_body).unwrap();
+        let recipe = Recipe {
+            id: id.clone(),
+            title: "Secret Recipe".to_string(),
+            owner_id: admin.id.clone(),
+            is_public: false,
+            ..Default::default()
+        };
+        save_recipe(&recipe).unwrap();
+        assert!(!read_recipe(&id).unwrap().is_public);
+
+        delete_recipe(&id).unwrap();
+        assert!(read_recipe(&id).is_none());
+        assert!(!md_path.exists());
+        assert!(!bak_path.exists());
+
+        let _ = db_init("", "admin@example.com");
+        assert!(
+            read_recipe(&id).is_none(),
+            "deleted private recipe must remain deleted after db_init"
+        );
     }
 }
