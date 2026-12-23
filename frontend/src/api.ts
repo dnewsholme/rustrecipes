@@ -638,8 +638,9 @@ export const api = {
     });
   },
 
-  async runAdminJob(id: string): Promise<ScheduledJob> {
-    return request<ScheduledJob>(`/admin/jobs/${encodeURIComponent(id)}/run`, {
+  async runAdminJob(id: string, options?: { force?: boolean }): Promise<ScheduledJob> {
+    const qs = options?.force ? '?force=true' : '';
+    return request<ScheduledJob>(`/admin/jobs/${encodeURIComponent(id)}/run${qs}`, {
       method: 'POST',
     });
   },

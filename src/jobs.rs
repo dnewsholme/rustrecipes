@@ -285,6 +285,14 @@ pub fn reset_job_processed(id: &str) -> Result<usize, String> {
 }
 
 pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
+    run_job_now_with_options(id, actor, false)
+}
+
+pub fn run_job_now_with_options(
+    id: &str,
+    actor: &str,
+    force: bool,
+) -> Result<ScheduledJobView, String> {
     if job_meta(id).is_none() {
         return Err(format!("Unknown job: {id}"));
     }
@@ -352,7 +360,11 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                 (summary, format_details(s.details), s.failed)
             })
             .map_err(|e| format!("Recipe intro cleanup failed: {e}")),
-        JOB_RECIPE_NUTRITION_BACKFILL => storage::backfill_unprocessed_recipe_nutrition()
+        JOB_RECIPE_NUTRITION_BACKFILL => if force {
+            storage::recalculate_all_recipe_nutrition()
+        } else {
+            storage::backfill_unprocessed_recipe_nutrition()
+        }
             .map(|s| {
                 let summary = if s.skipped_no_api_key {
                     format!(

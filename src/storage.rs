@@ -2135,24 +2135,44 @@ pub struct NutritionBackfillSummary {
 /// via the bundled USDA table (0 API credits), and batches up to 10 remaining recipes per
 /// Gemini call when a Gemini API key is configured.
 pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummary, std::io::Error> {
+    backfill_recipe_nutrition_inner(false)
+}
+
+/// Recalculates nutrition info for all recipes (ignoring the processed queue and
+/// overwriting existing `nutrition_json` values).
+pub fn recalculate_all_recipe_nutrition() -> Result<NutritionBackfillSummary, std::io::Error> {
+    backfill_recipe_nutrition_inner(true)
+}
+
+fn backfill_recipe_nutrition_inner(
+    force_recalculate: bool,
+) -> Result<NutritionBackfillSummary, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT r.id, r.nutrition_json
-             FROM recipes r
-             LEFT JOIN recipe_nutrition_processed p ON p.recipe_id = r.id
-             WHERE p.recipe_id IS NULL
-                OR (p.status = 'retry' AND p.attempts < ?1)",
-        )
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    let rows: Vec<(String, Option<String>)> = stmt
-        .query_map([MAX_NUTRITION_RETRY_ATTEMPTS], |row| {
+    let rows: Vec<(String, Option<String>)> = if force_recalculate {
+        let mut stmt = conn
+            .prepare("SELECT r.id, r.nutrition_json FROM recipes r")
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+            .flatten()
+            .collect()
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.id, r.nutrition_json
+                 FROM recipes r
+                 LEFT JOIN recipe_nutrition_processed p ON p.recipe_id = r.id
+                 WHERE p.recipe_id IS NULL
+                    OR (p.status = 'retry' AND p.attempts < ?1)",
+            )
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        stmt.query_map([MAX_NUTRITION_RETRY_ATTEMPTS], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
         .flatten()
-        .collect();
-    drop(stmt);
+        .collect()
+    };
     drop(conn);
 
     let mut summary = NutritionBackfillSummary {
@@ -2227,7 +2247,7 @@ pub fn backfill_unprocessed_recipe_nutrition() -> Result<NutritionBackfillSummar
             .and_then(|s| serde_json::from_str::<crate::models::NutritionInfo>(s).ok())
             .is_some_and(|n| !n.is_empty());
 
-        if has_existing_nutrition {
+        if !force_recalculate && has_existing_nutrition {
             mark_processed(&id, "existing");
             summary.already_present += 1;
             let msg =

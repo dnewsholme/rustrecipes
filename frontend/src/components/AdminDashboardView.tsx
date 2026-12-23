@@ -2667,6 +2667,41 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </button>
                 )}
 
+                {job.id === 'recipe_nutrition_backfill' && (
+                  <button
+                    type="button"
+                    id="recalculate-all-nutrition-btn"
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem' }}
+                    disabled={savingJobId === job.id || runningJobId === job.id}
+                    title="Recalculate and overwrite nutrition info on all recipes (uses local USDA estimates first, then Gemini if configured)"
+                    onClick={async () => {
+                      if (!window.confirm('Recalculate and overwrite nutrition info on ALL recipes now? (Uses local estimates first, then Gemini batches if configured.)')) return;
+                      setSavingJobId(job.id);
+                      setRunningJobId(job.id);
+                      const started = performance.now();
+                      try {
+                        await api.runAdminJob(job.id, { force: true });
+                        const elapsedMs = Math.round(performance.now() - started);
+                        setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
+                        showNotice('ok', `Recalculated nutrition info across recipes in ${elapsedMs}ms.`);
+                        loadJobs();
+                        if (expandedJobLogs[job.id]) {
+                          loadJobLogs(job.id);
+                        }
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Failed to recalculate nutrition');
+                        loadJobs();
+                      } finally {
+                        setSavingJobId(null);
+                        setRunningJobId(null);
+                      }
+                    }}
+                  >
+                    <RotateCcw size={12} /> {runningJobId === job.id ? 'Recalculating...' : 'Recalculate All'}
+                  </button>
+                )}
+
                 {(job.id === 'recipe_entity_cleanup' ||
                   job.id === 'recipe_intro_cleanup' ||
                   job.id === 'recipe_nutrition_backfill' ||

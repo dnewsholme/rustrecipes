@@ -2516,20 +2516,27 @@ pub async fn admin_update_job(
     Ok(Json(serde_json::json!(updated)))
 }
 
+#[derive(Deserialize, Default)]
+pub struct RunJobQuery {
+    pub force: Option<bool>,
+}
+
 pub async fn admin_run_job(
     user: CurrentUser,
     Path(id): Path<String>,
+    Query(query): Query<RunJobQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if !user.is_admin {
         return Err(ApiError::Forbidden);
     }
     let job_id = id.clone();
     let user_id = user.id.clone();
+    let force = query.force.unwrap_or(false);
     let updated = blocking(move || {
         let actor = storage::find_user_by_id(&user_id)
             .map(|u| u.email)
             .unwrap_or(user_id);
-        crate::jobs::run_job_now(&job_id, &actor)
+        crate::jobs::run_job_now_with_options(&job_id, &actor, force)
     })
     .await?
     .map_err(ApiError::BadRequest)?;

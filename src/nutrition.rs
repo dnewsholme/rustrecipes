@@ -1509,13 +1509,19 @@ fn parse_qty_and_unit(line: &str) -> (f64, String, String) {
     let mut qty: Option<f64> = None;
 
     if let Some(first) = tokens.peek().copied() {
-        // Handle fused weight/volume like "500g", "350ml", "1kg", "2oz"
+        // Handle fused weight/volume like "500g", "350ml", "1kg", "2oz", or dual-unit "350g/12oz"
         let split_at = first
             .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '/')
             .unwrap_or(first.len());
         if split_at > 0 && split_at < first.len() {
             let num_part = &first[..split_at];
-            let unit_part = first[split_at..].to_ascii_lowercase();
+            let raw_unit = first[split_at..].to_ascii_lowercase();
+            let unit_part = raw_unit
+                .split_once('/')
+                .map(|(a, _)| a)
+                .unwrap_or(&raw_unit)
+                .trim_end_matches('.')
+                .to_string();
             if let Some(n) = parse_fraction(num_part) {
                 tokens.next();
                 let rest = tokens.collect::<Vec<_>>().join(" ").to_ascii_lowercase();
@@ -1542,7 +1548,9 @@ fn parse_qty_and_unit(line: &str) -> (f64, String, String) {
 
     let amount = qty.unwrap_or(1.0);
     let unit = if let Some(u) = tokens.peek().copied() {
-        let lower = u.trim_end_matches('.').to_ascii_lowercase();
+        // Handle dual-unit tokens such as "g/12oz", "ml/12fl", "kg/5½lb" (common on BBC Food).
+        let primary = u.split_once('/').map(|(a, _)| a).unwrap_or(u);
+        let lower = primary.trim_end_matches('.').to_ascii_lowercase();
         if matches!(
             lower.as_str(),
             "g" | "gram"
@@ -1774,6 +1782,35 @@ mod tests {
             "50g saffron threads".to_string(),
         ];
         assert!(estimate_nutrition_locally(&ingredients, Some(2)).is_none());
+    }
+
+    #[test]
+    fn test_local_nutrition_for_bbc_dual_units() {
+        let ingredients = vec![
+            "350 g/12oz plain flour".to_string(),
+            "4 large or 5 medium free-range eggs".to_string(),
+            "800 ml/1 pint 7fl oz milk (you may not need all of it)".to_string(),
+            "2.5 kg/5½lb oven-ready rib of beef on the bone".to_string(),
+            "16 medium-sized Maris Piper or King Edward potatoes (each about 175 g/6oz), peeled"
+                .to_string(),
+            "8 garlic cloves".to_string(),
+            "5 tbsp duck fat".to_string(),
+            "350 ml/12fl oz red wine".to_string(),
+            "4 tsp plain flour".to_string(),
+        ];
+        let est = estimate_nutrition_locally(&ingredients, Some(4)).expect("local estimate");
+        let cal = est.calories.unwrap();
+        // Realistic roast dinner total (~10,000-11,500 kcal) / 4 servings -> ~2,200-3,200 kcal/serving
+        // (Previously ~69,134 kcal/serving because g/12oz & ml/1 were not recognized as units.)
+        assert!(
+            (1500.0..=3500.0).contains(&cal),
+            "expected reasonable roast beef calories/serving, got: {cal}"
+        );
+        assert!(
+            est.sugar_g.unwrap() < 30.0,
+            "unexpected sugar: {:?}",
+            est.sugar_g
+        );
     }
 
     #[test]
