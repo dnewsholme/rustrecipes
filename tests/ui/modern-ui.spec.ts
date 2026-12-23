@@ -90,9 +90,9 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     const wakeLockBtn = page.locator('#wakelock-btn');
     await expect(wakeLockBtn).toBeVisible();
 
-    // PWA manifest link should exist
+    // PWA manifest link should exist (rewritten to explicit base-prefixed path by server)
     const manifestLink = page.locator('link[rel="manifest"]');
-    await expect(manifestLink).toHaveAttribute('href', 'manifest.json');
+    await expect(manifestLink).toHaveAttribute('href', /\/manifest\.json$/);
   });
 
   test('browser back button navigates back to previous views properly', async ({ page }) => {
