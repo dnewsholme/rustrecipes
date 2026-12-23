@@ -4961,8 +4961,11 @@ pub struct CookLogMergeSummary {
     pub details: Vec<String>,
 }
 
-/// Automatically links unassigned Combustion probe cooks with nearby non-probe
-/// cook logs (e.g. "Marked as made from meal plan") for the same user within `window_secs`.
+/// Automatically links Combustion probe cooks (either `unassigned` or already
+/// assigned to a recipe) with nearby non-probe cook logs (e.g. "Marked as made
+/// from meal plan") for the same user within `window_secs`.
+/// - Unassigned probe cooks match any assigned non-probe log for the same user.
+/// - Assigned probe cooks match a non-probe log for the same user and same recipe.
 pub fn link_unassigned_probe_cooks(
     window_secs: i64,
 ) -> Result<CookLogMergeSummary, std::io::Error> {
@@ -4970,7 +4973,8 @@ pub fn link_unassigned_probe_cooks(
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
 
     #[allow(clippy::type_complexity)]
-    let unassigned: Vec<(
+    let probe_cooks: Vec<(
+        String,
         String,
         String,
         i64,
@@ -4985,13 +4989,12 @@ pub fn link_unassigned_probe_cooks(
     )> = {
         let mut stmt = conn
             .prepare(
-                "SELECT id, user_id, made_at, rating, note, combustion_csv, \
+                "SELECT id, recipe_id, user_id, made_at, rating, note, combustion_csv, \
                         cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c \
                  FROM recipe_cook_log \
-                 WHERE recipe_id = 'unassigned' \
-                   AND combustion_csv IS NOT NULL \
+                 WHERE combustion_csv IS NOT NULL \
                    AND TRIM(combustion_csv) != '' \
-                 ORDER BY made_at ASC",
+                 ORDER BY CASE WHEN recipe_id = 'unassigned' THEN 1 ELSE 0 END ASC, made_at ASC",
             )
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         let rows = stmt
@@ -5008,69 +5011,96 @@ pub fn link_unassigned_probe_cooks(
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
                 ))
             })
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         rows.flatten().collect()
     };
 
-    let scanned = unassigned.len();
+    let scanned = probe_cooks.len();
     let mut merged = 0usize;
     let mut details = Vec::new();
+    let mut consumed_targets = std::collections::HashSet::<String>::new();
     let tx = conn
         .transaction()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
     for (
-        u_id,
+        p_id,
+        p_recipe_id,
         user_id,
-        u_made_at,
-        u_rating,
-        u_note,
+        p_made_at,
+        p_rating,
+        p_note,
         csv,
         cook_dur,
         rest_dur,
         pull_c,
         peak_c,
         carry_c,
-    ) in unassigned
+    ) in probe_cooks
     {
-        let target: Option<(String, String, Option<i32>, String, i64)> = tx
-            .query_row(
+        let is_unassigned = p_recipe_id == "unassigned";
+        let target: Option<(String, String, Option<i32>, String, i64)> = if is_unassigned {
+            tx.query_row(
                 "SELECT id, recipe_id, rating, note, made_at \
                  FROM recipe_cook_log \
                  WHERE user_id = ?1 \
+                   AND id != ?2 \
                    AND recipe_id != 'unassigned' \
                    AND (combustion_csv IS NULL OR TRIM(combustion_csv) = '') \
-                   AND ABS(made_at - ?2) <= ?3 \
-                 ORDER BY ABS(made_at - ?2) ASC, \
+                   AND ABS(made_at - ?3) <= ?4 \
+                 ORDER BY ABS(made_at - ?3) ASC, \
                           CASE WHEN note LIKE '%meal plan%' THEN 0 ELSE 1 END ASC \
                  LIMIT 1",
-                rusqlite::params![user_id, u_made_at, window_secs],
+                rusqlite::params![user_id, p_id, p_made_at, window_secs],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
-            .ok();
+            .ok()
+        } else {
+            tx.query_row(
+                "SELECT id, recipe_id, rating, note, made_at \
+                 FROM recipe_cook_log \
+                 WHERE user_id = ?1 \
+                   AND id != ?2 \
+                   AND recipe_id = ?3 \
+                   AND (combustion_csv IS NULL OR TRIM(combustion_csv) = '') \
+                   AND ABS(made_at - ?4) <= ?5 \
+                 ORDER BY ABS(made_at - ?4) ASC, \
+                          CASE WHEN note LIKE '%meal plan%' THEN 0 ELSE 1 END ASC \
+                 LIMIT 1",
+                rusqlite::params![user_id, p_id, p_recipe_id, p_made_at, window_secs],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .ok()
+        };
 
         let Some((t_id, t_recipe_id, t_rating, t_note, t_made_at)) = target else {
             continue;
         };
+        if !consumed_targets.insert(t_id.clone()) {
+            continue;
+        }
 
-        let merged_rating = t_rating.or(u_rating);
-        let u_clean = u_note.trim();
+        let is_generic_probe_note = |s: &str| {
+            s.eq_ignore_ascii_case("Live probe cook")
+                || s.eq_ignore_ascii_case("Live probe session")
+        };
+
+        let merged_rating = t_rating.or(p_rating);
+        let p_clean = p_note.trim();
         let t_clean = t_note.trim();
         let merged_note = if t_clean.is_empty()
             || t_clean.eq_ignore_ascii_case("Marked as made from meal plan")
         {
-            if !u_clean.is_empty() && !u_clean.eq_ignore_ascii_case("Live probe cook") {
-                u_clean.to_string()
+            if !p_clean.is_empty() && !is_generic_probe_note(p_clean) {
+                p_clean.to_string()
             } else {
                 t_clean.to_string()
             }
-        } else if !u_clean.is_empty()
-            && !u_clean.eq_ignore_ascii_case("Live probe cook")
-            && u_clean != t_clean
-        {
-            format!("{t_clean} — {u_clean}")
+        } else if !p_clean.is_empty() && !is_generic_probe_note(p_clean) && p_clean != t_clean {
+            format!("{t_clean} — {p_clean}")
         } else {
             t_clean.to_string()
         };
@@ -5103,14 +5133,19 @@ pub fn link_unassigned_probe_cooks(
 
         tx.execute(
             "DELETE FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
-            rusqlite::params![u_id, user_id],
+            rusqlite::params![p_id, user_id],
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
         merged += 1;
-        let delta_min = (u_made_at - t_made_at).abs() / 60;
+        let delta_min = (p_made_at - t_made_at).abs() / 60;
+        let kind = if is_unassigned {
+            "unassigned"
+        } else {
+            "same-recipe"
+        };
         details.push(format!(
-            "Linked unassigned cook {u_id} → recipe {t_recipe_id} (Δ{delta_min}m)"
+            "Merged {kind} probe cook {p_id} → recipe {t_recipe_id} (Δ{delta_min}m)"
         ));
     }
 

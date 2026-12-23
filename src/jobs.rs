@@ -139,7 +139,7 @@ fn job_meta(id: &str) -> Option<JobMeta> {
         JOB_COOK_LOG_MERGE => Some(JobMeta {
             id: JOB_COOK_LOG_MERGE,
             name: "Auto-Link Probe Cooks",
-            description: "Matches unassigned Combustion probe cooks with nearby cook logs (e.g. from Meal Plan) within 12 hours by timestamp and merges their telemetry without creating duplicates.",
+            description: "Matches Combustion probe cooks (unassigned or already assigned to the same recipe) with nearby non-probe cook logs (e.g. from Meal Plan) within 12 hours by timestamp and merges their telemetry without creating duplicates.",
             default_interval_hours: DEFAULT_COOK_LOG_MERGE_INTERVAL_HOURS,
         }),
         JOB_LOG_PRUNE => Some(JobMeta {
@@ -433,7 +433,7 @@ pub fn run_job_now_with_options(
         JOB_COOK_LOG_MERGE => storage::link_unassigned_probe_cooks(DEFAULT_COOK_LOG_MERGE_WINDOW_SECS)
             .map(|s| {
                 let summary = format!(
-                    "Scanned {} unassigned probe cook(s): linked {} to nearby cook log(s)",
+                    "Scanned {} probe cook(s): merged {} with nearby cook log(s)",
                     s.scanned, s.merged
                 );
                 (summary, format_details(s.details), 0)
@@ -927,6 +927,55 @@ mod tests {
         assert!(!unassigned_left.iter().any(|l| l.id == probe_entry.id));
 
         // Cleanup
+        let _ = storage::delete_cook_log(&mp_entry.id, &admin.id);
+    }
+
+    #[test]
+    fn test_auto_link_same_recipe_probe_cook_to_meal_plan_log() {
+        let _ = storage::db_init("", "admin@example.com");
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let recipe = crate::models::Recipe {
+            id: "auto-link-roast".to_string(),
+            title: "Auto Link Roast".to_string(),
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&recipe).unwrap();
+
+        let mp_entry =
+            storage::add_cook_log(&recipe.id, &admin.id, None, "Marked as made from meal plan")
+                .unwrap();
+        let probe_entry = storage::add_cook_log_with_meta(
+            &recipe.id,
+            &admin.id,
+            None,
+            "Live probe session",
+            &storage::CookLogMeta {
+                combustion_csv: Some("/uploads/test-same-recipe.csv".to_string()),
+                cook_duration_sec: Some(3600),
+                peak_temp_c: Some(58.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let summary = storage::link_unassigned_probe_cooks(12 * 3600).unwrap();
+        assert!(summary.merged >= 1);
+
+        let logs = storage::list_cook_logs(&recipe.id, &admin.id);
+        assert_eq!(logs.len(), 1);
+        let merged = &logs[0];
+        assert_eq!(merged.id, mp_entry.id);
+        assert_eq!(
+            merged.combustion_csv.as_deref(),
+            Some("/uploads/test-same-recipe.csv")
+        );
+        assert_eq!(merged.note, "Marked as made from meal plan");
+        assert_eq!(merged.peak_temp_c, Some(58.0));
+        assert!(!logs.iter().any(|l| l.id == probe_entry.id));
+
         let _ = storage::delete_cook_log(&mp_entry.id, &admin.id);
     }
 
