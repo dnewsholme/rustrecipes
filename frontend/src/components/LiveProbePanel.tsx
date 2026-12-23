@@ -905,8 +905,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       // Brief settle pause before initial read so the BLE stack releases the CCCD write cleanly
       await new Promise((r) => setTimeout(r, 200));
 
+      // If startNotifications() timed out on Android Chrome, the native GATT queue is
+      // wedged — starting a poll loop on top only triggers endless "GATT operation already
+      // in progress" errors. Disconnecting cleanly lets the user/auto-reconnect recover.
+      if (notifyTimedOutOrBusy) {
+        pushBleDiag('warn', 'gatt-reset', 'disconnecting wedged GATT session after notification timeout');
+        try {
+          if (device.gatt?.connected) device.gatt.disconnect();
+        } catch {}
+        throw new Error(
+          `Probe GATT notifications timed out (${notifyErrMsg}). Close the Combustion app if it is connected, then tap Bluetooth again.`
+        );
+      }
       let readErrMsg: string | null = null;
-      if (!notifyTimedOutOrBusy && Date.now() - lastNotifyAtRef.current > 500) {
+      if (Date.now() - lastNotifyAtRef.current > 500) {
         setStatus(`Reading initial temps from ${deviceName}…`);
         gattBusyRef.current = true;
         const t0 = Date.now();
@@ -1230,11 +1242,31 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           return;
         }
       }
-      const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
-      const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
+      const uartWithTimeout = <T,>(p: Promise<T>, label: string): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error(`${label} timed out`)), 5000);
+          p.then(
+            (v) => {
+              clearTimeout(t);
+              resolve(v);
+            },
+            (e) => {
+              clearTimeout(t);
+              reject(e);
+            }
+          );
+        });
+      const uartService = await uartWithTimeout<any>(
+        server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID),
+        'UART service'
+      );
+      const rxChar = await uartWithTimeout<any>(
+        uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID),
+        'UART RX'
+      );
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          await rxChar.writeValue(frame);
+          await uartWithTimeout(rxChar.writeValue(frame), 'UART write');
           break;
         } catch (wErr: any) {
           const msg = String(wErr?.message || wErr);
