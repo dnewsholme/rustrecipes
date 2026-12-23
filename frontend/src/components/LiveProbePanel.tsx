@@ -186,6 +186,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const bleDiagRef = useRef<Array<{ ts: string; level: 'info' | 'warn' | 'error'; op: string; detail: string }>>([]);
   const [diagCount, setDiagCount] = useState(0);
   const [showDiag, setShowDiag] = useState(false);
+  const [showLiveRate, setShowLiveRate] = useState(false);
   const pushBleDiag = useCallback(
     (level: 'info' | 'warn' | 'error', op: string, detail: string) => {
       const entry = { ts: new Date().toISOString(), level, op, detail };
@@ -328,7 +329,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       .getDevices()
       .then((devices: any[]) => {
         if (!active || !Array.isArray(devices) || devices.length === 0) return;
-        const match = (savedId && devices.find((d) => d.id === savedId)) || devices[0];
+        // Only treat a device as remembered if the user previously paired it in this app
+        // (matching LAST_PROBE_ID_KEY), rather than blindly grabbing any unrelated BLE device.
+        const match = savedId ? devices.find((d) => d.id === savedId) : null;
         if (!match) return;
         setRememberedDevice(match);
         // If Chrome already holds an active GATT connection to this probe (e.g. after reload
@@ -463,11 +466,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       while (!streamAbortRef.current) {
         try {
           const wanted = selectedStreamProbeIdRef.current;
+          const switchingProbe = lastProbeKey != null && wanted != null && wanted !== lastProbeKey;
+          if (switchingProbe) {
+            lastSeenTs = 0;
+          }
           const res = await api.getCombustionLive({
             since: seq,
             wait: firstFetch ? 0 : 12,
-            probe_id: wanted || undefined,
-            after_ts: !firstFetch && lastSeenTs > 0 ? lastSeenTs : undefined,
+            after_ts: !firstFetch && !switchingProbe && lastSeenTs > 0 ? lastSeenTs : undefined,
           });
           const wasFirst = firstFetch;
           firstFetch = false;
@@ -1661,60 +1667,173 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   };
 
+  // Largest-Triangle-Three-Buckets (LTTB) downsampling keeps long cooks silky smooth
+  // while preserving first, last, and every thermal peak/pull turn.
+  const downsampleLttb = (items: LiveProbeSample[], threshold: number): LiveProbeSample[] => {
+    if (items.length <= threshold || threshold < 3) return items;
+    const out: LiveProbeSample[] = [items[0]];
+    const bucketSize = (items.length - 2) / (threshold - 2);
+    let a = 0;
+    for (let i = 0; i < threshold - 2; i++) {
+      const avgRangeStart = Math.floor((i + 1) * bucketSize) + 1;
+      const avgRangeEnd = Math.min(items.length, Math.floor((i + 2) * bucketSize) + 1);
+      let avgX = 0;
+      let avgY = 0;
+      const avgLen = Math.max(1, avgRangeEnd - avgRangeStart);
+      for (let j = avgRangeStart; j < avgRangeEnd; j++) {
+        avgX += items[j].timestampSec;
+        avgY += items[j].coreC;
+      }
+      avgX /= avgLen;
+      avgY /= avgLen;
+      const rangeOffs = Math.floor(i * bucketSize) + 1;
+      const rangeTo = Math.min(items.length - 1, Math.floor((i + 1) * bucketSize) + 1);
+      let maxArea = -1;
+      let nextA = rangeOffs;
+      for (let j = rangeOffs; j < rangeTo; j++) {
+        const area = Math.abs(
+          (items[a].timestampSec - avgX) * (items[j].coreC - items[a].coreC) -
+            (items[a].timestampSec - items[j].timestampSec) * (avgY - items[a].coreC)
+        );
+        if (area > maxArea) {
+          maxArea = area;
+          nextA = j;
+        }
+      }
+      out.push(items[nextA]);
+      a = nextA;
+    }
+    out.push(items[items.length - 1]);
+    return out;
+  };
+
   const liveChart = useMemo(() => {
     if (samples.length < 2) return null;
     const baseTs = samples[0].timestampSec;
+    const plotSamples = downsampleLttb(samples, 400);
+    const downsampled = plotSamples.length < samples.length;
     const toUnit = (c: number | null | undefined) =>
       c == null || !Number.isFinite(c)
         ? null
         : Math.round((tempUnit === 'f' ? (c * 9) / 5 + 32 : c) * 10) / 10;
 
-    const labels = samples.map((s) => {
+    const labels = plotSamples.map((s) => {
       const elapsed = Math.max(0, Math.round(s.timestampSec - baseTs));
       const m = Math.floor(elapsed / 60);
       const sec = elapsed % 60;
       return `${m}:${sec.toString().padStart(2, '0')}`;
     });
 
+    const latestSample = plotSamples[plotSamples.length - 1];
+    const etaSecs = latestSample?.prediction?.secondsRemaining ?? null;
+    const etaTargetC = latestSample?.prediction?.setpointC ?? targetC;
+    const hasEtaProjection =
+      etaSecs != null && etaSecs > 0 && etaSecs < 24 * 3600 && etaTargetC != null && Number.isFinite(etaTargetC);
+    if (hasEtaProjection) {
+      const etaMins = Math.max(1, Math.round(etaSecs / 60));
+      labels.push(`ETA +${etaMins}m`);
+    }
+
+    const lastIdx = Math.max(0, plotSamples.length - 1);
+    const padEta = (arr: Array<number | null>) => (hasEtaProjection ? [...arr, null] : arr);
     const datasets: any[] = [
       {
         label: `Core (°${tempUnit.toUpperCase()})`,
-        data: samples.map((s) => toUnit(s.coreC)),
+        data: padEta(plotSamples.map((s) => toUnit(s.coreC))),
         borderColor: '#f59e0b',
-        backgroundColor: 'rgba(245, 158, 11, 0.12)',
-        borderWidth: 2.5,
-        pointRadius: 0,
-        tension: 0.25,
+        backgroundColor: (ctx: any) => {
+          const chart = ctx.chart;
+          const area = chart?.chartArea;
+          if (!area) return 'rgba(245, 158, 11, 0.14)';
+          const grad = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+          grad.addColorStop(0, 'rgba(245, 158, 11, 0.28)');
+          grad.addColorStop(0.75, 'rgba(245, 158, 11, 0.06)');
+          grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+          return grad;
+        },
+        fill: true,
+        borderWidth: 2.6,
+        pointRadius: (ctx: any) => (ctx.dataIndex === lastIdx ? 4.5 : 0),
+        pointHoverRadius: 6,
+        pointBackgroundColor: '#fbbf24',
+        pointBorderColor: '#0f172a',
+        pointBorderWidth: 2,
+        tension: 0.35,
       },
       {
         label: `Surface (°${tempUnit.toUpperCase()})`,
-        data: samples.map((s) => toUnit(s.surfaceC)),
-        borderColor: '#ef4444',
-        backgroundColor: 'rgba(239, 68, 68, 0.08)',
+        data: padEta(plotSamples.map((s) => toUnit(s.surfaceC))),
+        borderColor: '#fb7185',
+        backgroundColor: 'transparent',
         borderWidth: 1.8,
-        borderDash: [4, 3],
+        borderDash: [5, 4],
         pointRadius: 0,
-        tension: 0.25,
+        pointHoverRadius: 4,
+        tension: 0.35,
       },
       {
         label: `Ambient (°${tempUnit.toUpperCase()})`,
-        data: samples.map((s) => toUnit(s.ambientC)),
-        borderColor: '#3b82f6',
-        backgroundColor: 'rgba(59, 130, 246, 0.08)',
-        borderWidth: 1.8,
+        data: padEta(plotSamples.map((s) => toUnit(s.ambientC))),
+        borderColor: 'rgba(56, 189, 248, 0.9)',
+        backgroundColor: 'transparent',
+        borderWidth: 1.7,
         pointRadius: 0,
-        tension: 0.25,
+        pointHoverRadius: 4,
+        tension: 0.35,
       },
     ];
+
+    if (hasEtaProjection) {
+      const projData: Array<number | null> = new Array(labels.length).fill(null);
+      projData[lastIdx] = toUnit(latestSample.coreC);
+      projData[labels.length - 1] = toUnit(etaTargetC);
+      datasets.push({
+        label: `Projected Finish`,
+        data: projData,
+        borderColor: 'rgba(16, 185, 129, 0.75)',
+        backgroundColor: 'transparent',
+        borderWidth: 2,
+        borderDash: [4, 4],
+        pointRadius: (ctx: any) => (ctx.dataIndex === labels.length - 1 ? 4.5 : 0),
+        pointBackgroundColor: '#10b981',
+        pointBorderColor: '#0f172a',
+        pointBorderWidth: 1.5,
+        spanGaps: true,
+        tension: 0,
+      });
+    }
+
+    if (showLiveRate) {
+      const rateData: Array<number | null> = plotSamples.map((s, idx) => {
+        const backIdx = Math.max(0, idx - 6);
+        const dtMin = (s.timestampSec - plotSamples[backIdx].timestampSec) / 60;
+        if (idx === 0 || dtMin < 0.05) return null;
+        const deltaC = s.coreC - plotSamples[backIdx].coreC;
+        const deltaUnit = tempUnit === 'f' ? deltaC * 1.8 : deltaC;
+        return Math.round((deltaUnit / dtMin) * 100) / 100;
+      });
+      datasets.push({
+        label: `Rate (°${tempUnit.toUpperCase()}/min)`,
+        data: padEta(rateData),
+        yAxisID: 'yRate',
+        borderColor: 'rgba(52, 211, 153, 0.85)',
+        backgroundColor: 'transparent',
+        borderWidth: 1.5,
+        borderDash: [3, 3],
+        pointRadius: 0,
+        pointHoverRadius: 3,
+        tension: 0.35,
+      });
+    }
 
     if (showAllSensors) {
       const sensorColors = ['#f97316', '#fb923c', '#eab308', '#a3e635', '#22c55e', '#14b8a6', '#06b6d4', '#818cf8'];
       for (let i = 0; i < 8; i++) {
-        const series = samples.map((s) => toUnit(s.rawSensorsC?.[i] ?? null));
+        const series = plotSamples.map((s) => toUnit(s.rawSensorsC?.[i] ?? null));
         if (series.some((v) => v != null)) {
           datasets.push({
             label: `T${i + 1}`,
-            data: series,
+            data: padEta(series),
             borderColor: sensorColors[i],
             backgroundColor: 'transparent',
             borderWidth: 1.1,
@@ -1730,8 +1849,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       const targetVal = toUnit(targetC);
       datasets.push({
         label: `Pull Target (${targetVal}°${tempUnit.toUpperCase()})`,
-        data: samples.map(() => targetVal),
-        borderColor: '#10b981',
+        data: labels.map(() => targetVal),
+        borderColor: 'rgba(16, 185, 129, 0.9)',
         borderWidth: 1.5,
         borderDash: [6, 4],
         pointRadius: 0,
@@ -1740,20 +1859,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
 
     // Mark the exact point on the curve where SafeCook reported "Safe" (state === 1)
-    const latestSafe = samples[samples.length - 1]?.foodSafe;
+    const latestSafe = plotSamples[plotSamples.length - 1]?.foodSafe;
     let safeIdx = -1;
     if (latestSafe?.state === 1) {
       if (latestSafe.safeSequenceNumber != null) {
-        safeIdx = samples.findIndex((s) => s.seq === latestSafe.safeSequenceNumber);
+        safeIdx = plotSamples.findIndex((s) => s.seq === latestSafe.safeSequenceNumber);
       }
       if (safeIdx === -1) {
-        safeIdx = samples.findIndex((s) => s.foodSafe?.state === 1);
+        safeIdx = plotSamples.findIndex((s) => s.foodSafe?.state === 1);
       }
     }
     if (safeIdx >= 0) {
       datasets.push({
         label: `SafeCook Reached (${labels[safeIdx]})`,
-        data: samples.map((s, idx) => (idx === safeIdx ? toUnit(s.coreC) : null)),
+        data: labels.map((_, idx) => (idx === safeIdx ? toUnit(plotSamples[safeIdx].coreC) : null)),
         borderColor: '#10b981',
         backgroundColor: '#10b981',
         pointRadius: 7,
@@ -1763,38 +1882,80 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       } as any);
     }
 
+    const targetUnitVal = targetC != null ? toUnit(targetC) : null;
     const options: any = {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
       interaction: { mode: 'index', intersect: false },
+      layout: { padding: { top: 6, right: 8, bottom: 2, left: 0 } },
       plugins: {
         legend: {
           position: 'top',
-          labels: { color: '#94a3b8', boxWidth: 12, font: { size: 11 } },
+          align: 'start',
+          labels: {
+            color: '#cbd5e1',
+            usePointStyle: true,
+            pointStyle: 'circle',
+            boxWidth: 7,
+            boxHeight: 7,
+            padding: 14,
+            font: { size: 11, weight: '600' },
+          },
         },
         tooltip: {
-          backgroundColor: 'rgba(15, 23, 42, 0.92)',
+          backgroundColor: 'rgba(15, 23, 42, 0.94)',
           titleColor: '#f8fafc',
           bodyColor: '#e2e8f0',
-          borderColor: 'rgba(148, 163, 184, 0.2)',
+          borderColor: 'rgba(148, 163, 184, 0.25)',
           borderWidth: 1,
+          padding: 10,
+          cornerRadius: 10,
+          usePointStyle: true,
+          boxPadding: 5,
+          titleFont: { size: 11, weight: '700' },
+          bodyFont: { size: 11.5 },
+          callbacks: {
+            afterBody: (items: any[]) => {
+              if (!items?.length || targetUnitVal == null) return [];
+              const idx = items[0].dataIndex;
+              if (idx < 0 || idx >= plotSamples.length) return [];
+              const core = toUnit(plotSamples[idx].coreC);
+              if (core == null) return [];
+              const diff = Math.round((targetUnitVal - core) * 10) / 10;
+              return diff > 0
+                ? [`Δ to Pull: +${diff.toFixed(1)}°${tempUnit.toUpperCase()}`]
+                : [`Reached Pull (+${Math.abs(diff).toFixed(1)}°${tempUnit.toUpperCase()})`];
+            },
+          },
         },
       },
       scales: {
         x: {
-          ticks: { color: '#94a3b8', maxTicksLimit: 8, font: { size: 10 } },
-          grid: { color: 'rgba(148, 163, 184, 0.08)' },
+          border: { display: false },
+          ticks: { color: '#94a3b8', maxTicksLimit: 8, maxRotation: 0, font: { size: 10.5 } },
+          grid: { display: false },
         },
         y: {
-          ticks: { color: '#94a3b8', font: { size: 10 } },
-          grid: { color: 'rgba(148, 163, 184, 0.1)' },
+          border: { display: false },
+          ticks: { color: '#94a3b8', padding: 6, font: { size: 10.5 } },
+          grid: { color: 'rgba(148, 163, 184, 0.09)' },
         },
+        ...(showLiveRate
+          ? {
+              yRate: {
+                position: 'right',
+                border: { display: false },
+                ticks: { color: '#34d399', padding: 6, font: { size: 10 } },
+                grid: { drawOnChartArea: false },
+              },
+            }
+          : {}),
       },
     };
 
-    return { data: { labels, datasets }, options };
-  }, [samples, targetC, tempUnit, showAllSensors]);
+    return { data: { labels, datasets }, options, downsampled, totalPoints: samples.length, plottedPoints: plotSamples.length };
+  }, [samples, targetC, tempUnit, showAllSensors, showLiveRate]);
 
   const isBleMode = source === 'ble' || source === 'ble-adv';
 
@@ -2625,8 +2786,26 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       )}
 
       {liveChart && (
-        <div style={{ height: 250, background: 'var(--bg-input)', borderRadius: 12, padding: '0.75rem 0.85rem', border: '1px solid var(--border)' }}>
-          <Line data={liveChart.data} options={liveChart.options} />
+        <div style={{ display: 'grid', gap: '0.35rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="probe-toggle-rate-btn"
+              className={`btn btn-sm ${showLiveRate ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ fontSize: '0.7rem', minHeight: 26, padding: '0 0.55rem' }}
+              onClick={() => setShowLiveRate((v) => !v)}
+            >
+              Rate (°{tempUnit.toUpperCase()}/min)
+            </button>
+            {liveChart.downsampled && (
+              <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                LTTB: {liveChart.plottedPoints}/{liveChart.totalPoints} pts
+              </span>
+            )}
+          </div>
+          <div style={{ height: 255, background: 'var(--bg-input)', borderRadius: 12, padding: '0.75rem 0.85rem', border: '1px solid var(--border)' }}>
+            <Line data={liveChart.data} options={liveChart.options} />
+          </div>
         </div>
       )}
 

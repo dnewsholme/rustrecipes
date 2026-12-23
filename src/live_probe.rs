@@ -45,6 +45,8 @@ pub struct LiveProbeSnapshot {
     #[serde(default)]
     pub started_at_sec: u64,
     pub updated_at_sec: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -325,6 +327,7 @@ impl LiveProbeHub {
                 readings,
                 started_at_sec,
                 updated_at_sec,
+                last_updated_at: None,
             });
         }
 
@@ -400,6 +403,7 @@ impl LiveProbeHub {
                     readings: Vec::new(),
                     started_at_sec: initial_started,
                     updated_at_sec: now,
+                    last_updated_at: None,
                 });
 
             if entry.started_at_sec == 0 {
@@ -530,6 +534,7 @@ impl LiveProbeHub {
                 readings: Vec::new(),
                 started_at_sec: initial_started,
                 updated_at_sec: now,
+                last_updated_at: None,
             });
 
         if earliest_batch.is_finite()
@@ -609,6 +614,42 @@ impl LiveProbeHub {
         seq
     }
 
+    /// Removes any active live Combustion session whose `updated_at_sec` is older
+    /// than `max_age_secs`, deleting both its in-memory state and NDJSON journal file.
+    pub fn prune_stale(&self, max_age_secs: u64) -> (usize, Vec<String>) {
+        let now = Self::now_secs();
+        let mut guard = self.inner.write().expect("live probe lock poisoned");
+        let stale_ids: Vec<String> = guard
+            .probes
+            .iter()
+            .filter(|(_, p)| now.saturating_sub(p.updated_at_sec) >= max_age_secs)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if stale_ids.is_empty() {
+            return (0, Vec::new());
+        }
+        let mut details = Vec::with_capacity(stale_ids.len());
+        for id in &stale_ids {
+            if let Some(p) = guard.probes.remove(id) {
+                let age_hrs = now.saturating_sub(p.updated_at_sec) / 3600;
+                details.push(format!(
+                    "Pruned stale live session '{id}' ({} reading(s), idle ~{age_hrs}h)",
+                    p.readings.len()
+                ));
+            }
+            guard.cursors.remove(id);
+        }
+        guard.seq += 1;
+        drop(guard);
+        if let Some(dir) = self.persist_dir.as_deref() {
+            for id in &stale_ids {
+                remove_journal_file(dir, id);
+            }
+        }
+        self.notify.notify_waiters();
+        (stale_ids.len(), details)
+    }
+
     pub fn snapshot(&self, probe_id: Option<&str>) -> LiveProbeStateResponse {
         self.snapshot_since(probe_id, None)
     }
@@ -625,8 +666,9 @@ impl LiveProbeHub {
             }
             _ => guard.probes.values().cloned().collect(),
         };
-        if let Some(ts) = after_ts.filter(|v| v.is_finite() && *v > 0.0) {
-            for p in &mut probes {
+        for p in &mut probes {
+            p.last_updated_at = Some(crate::logs::format_unix_secs_rfc3339(p.updated_at_sec, 0));
+            if let Some(ts) = after_ts.filter(|v| v.is_finite() && *v > 0.0) {
                 p.readings.retain(|r| r.timestamp_sec > ts);
             }
         }
@@ -777,5 +819,27 @@ mod tests {
         let delta = hub.snapshot_since(Some("p1"), Some(1_700_000_050.0));
         assert_eq!(delta.probes[0].readings.len(), 1);
         assert_eq!(delta.probes[0].readings[0].core_c, 30.5);
+        assert!(delta.probes[0].last_updated_at.is_some());
+    }
+
+    #[test]
+    fn test_prune_stale_removes_old_sessions_and_journals() {
+        let dir = std::env::temp_dir().join(format!("rr-live-prune-{}", uuid::Uuid::new_v4()));
+        let hub = LiveProbeHub::with_persist_dir(dir.clone());
+        hub.push(sample_reading("old-probe", 22.0, 1_700_000_000.0));
+        hub.push(sample_reading("fresh-probe", 25.0, 1_700_000_100.0));
+        {
+            let mut guard = hub.inner.write().unwrap();
+            if let Some(p) = guard.probes.get_mut("old-probe") {
+                p.updated_at_sec = LiveProbeHub::now_secs().saturating_sub(25 * 3600);
+            }
+        }
+        let (removed, details) = hub.prune_stale(24 * 3600);
+        assert_eq!(removed, 1);
+        assert_eq!(details.len(), 1);
+        assert!(hub.snapshot(Some("old-probe")).probes.is_empty());
+        assert!(!journal_path(&dir, "old-probe").exists());
+        assert_eq!(hub.snapshot(Some("fresh-probe")).probes.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

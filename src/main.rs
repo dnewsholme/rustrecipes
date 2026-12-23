@@ -570,6 +570,24 @@ async fn default_index(State(state): State<AppState>) -> Response {
             } else {
                 content
             };
+            // Rewrite relative PWA head URLs to explicit base-prefixed paths so Android Chrome
+            // never resolves `manifest.json` against `/recipes` (no trailing slash) -> `/manifest.json` 404.
+            let html = html
+                .replace(
+                    r#"href="manifest.json""#,
+                    &format!(
+                        r#"href="{}manifest.json" crossorigin="use-credentials""#,
+                        base_href
+                    ),
+                )
+                .replace(
+                    r#"href="favicon.svg""#,
+                    &format!(r#"href="{}favicon.svg""#, base_href),
+                )
+                .replace(
+                    r#"href="icon-192.png""#,
+                    &format!(r#"href="{}icon-192.png""#, base_href),
+                );
             Html(html).into_response()
         }
         Err(_) => (
@@ -3697,6 +3715,8 @@ mod oauth_tests {
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("<base href=\"/recipes/\" />"));
         assert!(html.contains(r#"<meta name="app-base" content="/recipes" />"#));
+        assert!(html.contains(r#"href="/recipes/manifest.json" crossorigin="use-credentials""#));
+        assert!(html.contains(r#"href="/recipes/icon-192.png""#));
     }
 
     #[tokio::test]

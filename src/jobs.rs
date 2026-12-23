@@ -17,6 +17,7 @@ pub const JOB_COOK_LOG_MERGE: &str = "cook_log_merge";
 pub const JOB_LOG_PRUNE: &str = "job_log_prune";
 pub const JOB_RECIPE_TAG_BACKFILL: &str = "recipe_tag_backfill";
 pub const JOB_AISLE_BACKFILL: &str = "aisle_backfill";
+pub const JOB_COMBUSTION_STALE_PRUNE: &str = "combustion_stale_prune";
 
 const DEFAULT_BACKUP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_THUMBNAIL_INTERVAL_HOURS: u64 = 3;
@@ -35,8 +36,10 @@ const DEFAULT_JOB_LOG_PRUNE_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_JOB_LOG_KEEP_PER_JOB: usize = 100;
 const DEFAULT_TAG_BACKFILL_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_AISLE_BACKFILL_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_COMBUSTION_STALE_PRUNE_INTERVAL_HOURS: u64 = 6;
+const DEFAULT_COMBUSTION_STALE_MAX_AGE_SECS: u64 = 24 * 3600;
 
-const ALL_JOBS: [&str; 14] = [
+const ALL_JOBS: [&str; 15] = [
     JOB_SQLITE_BACKUP,
     JOB_THUMBNAIL_BACKFILL,
     JOB_RECIPE_ENTITY_CLEANUP,
@@ -51,6 +54,7 @@ const ALL_JOBS: [&str; 14] = [
     JOB_AUDIT_LOG_PRUNE,
     JOB_LOG_PRUNE,
     JOB_COOK_LOG_MERGE,
+    JOB_COMBUSTION_STALE_PRUNE,
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +145,12 @@ fn job_meta(id: &str) -> Option<JobMeta> {
             name: "Auto-Link Probe Cooks",
             description: "Matches Combustion probe cooks (unassigned or already assigned to the same recipe) with nearby non-probe cook logs (e.g. from Meal Plan) within 12 hours by timestamp and merges their telemetry without creating duplicates.",
             default_interval_hours: DEFAULT_COOK_LOG_MERGE_INTERVAL_HOURS,
+        }),
+        JOB_COMBUSTION_STALE_PRUNE => Some(JobMeta {
+            id: JOB_COMBUSTION_STALE_PRUNE,
+            name: "Prune Stale Live Probe Sessions",
+            description: "Clears abandoned in-memory and journaled live Combustion probe sessions that have not received a reading in over 24 hours.",
+            default_interval_hours: DEFAULT_COMBUSTION_STALE_PRUNE_INTERVAL_HOURS,
         }),
         JOB_LOG_PRUNE => Some(JobMeta {
             id: JOB_LOG_PRUNE,
@@ -439,6 +449,12 @@ pub fn run_job_now_with_options(
                 (summary, format_details(s.details), 0)
             })
             .map_err(|e| format!("Auto-link probe cooks failed: {e}")),
+        JOB_COMBUSTION_STALE_PRUNE => {
+            let (removed, details) =
+                crate::live_probe::LiveProbeHub::global().prune_stale(DEFAULT_COMBUSTION_STALE_MAX_AGE_SECS);
+            let summary = format!("Pruned {removed} stale live Combustion session(s) (idle > 24h)");
+            Ok((summary, format_details(details), 0))
+        }
         JOB_LOG_PRUNE => storage::prune_all_job_logs(DEFAULT_JOB_LOG_KEEP_PER_JOB)
             .map(|removed| {
                 let summary = format!(

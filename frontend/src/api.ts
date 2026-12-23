@@ -826,6 +826,7 @@ export const api = {
         timestamp_sec: number;
       }>;
       updated_at_sec: number;
+      last_updated_at?: string;
       started_at_sec?: number;
     }>;
   }> {

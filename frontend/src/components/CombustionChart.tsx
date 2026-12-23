@@ -631,41 +631,48 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         mode: 'index' as const,
         intersect: false,
       },
+      layout: { padding: { top: 6, right: 8, bottom: 2, left: 0 } },
       scales: {
         x: {
+          border: { display: false },
           title: {
             display: true,
             text: 'Time (min)',
             color: '#94a3b8',
+            font: { size: 11, weight: 600 },
           },
           grid: {
-            color: 'rgba(148, 163, 184, 0.1)',
+            display: false,
           },
-          ticks: { color: '#94a3b8' },
+          ticks: { color: '#94a3b8', maxRotation: 0, maxTicksLimit: 10, font: { size: 10.5 } },
         },
         y: {
           position: 'left' as const,
+          border: { display: false },
           title: {
             display: true,
             text: `Temperature (°${tempUnit.toUpperCase()})`,
             color: '#94a3b8',
+            font: { size: 11, weight: 600 },
           },
           grid: {
-            color: 'rgba(148, 163, 184, 0.1)',
+            color: 'rgba(148, 163, 184, 0.09)',
           },
-          ticks: { color: '#94a3b8' },
+          ticks: { color: '#94a3b8', padding: 6, font: { size: 10.5 } },
         },
         ...(showRateOfRise
           ? {
               yRate: {
                 position: 'right' as const,
+                border: { display: false },
                 title: {
                   display: true,
                   text: `Rate (°${tempUnit.toUpperCase()}/min)`,
                   color: '#10b981',
+                  font: { size: 11, weight: 600 },
                 },
                 grid: { drawOnChartArea: false },
-                ticks: { color: '#10b981' },
+                ticks: { color: '#10b981', padding: 6, font: { size: 10.5 } },
               },
             }
           : {}),
@@ -673,7 +680,29 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
       plugins: {
         legend: {
           position: 'top' as const,
-          labels: { color: '#f8fafc' },
+          align: 'start' as const,
+          labels: {
+            color: '#cbd5e1',
+            usePointStyle: true,
+            pointStyle: 'circle' as const,
+            boxWidth: 7,
+            boxHeight: 7,
+            padding: 14,
+            font: { size: 11, weight: 600 },
+          },
+        },
+        tooltip: {
+          backgroundColor: 'rgba(15, 23, 42, 0.94)',
+          titleColor: '#f8fafc',
+          bodyColor: '#e2e8f0',
+          borderColor: 'rgba(148, 163, 184, 0.25)',
+          borderWidth: 1,
+          padding: 10,
+          cornerRadius: 10,
+          usePointStyle: true,
+          boxPadding: 5,
+          titleFont: { size: 11, weight: 700 },
+          bodyFont: { size: 11.5 },
         },
       },
     }),

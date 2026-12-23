@@ -57,6 +57,7 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
         removeEventListener: () => {},
       };
 
+      localStorage.setItem('combustion_last_probe_id', 'mock-probe-1');
       Object.defineProperty(navigator, 'bluetooth', {
         configurable: true,
         value: {

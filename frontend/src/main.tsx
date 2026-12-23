@@ -6,9 +6,11 @@ import App from './App.tsx';
 // Register PWA service worker if supported
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
-    const swUrl = './sw.js';
+    const appBase = (document.querySelector('meta[name="app-base"]')?.getAttribute('content') || '').replace(/\/+$/, '');
+    const swUrl = `${appBase}/sw.js`;
+    const swScope = `${appBase}/`;
     navigator.serviceWorker
-      .register(swUrl, { updateViaCache: 'none' })
+      .register(swUrl, { scope: swScope, updateViaCache: 'none' })
       .then((reg) => {
         reg.update().catch(() => {});
         const notifyUpdate = (worker: ServiceWorker | null) => {

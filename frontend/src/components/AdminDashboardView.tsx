@@ -2417,6 +2417,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           external_image_cache: 'media',
           orphaned_upload_cleanup: 'media',
           cook_log_merge: 'cooking',
+          combustion_stale_prune: 'cooking',
           sqlite_backup: 'system',
           sqlite_optimize: 'system',
           expired_token_cleanup: 'system',
