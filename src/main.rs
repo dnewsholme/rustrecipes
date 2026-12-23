@@ -575,10 +575,7 @@ async fn default_index(State(state): State<AppState>) -> Response {
             let html = html
                 .replace(
                     r#"href="manifest.json""#,
-                    &format!(
-                        r#"href="{}manifest.json" crossorigin="use-credentials""#,
-                        base_href
-                    ),
+                    &format!(r#"href="{}manifest.json""#, base_href),
                 )
                 .replace(
                     r#"href="favicon.svg""#,
@@ -3715,7 +3712,7 @@ mod oauth_tests {
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("<base href=\"/recipes/\" />"));
         assert!(html.contains(r#"<meta name="app-base" content="/recipes" />"#));
-        assert!(html.contains(r#"href="/recipes/manifest.json" crossorigin="use-credentials""#));
+        assert!(html.contains(r#"href="/recipes/manifest.json""#));
         assert!(html.contains(r#"href="/recipes/icon-192.png""#));
     }
 

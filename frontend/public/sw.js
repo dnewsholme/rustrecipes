@@ -1,5 +1,5 @@
 // RustRecipes Service Worker for Mobile PWA
-const CACHE_NAME = 'rustrecipes-pwa-v7';
+const CACHE_NAME = 'rustrecipes-pwa-v8';
 const DATA_CACHE_NAME = 'rustrecipes-data-v1';
 const SHARED_CSV_CACHE = 'rustrecipes-shared-csv';
 
@@ -23,7 +23,6 @@ self.addEventListener('notificationclick', (event) => {
 const PRECACHE_URLS = [
   './',
   './favicon.svg',
-  './manifest.json',
   './icon-192.png',
   './icon-512.png'
 ];
@@ -130,8 +129,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Skip other uncached API endpoints
-  if (url.pathname.includes('/api/')) {
+  // Skip uncached API endpoints and always let the browser fetch manifest.json fresh
+  if (url.pathname.includes('/api/') || url.pathname.endsWith('/manifest.json')) {
     return;
   }
 
