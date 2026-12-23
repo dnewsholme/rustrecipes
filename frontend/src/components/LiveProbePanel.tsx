@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bluetooth, Radio, Save, Trash2, Bell, Share2, SlidersHorizontal, RotateCcw, Radar } from 'lucide-react';
+import { Bluetooth, Radio, Save, Trash2, Bell, Share2, SlidersHorizontal, RotateCcw, Radar, RefreshCw } from 'lucide-react';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -171,10 +171,15 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const gattBusyRef = useRef(false);
   const lastNotifyAtRef = useRef<number>(0);
   const advAbortRef = useRef<AbortController | null>(null);
+  const disconnectHandlerRef = useRef<(() => void) | null>(null);
+  const attachedDeviceRef = useRef<any>(null);
+  const samplesRef = useRef<LiveProbeSample[]>(samples);
   const manualDisconnectRef = useRef(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const streamAbortRef = useRef(false);
+  const streamLastRefreshRef = useRef(0);
+  const [streamRestartKey, setStreamRestartKey] = useState(0);
   const lastRelayAtRef = useRef(0);
   const sessionStartRef = useRef<number | null>(null);
   const relayEnabledRef = useRef(relayEnabled);
@@ -182,6 +187,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const bleSupported = useMemo(() => isWebBluetoothSupported(), []);
   const latest = samples[samples.length - 1] ?? null;
+
+  useEffect(() => {
+    samplesRef.current = samples;
+  }, [samples]);
 
   const targetC = useMemo(() => {
     const num = parseFloat(targetInput);
@@ -297,7 +306,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   // Disconnect cleanly on unmount
   useEffect(() => {
     return () => {
-      manualDisconnectRef.current = true;
       manualDisconnectRef.current = true;
       streamAbortRef.current = true;
       cleanupBle();
@@ -461,7 +469,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     return () => {
       streamAbortRef.current = true;
     };
-  }, [source, recipeId]);
+  }, [source, recipeId, streamRestartKey]);
+
+  // Automatically reconnect the live stream if readings go stale (>=25s)
+  useEffect(() => {
+    if (source !== 'stream' || lastUpdatedAt == null) return;
+    if (nowTs - lastUpdatedAt < 25_000) return;
+    if (nowTs - streamLastRefreshRef.current < 25_000) return;
+    streamLastRefreshRef.current = nowTs;
+    setStatus('Stream stale — reconnecting…');
+    setStreamRestartKey((k) => k + 1);
+  }, [source, lastUpdatedAt, nowTs]);
 
   const recordSample = (decoded: LiveProbeSample) => {
     if (sessionStartRef.current == null) {
@@ -492,12 +510,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             : last?.rawSensorsC && last.rawSensorsC.length >= 8
               ? last.rawSensorsC
               : decoded.rawSensorsC ?? null,
-        prediction:
-          decoded.prediction && decoded.prediction.secondsRemaining != null
-            ? decoded.prediction
-            : last?.prediction?.secondsRemaining != null
-              ? last.prediction
-              : decoded.prediction ?? last?.prediction ?? null,
+        prediction: (() => {
+          const cur = decoded.prediction;
+          const prevPred = last?.prediction;
+          if (!cur) return prevPred ?? null;
+          // Never let an interleaved Instant Read frame overwrite a real cook prediction state.
+          if (cur.stateLabel === 'Instant Read' && prevPred && prevPred.stateLabel !== 'Instant Read') {
+            return prevPred;
+          }
+          if (cur.secondsRemaining != null) return cur;
+          if (prevPred?.secondsRemaining != null && cur.stateLabel === 'Instant Read') {
+            return prevPred;
+          }
+          return cur;
+        })(),
         foodSafe: decoded.foodSafe ?? last?.foodSafe ?? null,
         batteryOk: decoded.batteryOk ?? last?.batteryOk,
         overheatingSensors:
@@ -520,17 +546,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       shouldAutoSync &&
       bleDeviceRef.current?.gatt?.connected &&
       !syncingLogsRef.current &&
-      !gattBusyRef.current &&
       Date.now() - lastAutoSyncAtRef.current >= 30_000
     ) {
-      lastAutoSyncAtRef.current = Date.now();
       if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
       autoSyncTimerRef.current = setTimeout(() => {
         if (!syncingLogsRef.current && !gattBusyRef.current && bleDeviceRef.current?.gatt?.connected) {
+          lastAutoSyncAtRef.current = Date.now();
           setStatus('Gap detected — catching up historic logs…');
           handleSyncProbeLogs().catch(() => {});
         }
-      }, 800);
+      }, 1000);
     }
 
     // Phone-as-proxy relay: push throttled readings (~1/sec) to /api/v1/combustion/live
@@ -628,6 +653,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const connectToDevice = async (device: any) => {
     const deviceName = device.name || localStorage.getItem(LAST_PROBE_NAME_KEY) || 'combustion-ble';
+
+    // Stop any previous poll loop, reconnect timer, or passive advertisement watcher
+    // so GATT and passive mode can never fight over the status line or radio.
+    if (blePollRef.current) {
+      clearInterval(blePollRef.current);
+      blePollRef.current = null;
+    }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (advAbortRef.current) {
+      try {
+        advAbortRef.current.abort();
+      } catch {}
+      advAbortRef.current = null;
+    }
+
     bleDeviceRef.current = device;
     setGattState('connecting');
     try {
@@ -636,34 +679,47 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setRememberedDevice(device);
     } catch {}
 
-    device.addEventListener('gattserverdisconnected', () => {
-      if (blePollRef.current) {
-        clearInterval(blePollRef.current);
-        blePollRef.current = null;
+    // Attach gattserverdisconnected only once per device to prevent duplicate reconnect storms
+    if (attachedDeviceRef.current !== device) {
+      if (attachedDeviceRef.current && disconnectHandlerRef.current) {
+        try {
+          attachedDeviceRef.current.removeEventListener('gattserverdisconnected', disconnectHandlerRef.current);
+        } catch {}
       }
-      if (manualDisconnectRef.current) {
-        setGattState('disconnected');
-        setStatus(`Disconnected from ${deviceName}`);
-        return;
-      }
-      const attempt = reconnectAttemptsRef.current + 1;
-      if (attempt > 5) {
-        setGattState('disconnected');
-        setStatus(`Disconnected from ${deviceName} (auto-reconnect stopped after 5 tries)`);
-        return;
-      }
-      reconnectAttemptsRef.current = attempt;
-      const delayMs = Math.min(10000, attempt * 2000);
-      setGattState('reconnecting');
-      setStatus(`Connection dropped — reconnecting to ${deviceName} (${attempt}/5) in ${delayMs / 1000}s…`);
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = setTimeout(() => {
-        if (manualDisconnectRef.current) return;
-        connectToDevice(device).catch(() => {
-          // Next retry or final state handled on disconnect
-        });
-      }, delayMs);
-    });
+      const onDisconnect = () => {
+        if (blePollRef.current) {
+          clearInterval(blePollRef.current);
+          blePollRef.current = null;
+        }
+        gattBusyRef.current = false;
+        const name = device.name || localStorage.getItem(LAST_PROBE_NAME_KEY) || 'combustion-ble';
+        if (manualDisconnectRef.current) {
+          setGattState('disconnected');
+          setStatus(`Disconnected from ${name}`);
+          return;
+        }
+        const attempt = reconnectAttemptsRef.current + 1;
+        if (attempt > 5) {
+          setGattState('disconnected');
+          setStatus(`Disconnected from ${name} (auto-reconnect stopped after 5 tries)`);
+          return;
+        }
+        reconnectAttemptsRef.current = attempt;
+        const delayMs = Math.min(10000, attempt * 2000);
+        setGattState('reconnecting');
+        setStatus(`Connection dropped — reconnecting to ${name} (${attempt}/5) in ${delayMs / 1000}s…`);
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = setTimeout(() => {
+          if (manualDisconnectRef.current) return;
+          connectToDevice(device).catch(() => {
+            // Next retry or final state handled on disconnect
+          });
+        }, delayMs);
+      };
+      device.addEventListener('gattserverdisconnected', onDisconnect);
+      attachedDeviceRef.current = device;
+      disconnectHandlerRef.current = onDisconnect;
+    }
 
     const withTimeout = <T,>(promise: Promise<T>, ms: number, step: string): Promise<T> =>
       new Promise<T>((resolve, reject) => {
@@ -697,31 +753,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         'Get characteristic'
       );
       bleCharRef.current = characteristic;
-
-      // Best-effort read of Device Information Service (0x180A) for Serial / HW / FW
-      server
-        .getPrimaryService(COMBUSTION_DEVICE_INFO_SERVICE_UUID)
-        .then(async (infoSvc: any) => {
-          const dec = new TextDecoder();
-          const readStr = async (uuid: number): Promise<string | undefined> => {
-            try {
-              const ch = await infoSvc.getCharacteristic(uuid);
-              const v: DataView = await ch.readValue();
-              return dec.decode(v).replace(/\0/g, '').trim() || undefined;
-            } catch {
-              return undefined;
-            }
-          };
-          const [serial, hwRev, fwRev] = await Promise.all([
-            readStr(COMBUSTION_SERIAL_CHAR_UUID),
-            readStr(COMBUSTION_HW_REV_CHAR_UUID),
-            readStr(COMBUSTION_FW_REV_CHAR_UUID),
-          ]);
-          if (serial || hwRev || fwRev) {
-            setDeviceInfo({ serial, hwRev, fwRev });
-          }
-        })
-        .catch(() => {});
 
       const handleValue = (value: DataView | undefined, fromNotify: boolean) => {
         if (!value || value.byteLength === 0) return;
@@ -772,6 +803,39 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setGattState('connected');
       setSource('ble');
 
+      // Best-effort sequential read of Device Information Service (0x180A) guarded by gattBusyRef
+      // so it never collides with characteristic.readValue() or startNotifications().
+      if (!gattBusyRef.current && server.connected) {
+        gattBusyRef.current = true;
+        try {
+          const infoSvc = await withTimeout<any>(
+            server.getPrimaryService(COMBUSTION_DEVICE_INFO_SERVICE_UUID),
+            3000,
+            'Device Info service'
+          );
+          const dec = new TextDecoder();
+          const readSeq = async (uuid: number): Promise<string | undefined> => {
+            try {
+              const ch = await infoSvc.getCharacteristic(uuid);
+              const v: DataView = await withTimeout<DataView>(ch.readValue(), 2500, 'Device Info read');
+              return dec.decode(v).replace(/\0/g, '').trim() || undefined;
+            } catch {
+              return undefined;
+            }
+          };
+          const serial = await readSeq(COMBUSTION_SERIAL_CHAR_UUID);
+          const hwRev = await readSeq(COMBUSTION_HW_REV_CHAR_UUID);
+          const fwRev = await readSeq(COMBUSTION_FW_REV_CHAR_UUID);
+          if (serial || hwRev || fwRev) {
+            setDeviceInfo({ serial, hwRev, fwRev });
+          }
+        } catch {
+          // Optional service — ignore if absent or unsupported
+        } finally {
+          gattBusyRef.current = false;
+        }
+      }
+
       if (notifyErrMsg) {
         setStatus(`Connected: ${deviceName} — polling (${notifyErrMsg})`);
       } else if (readErrMsg) {
@@ -780,7 +844,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
       // Polling fallback: serialized with gattBusyRef so two GATT operations can NEVER overlap
       blePollRef.current = setInterval(async () => {
-        if (gattBusyRef.current) return;
+        if (!bleDeviceRef.current?.gatt?.connected) {
+          if (blePollRef.current) {
+            clearInterval(blePollRef.current);
+            blePollRef.current = null;
+          }
+          return;
+        }
+        if (gattBusyRef.current || syncingLogsRef.current) return;
         if (Date.now() - lastNotifyAtRef.current < 4000) return;
         gattBusyRef.current = true;
         try {
@@ -791,13 +862,43 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           );
           handleValue(val, false);
         } catch (pollErr: any) {
-          setStatus(`Connected: ${deviceName} — waiting for probe (${pollErr?.message || 'busy'})`);
+          const msg = String(pollErr?.message || 'busy');
+          if (!/in progress/i.test(msg)) {
+            setStatus(`Connected: ${deviceName} — waiting for probe (${msg})`);
+          }
         } finally {
           gattBusyRef.current = false;
         }
       }, 3500);
+
+      // Automatically catch up historic logs right after reconnecting if we already have prior cook data
+      const prevSample = lastSampleRef.current;
+      const hasPriorGap =
+        samplesRef.current.length > 0 &&
+        prevSample != null &&
+        Date.now() - (lastUpdatedAt ?? 0) >= 20_000;
+      if (hasPriorGap && !syncingLogsRef.current) {
+        if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = setTimeout(() => {
+          if (!syncingLogsRef.current && !gattBusyRef.current && bleDeviceRef.current?.gatt?.connected) {
+            lastAutoSyncAtRef.current = Date.now();
+            setStatus('Reconnected — catching up historic logs…');
+            handleSyncProbeLogs().catch(() => {});
+          }
+        }, 1200);
+      }
     } catch (gattErr: any) {
-      // Fallback to passive BLE advertisements (useful on Android when pairing a Booster/Display or GATT fails)
+      if (blePollRef.current) {
+        clearInterval(blePollRef.current);
+        blePollRef.current = null;
+      }
+      // Only fall back to passive BLE advertisements if GATT is NOT currently connected
+      if (device?.gatt?.connected) {
+        setGattState('connected');
+        setSource('ble');
+        setStatus(`Connected: ${deviceName} — waiting for reading`);
+        return;
+      }
       const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
       if (!fellBack) {
         throw new Error(
@@ -949,25 +1050,23 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const sendUartCommand = async (frame: Uint8Array, successLabel: string) => {
     setConfigStatus(null);
     setError(null);
-    let server = bleDeviceRef.current?.gatt;
-    if (!server || !server.connected) {
-      if (bleDeviceRef.current?.gatt) {
-        setConfigStatus('Connecting over GATT to apply setting…');
-        try {
-          server = await bleDeviceRef.current.gatt.connect();
-        } catch (connErr: any) {
-          setConfigStatus(null);
-          setError(`GATT connect failed: ${connErr?.message || connErr}. Use "Pair for Settings (GATT)" below.`);
-          return;
-        }
-      } else {
-        setError('Pair with the probe first (or click "Pair for Settings (GATT)" below) to write device settings.');
-        return;
-      }
+    if (gattBusyRef.current) {
+      setError('Another Bluetooth GATT operation is in progress. Wait a moment and try again.');
+      return;
     }
     setSendingConfig(true);
     gattBusyRef.current = true;
     try {
+      let server = bleDeviceRef.current?.gatt;
+      if (!server || !server.connected) {
+        if (bleDeviceRef.current?.gatt) {
+          setConfigStatus('Connecting over GATT to apply setting…');
+          server = await bleDeviceRef.current.gatt.connect();
+        } else {
+          setError('Pair with the probe first (or click "Pair for Settings (GATT)" below) to write device settings.');
+          return;
+        }
+      }
       const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
       const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
       await rxChar.writeValue(frame);
@@ -983,41 +1082,73 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const handleSyncProbeLogs = async () => {
     setConfigStatus(null);
     setError(null);
-    let server = bleDeviceRef.current?.gatt;
-    if (!server || !server.connected) {
-      if (bleDeviceRef.current?.gatt) {
-        setConfigStatus('Connecting over GATT to catch up historic logs…');
-        try {
-          server = await bleDeviceRef.current.gatt.connect();
-        } catch (connErr: any) {
-          setConfigStatus(null);
-          setError(`GATT connect failed: ${connErr?.message || connErr}. Use "Connect via Bluetooth (GATT)" first.`);
-          return;
-        }
-      } else {
-        setError('Pair with the probe first (or click "Connect via Bluetooth (GATT)") to catch up logs.');
-        return;
-      }
-    }
-    if (gattBusyRef.current) {
+    if (syncingLogsRef.current || gattBusyRef.current) {
       setError('Another Bluetooth GATT operation is in progress. Wait a moment and try again.');
       return;
     }
+
+    const withGattRetry = async <T,>(fn: () => Promise<T>, label: string): Promise<T> => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          return await new Promise<T>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error(`${label} timed out`)), 5000);
+            fn().then(
+              (v) => {
+                clearTimeout(t);
+                resolve(v);
+              },
+              (e) => {
+                clearTimeout(t);
+                reject(e);
+              }
+            );
+          });
+        } catch (err: any) {
+          const msg = String(err?.message || err);
+          if (attempt < 2 && /in progress|busy/i.test(msg)) {
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw new Error(`${label} failed`);
+    };
 
     setSyncingLogs(true);
     syncingLogsRef.current = true;
     gattBusyRef.current = true;
     try {
-      const statusService = await server.getPrimaryService(COMBUSTION_SERVICE_UUID);
-      const statusChar = await statusService.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID);
-      const statusVal: DataView = await statusChar.readValue();
+      let server = bleDeviceRef.current?.gatt;
+      if (!server || !server.connected) {
+        if (bleDeviceRef.current?.gatt) {
+          setConfigStatus('Connecting over GATT to catch up historic logs…');
+          server = await withGattRetry(() => bleDeviceRef.current.gatt.connect(), 'GATT connect');
+        } else {
+          setError('Pair with the probe first (or click "Connect via Bluetooth (GATT)") to catch up logs.');
+          return;
+        }
+      }
+
+      const statusService = await withGattRetry<any>(
+        () => server.getPrimaryService(COMBUSTION_SERVICE_UUID),
+        'Status service'
+      );
+      const statusChar = await withGattRetry<any>(
+        () => statusService.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID),
+        'Status characteristic'
+      );
+      const statusVal: DataView = await withGattRetry<DataView>(
+        () => statusChar.readValue(),
+        'Read status'
+      );
       const range = decodeProbeStatusLogRange(statusVal);
       if (!range) {
         setConfigStatus('No historic logs reported by probe yet.');
         return;
       }
 
-      const existingSeqs = samples.map((s) => s.seq).filter((v): v is number => typeof v === 'number');
+      const existingSeqs = samplesRef.current.map((s) => s.seq).filter((v): v is number => typeof v === 'number');
       const maxExistingSeq = existingSeqs.length > 0 ? Math.max(...existingSeqs) : -1;
       const MAX_BATCH = 600;
       const startSeq =
@@ -1585,6 +1716,23 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   <Share2 size={15} /> {relayEnabled ? `Relaying${relayCount > 0 ? ` (${relayCount})` : ''}` : 'Relay Off'}
                 </button>
               )}
+              {source === 'stream' && (
+                <button
+                  type="button"
+                  id="probe-refresh-stream-btn"
+                  className="btn btn-secondary btn-sm"
+                  style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }}
+                  onClick={() => {
+                    streamLastRefreshRef.current = Date.now();
+                    setError(null);
+                    setStatus('Refreshing live stream…');
+                    setStreamRestartKey((k) => k + 1);
+                  }}
+                  title="Reconnect to the server live stream and fetch the latest probe readings immediately"
+                >
+                  <RefreshCw size={15} /> Refresh
+                </button>
+              )}
               <button type="button" className="btn btn-secondary btn-sm" style={{ minHeight: 40, justifyContent: 'center', fontWeight: 600 }} onClick={handleDisconnect}>
                 Disconnect
               </button>
@@ -2032,20 +2180,95 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#60a5fa', letterSpacing: '0.07em' }}>AMBIENT</div>
             <div style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3, lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}>{formatTemp(latest?.ambientC, tempUnit)}</div>
           </div>
-          <div style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.09) 0%, var(--bg-input) 75%)', padding: '0.8rem 0.95rem', borderRadius: 12, border: '1px solid rgba(16,185,129,0.28)' }}>
-            <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#10b981', letterSpacing: '0.07em' }}>ETA (PROBE)</div>
-            <div id="live-probe-prediction" style={{ fontSize: '1.1rem', fontWeight: 700, color: latest?.prediction?.secondsRemaining != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
-              {latest?.prediction?.secondsRemaining != null
-                ? formatPredictionDuration(latest.prediction.secondsRemaining)
-                : latest?.prediction?.stateLabel || '—'}
-            </div>
-            {latest?.prediction?.secondsRemaining != null && (
-              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
-                {new Date(Date.now() + latest.prediction.secondsRemaining * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                {latest.prediction.setpointC != null ? ` · ${formatTemp(latest.prediction.setpointC, tempUnit)}` : ''}
+          {(() => {
+            const pred = latest?.prediction;
+            const predSetpoint = pred?.setpointC ?? null;
+            const predStart = pred?.heatStartC ?? null;
+            const predPct =
+              predSetpoint != null && predStart != null && predSetpoint > predStart && latest?.coreC != null
+                ? Math.max(0, Math.min(100, Math.round(((latest.coreC - predStart) / (predSetpoint - predStart)) * 100)))
+                : progressPct;
+            const displayText =
+              pred?.secondsRemaining != null
+                ? formatPredictionDuration(pred.secondsRemaining)
+                : predPct != null && pred?.stateLabel !== 'Instant Read'
+                  ? `${predPct}%`
+                  : pred?.stateLabel && pred.stateLabel !== 'Instant Read'
+                    ? pred.stateLabel
+                    : predPct != null
+                      ? `${predPct}%`
+                      : pred?.stateLabel || '—';
+            const subParts: string[] = [];
+            if (pred?.secondsRemaining != null) {
+              subParts.push(
+                new Date(Date.now() + pred.secondsRemaining * 1000).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              );
+              if (predPct != null) subParts.push(`${predPct}%`);
+            } else if (pred?.stateLabel && pred.stateLabel !== 'Instant Read') {
+              subParts.push(pred.stateLabel);
+            }
+            if (predSetpoint != null) subParts.push(formatTemp(predSetpoint, tempUnit));
+            return (
+              <div style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.09) 0%, var(--bg-input) 75%)', padding: '0.8rem 0.95rem', borderRadius: 12, border: '1px solid rgba(16,185,129,0.28)' }}>
+                <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#10b981', letterSpacing: '0.07em' }}>ETA (PROBE)</div>
+                <div id="live-probe-prediction" style={{ fontSize: '1.1rem', fontWeight: 700, color: pred?.secondsRemaining != null || predPct != null ? '#10b981' : 'var(--text-secondary)', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
+                  {displayText}
+                </div>
+                {subParts.length > 0 && (
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                    {subParts.join(' · ')}
+                  </div>
+                )}
+                {predPct != null && (
+                  <div style={{ height: 4, borderRadius: 999, background: 'rgba(16,185,129,0.18)', overflow: 'hidden', marginTop: 4 }}>
+                    <div style={{ width: `${predPct}%`, height: '100%', background: '#10b981', transition: 'width 0.3s ease' }} />
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
+          {(() => {
+            const sampleSpanSec =
+              samples.length >= 2
+                ? Math.max(0, Math.round(samples[samples.length - 1].timestampSec - samples[0].timestampSec))
+                : 0;
+            const liveSpanSec =
+              sessionStartRef.current != null
+                ? Math.max(0, Math.floor((nowTs - sessionStartRef.current) / 1000))
+                : 0;
+            const elapsedSec = Math.max(sampleSpanSec, liveSpanSec);
+            const h = Math.floor(elapsedSec / 3600);
+            const m = Math.floor((elapsedSec % 3600) / 60);
+            const s = elapsedSec % 60;
+            const elapsedLabel =
+              samples.length === 0 && sessionStartRef.current == null
+                ? '—'
+                : h > 0
+                  ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+                  : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+            const startedAtMs =
+              sessionStartRef.current != null
+                ? sessionStartRef.current
+                : samples.length > 0
+                  ? nowTs - elapsedSec * 1000
+                  : null;
+            return (
+              <div style={{ background: 'linear-gradient(135deg, rgba(139,92,246,0.10) 0%, var(--bg-input) 75%)', padding: '0.8rem 0.95rem', borderRadius: 12, border: '1px solid rgba(139,92,246,0.28)' }}>
+                <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#a78bfa', letterSpacing: '0.07em' }}>ELAPSED</div>
+                <div id="live-probe-elapsed" style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3, lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}>
+                  {elapsedLabel}
+                </div>
+                {startedAtMs != null && (
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                    Started {new Date(startedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           <div style={{ background: 'var(--bg-input)', padding: '0.8rem 0.95rem', borderRadius: 12, border: `1px solid ${targetC != null ? 'rgba(245,158,11,0.38)' : 'var(--border)'}` }}>
             <div style={{ fontSize: '0.67rem', fontWeight: 700, color: targetC != null ? '#f59e0b' : 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 3, letterSpacing: '0.07em' }}>
               <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
