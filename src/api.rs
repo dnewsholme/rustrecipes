@@ -1926,13 +1926,20 @@ async fn toggle_meal_plan(
     let uid = user.id.clone();
     let updated = blocking(move || {
         let count = storage::toggle_meal_plan_item(&scope_id, &rid)?;
-        if count > 0
-            && !rid.starts_with("manual:")
-            && storage::is_meal_plan_item_checked(&scope_id, &rid) == Some(true)
-            && storage::read_recipe(&rid).is_some()
-            && !storage::has_recent_auto_cook_log(&rid, &uid, 12 * 3600)
-        {
-            let _ = storage::add_cook_log(&rid, &uid, None, "Marked as made from meal plan");
+        if count > 0 && !rid.starts_with("manual:") {
+            match storage::is_meal_plan_item_checked(&scope_id, &rid) {
+                Some(true)
+                    if storage::read_recipe(&rid).is_some()
+                        && !storage::has_recent_auto_cook_log(&rid, &uid, 12 * 3600) =>
+                {
+                    let _ =
+                        storage::add_cook_log(&rid, &uid, None, "Marked as made from meal plan");
+                }
+                Some(false) => {
+                    let _ = storage::remove_recent_auto_cook_log(&rid, &uid, 12 * 3600);
+                }
+                _ => {}
+            }
         }
         Ok::<usize, std::io::Error>(count)
     })
@@ -6414,6 +6421,29 @@ mod tests {
         let logs_after_toggle = storage::list_cook_logs("feat-r1", &admin.id);
         assert!(
             logs_after_toggle
+                .iter()
+                .any(|e| e.note == "Marked as made from meal plan")
+        );
+
+        // Unticking the meal plan item removes the auto-logged cook history entry
+        let untoggle_mp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/meal-plan/toggle")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::from(r#"{"recipe_id":"feat-r1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(untoggle_mp.status(), StatusCode::NO_CONTENT);
+
+        let logs_after_untoggle = storage::list_cook_logs("feat-r1", &admin.id);
+        assert!(
+            !logs_after_untoggle
                 .iter()
                 .any(|e| e.note == "Marked as made from meal plan")
         );

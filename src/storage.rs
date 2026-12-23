@@ -1782,6 +1782,34 @@ pub fn has_recent_auto_cook_log(recipe_id: &str, user_id: &str, within_secs: i64
     .unwrap_or(false)
 }
 
+/// Removes the most recent auto-generated "Marked as made from meal plan" cook log
+/// for this recipe & user within `within_secs` (preserving any entry that already has
+/// a rating or attached Combustion telemetry).
+pub fn remove_recent_auto_cook_log(
+    recipe_id: &str,
+    user_id: &str,
+    within_secs: i64,
+) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let cutoff = unix_now_secs() - within_secs;
+    conn.execute(
+        "DELETE FROM recipe_cook_log
+         WHERE id = (
+             SELECT id FROM recipe_cook_log
+             WHERE recipe_id = ?1
+               AND user_id = ?2
+               AND note = 'Marked as made from meal plan'
+               AND made_at >= ?3
+               AND (combustion_csv IS NULL OR combustion_csv = '')
+               AND rating IS NULL
+             ORDER BY made_at DESC
+             LIMIT 1
+         )",
+        rusqlite::params![recipe_id, user_id, cutoff],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
 const MAX_JOB_LOG_DETAIL_LINES: usize = 100;
 const MAX_JOB_LOGS_PER_JOB: i64 = 100;
 
