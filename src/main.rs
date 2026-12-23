@@ -3741,7 +3741,7 @@ mod oauth_tests {
             "/recipes/share-target"
         );
         assert!(json_android.get("file_handlers").is_none());
-        assert_eq!(json_android["icons"][0]["src"], "/recipes/favicon.svg");
+        assert_eq!(json_android["icons"][0]["src"], "/recipes/icon-192.png");
 
         // Desktop UA: keeps file_handlers with resolved /recipes/ action
         let req_desktop = Request::builder()
