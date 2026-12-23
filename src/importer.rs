@@ -629,6 +629,120 @@ pub fn has_gemini_api_key() -> bool {
     get_gemini_api_key().is_some()
 }
 
+pub struct TagBatchItem {
+    pub id: String,
+    pub title: String,
+    pub prep_time: Option<String>,
+    pub cook_time: Option<String>,
+    pub ingredients: Vec<String>,
+}
+
+/// Suggests concise lowercase cuisine, course, and dietary tags for multiple recipes
+/// in a single Gemini request.
+pub async fn classify_tags_batch_with_gemini(
+    items: &[TagBatchItem],
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    if items.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let api_key = get_gemini_api_key()
+        .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
+    let model = get_nutrition_gemini_model();
+
+    let mut prompt = String::from(
+        "Assign 2-4 concise lowercase tags per recipe (course, cuisine, protein/dietary like \
+         dinner, breakfast, dessert, italian, mexican, asian, british, chicken, beef, vegetarian, \
+         vegan, gluten-free, dairy-free, soup, pasta, bbq, quick). Only include dietary tags if \
+         clearly supported by the ingredients. Return ONLY JSON mapping each index to a string array.\n",
+    );
+    for (idx, item) in items.iter().enumerate() {
+        let compact = crate::nutrition::compact_ingredients_for_prompt(&item.ingredients);
+        let time_info = match (item.prep_time.as_deref(), item.cook_time.as_deref()) {
+            (Some(p), Some(c)) if !p.is_empty() || !c.is_empty() => format!(" [p:{p} c:{c}]"),
+            (Some(p), None) if !p.is_empty() => format!(" [p:{p}]"),
+            (None, Some(c)) if !c.is_empty() => format!(" [c:{c}]"),
+            _ => String::new(),
+        };
+        prompt.push_str(&format!(
+            "[{idx}] {}{time_info}: {}\n",
+            item.title,
+            compact.join("; ")
+        ));
+    }
+
+    let cleaned = send_gemini_json(&api_key, &model, prompt, 90).await?;
+    let raw_map: std::collections::HashMap<String, Vec<String>> = serde_json::from_str(&cleaned)
+        .map_err(|e| format!("Failed to parse batch tags JSON: {e}"))?;
+
+    let mut out = std::collections::HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(tags) = raw_map.get(&idx.to_string()) {
+            let clean: Vec<String> = tags
+                .iter()
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty() && t.len() <= 32)
+                .take(5)
+                .collect();
+            if !clean.is_empty() {
+                out.insert(item.id.clone(), clean);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub const CANONICAL_AISLES: [&str; 9] = [
+    "Produce",
+    "Meat & Fish",
+    "Dairy & Eggs",
+    "Bakery",
+    "Pantry",
+    "Spices & Herbs",
+    "Frozen",
+    "Drinks",
+    "Other",
+];
+
+/// Classifies shopping ingredient names into the canonical supermarket aisle names.
+pub async fn classify_aisles_batch_with_gemini(
+    items: &[String],
+) -> Result<std::collections::HashMap<String, String>, String> {
+    if items.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let api_key = get_gemini_api_key()
+        .ok_or_else(|| "Gemini API key is not configured in Admin Settings or env".to_string())?;
+    let model = get_nutrition_gemini_model();
+
+    let mut prompt = String::from(
+        "Classify each grocery ingredient into EXACTLY one aisle from: \
+         Produce, Meat & Fish, Dairy & Eggs, Bakery, Pantry, Spices & Herbs, Frozen, Drinks, Other. \
+         Return ONLY JSON mapping each numeric index string to the aisle name.\n",
+    );
+    for (idx, name) in items.iter().enumerate() {
+        prompt.push_str(&format!("[{idx}] {name}\n"));
+    }
+
+    let cleaned = send_gemini_json(&api_key, &model, prompt, 60).await?;
+    let raw_map: std::collections::HashMap<String, String> = serde_json::from_str(&cleaned)
+        .map_err(|e| format!("Failed to parse batch aisles JSON: {e}"))?;
+
+    let mut out = std::collections::HashMap::new();
+    for (idx, name) in items.iter().enumerate() {
+        if let Some(aisle) = raw_map.get(&idx.to_string()) {
+            let trimmed = aisle.trim();
+            if let Some(&canonical) = CANONICAL_AISLES
+                .iter()
+                .find(|a| a.eq_ignore_ascii_case(trimmed))
+                && canonical != "Other"
+            {
+                out.insert(name.clone(), canonical.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn get_gemini_api_key() -> Option<String> {
     crate::storage::get_setting("gemini_api_key")
         .filter(|s| !s.trim().is_empty())

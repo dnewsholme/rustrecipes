@@ -279,6 +279,18 @@ pub fn db_init(
         [],
     );
 
+    // Track recipes already processed by the auto-tagging backfill job
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_tag_processed (
+            recipe_id TEXT PRIMARY KEY,
+            processed_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ok',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS oauth_auth_codes (
             code_hash TEXT PRIMARY KEY,
@@ -3290,6 +3302,32 @@ pub fn create_db_backup() -> Result<BackupFileInfo, std::io::Error> {
     })
 }
 
+/// Opens a SQLite backup file read-only and runs `PRAGMA integrity_check;`.
+pub fn verify_backup_integrity(filename: &str) -> Result<String, String> {
+    if filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || !filename.ends_with(".db")
+    {
+        return Err("Invalid backup filename".to_string());
+    }
+    let path = backups_dir().join(filename);
+    if !path.is_file() {
+        return Err(format!("Backup file not found: {filename}"));
+    }
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Failed to open backup for integrity check: {e}"))?;
+    let result: String = conn
+        .query_row("PRAGMA integrity_check;", [], |row| row.get(0))
+        .map_err(|e| format!("PRAGMA integrity_check failed: {e}"))?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(result)
+    } else {
+        Err(format!("Backup integrity check failed: {result}"))
+    }
+}
+
 pub fn delete_db_backup(filename: &str) -> Result<bool, std::io::Error> {
     // Reject path traversal
     if filename.contains('/')
@@ -6149,6 +6187,584 @@ pub fn clear_job_logs(job_id: &str) -> Result<usize, std::io::Error> {
         rusqlite::params![job_id],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+}
+
+/// Trims `scheduled_job_logs` so every `job_id` retains at most `keep_per_job` most recent rows,
+/// and removes rows for `active_jobs` check? Keeps all distinct `job_id`s capped cleanly.
+pub fn prune_all_job_logs(keep_per_job: usize) -> Result<usize, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let keep = keep_per_job.clamp(10, 500) as i64;
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT job_id FROM scheduled_job_logs")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let job_ids: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+
+    let mut total_removed = 0usize;
+    for jid in job_ids {
+        let removed = conn
+            .execute(
+                "DELETE FROM scheduled_job_logs
+                 WHERE job_id = ?1
+                   AND id NOT IN (
+                       SELECT id FROM scheduled_job_logs WHERE job_id = ?1 ORDER BY id DESC LIMIT ?2
+                   )",
+                rusqlite::params![jid, keep],
+            )
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        total_removed += removed;
+    }
+    Ok(total_removed)
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct TagBackfillSummary {
+    pub scanned: usize,
+    pub tagged: usize,
+    pub tagged_local: usize,
+    pub tagged_gemini: usize,
+    pub gemini_calls: usize,
+    pub already_tagged: usize,
+    pub remaining: usize,
+    pub failed: usize,
+    pub skipped_no_api_key: bool,
+    pub details: Vec<String>,
+}
+
+fn parse_simple_duration_mins(s: &str) -> Option<u32> {
+    let lower = s.to_lowercase();
+    let mut total = 0u32;
+    let mut num = String::new();
+    let mut saw_any = false;
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        let digits: String = tok.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            if let Ok(v) = digits.parse::<u32>() {
+                let unit = if tok.len() > digits.len() {
+                    &tok[digits.len()..]
+                } else {
+                    tokens.get(i + 1).copied().unwrap_or("")
+                };
+                if unit.starts_with('h') {
+                    total += v * 60;
+                    saw_any = true;
+                } else if unit.starts_with('m') || unit.is_empty() {
+                    total += v;
+                    saw_any = true;
+                }
+            }
+        } else {
+            num.clear();
+        }
+    }
+    if saw_any && total > 0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn compute_local_objective_tags(recipe: &crate::models::Recipe) -> Vec<String> {
+    let mut tags = Vec::new();
+    let prep = recipe
+        .prep_time
+        .as_deref()
+        .and_then(parse_simple_duration_mins)
+        .unwrap_or(0);
+    let cook = recipe
+        .cook_time
+        .as_deref()
+        .and_then(parse_simple_duration_mins)
+        .unwrap_or(0);
+    if prep + cook > 0 && prep + cook <= 30 {
+        tags.push("quick".to_string());
+    }
+    if let Some(ref nut) = recipe.nutrition {
+        if let Some(p) = nut.protein_g
+            && p >= 25.0
+        {
+            tags.push("high-protein".to_string());
+        }
+        if let Some(c) = nut.carbs_g
+            && c <= 20.0
+            && nut.calories.unwrap_or(0.0) >= 150.0
+        {
+            tags.push("low-carb".to_string());
+        }
+    }
+    tags
+}
+
+/// Scans unprocessed recipes missing tags, applies safe objective local tags (time/macros),
+/// and batches remaining recipes (up to 10 per Gemini call) when a Gemini API key is configured.
+pub fn backfill_unprocessed_recipe_tags() -> Result<TagBackfillSummary, std::io::Error> {
+    const MAX_TAG_RETRIES: i64 = 3;
+    const TAG_BACKFILL_BATCH_SIZE: usize = 30;
+    const TAG_GEMINI_CHUNK_SIZE: usize = 10;
+
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = conn.execute(
+        "CREATE TABLE IF NOT EXISTS recipe_tag_processed (
+            recipe_id TEXT PRIMARY KEY,
+            processed_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ok',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE
+        )",
+        [],
+    );
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id
+             FROM recipes r
+             LEFT JOIN recipe_tag_processed p ON p.recipe_id = r.id
+             WHERE p.recipe_id IS NULL
+                OR (p.status = 'retry' AND p.attempts < ?1)",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let ids: Vec<String> = stmt
+        .query_map([MAX_TAG_RETRIES], |row| row.get(0))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    let mut summary = TagBackfillSummary {
+        scanned: ids.len(),
+        ..Default::default()
+    };
+
+    let has_key = crate::importer::has_gemini_api_key();
+    if !has_key {
+        summary.skipped_no_api_key = true;
+    }
+
+    let mark_processed = |recipe_id: &str, status: &str| {
+        if let Ok(conn) = open_db() {
+            let now = unix_now_secs();
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO recipe_tag_processed (recipe_id, processed_at, status, attempts) VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![recipe_id, now, status],
+            );
+        }
+    };
+    let record_retry = |recipe_id: &str| {
+        if let Ok(conn) = open_db() {
+            let now = unix_now_secs();
+            let attempts = conn
+                .query_row(
+                    "SELECT attempts FROM recipe_tag_processed WHERE recipe_id = ?1",
+                    [recipe_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                + 1;
+            let status = if attempts >= MAX_TAG_RETRIES {
+                "failed"
+            } else {
+                "retry"
+            };
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO recipe_tag_processed (recipe_id, processed_at, status, attempts) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![recipe_id, now, status, attempts],
+            );
+        }
+    };
+
+    let merge_tags = |recipe: &mut crate::models::Recipe, new_tags: &[String]| -> Vec<String> {
+        let mut added = Vec::new();
+        for t in new_tags {
+            let norm = t.trim().to_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            if !recipe
+                .tags
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&norm))
+            {
+                recipe.tags.push(norm.clone());
+                added.push(norm);
+            }
+        }
+        added
+    };
+
+    let mut gemini_queue: Vec<crate::models::Recipe> = Vec::new();
+    for id in ids {
+        let Some(mut recipe) = read_recipe(&id) else {
+            summary.failed += 1;
+            continue;
+        };
+
+        if recipe.tags.len() >= 2 {
+            mark_processed(&id, "existing");
+            summary.already_tagged += 1;
+            continue;
+        }
+
+        let local_tags = compute_local_objective_tags(&recipe);
+        if !local_tags.is_empty() {
+            let added = merge_tags(&mut recipe, &local_tags);
+            if !added.is_empty() {
+                if save_recipe(&recipe).is_ok() {
+                    summary.tagged += 1;
+                    summary.tagged_local += 1;
+                    push_detail_line(
+                        &mut summary.details,
+                        format!(
+                            "Local tags for \"{}\" ({id}): {}",
+                            recipe.title,
+                            added.join(", ")
+                        ),
+                    );
+                } else {
+                    summary.failed += 1;
+                    continue;
+                }
+            }
+        }
+
+        if !has_key {
+            if !local_tags.is_empty() {
+                mark_processed(&id, "local");
+            }
+            continue;
+        }
+
+        if gemini_queue.len() >= TAG_BACKFILL_BATCH_SIZE {
+            summary.remaining += 1;
+            continue;
+        }
+        gemini_queue.push(recipe);
+    }
+
+    if has_key && !gemini_queue.is_empty() {
+        for chunk in gemini_queue.chunks_mut(TAG_GEMINI_CHUNK_SIZE) {
+            let batch_items: Vec<crate::importer::TagBatchItem> = chunk
+                .iter()
+                .map(|r| crate::importer::TagBatchItem {
+                    id: r.id.clone(),
+                    title: r.title.clone(),
+                    prep_time: r.prep_time.clone(),
+                    cook_time: r.cook_time.clone(),
+                    ingredients: r.ingredients.clone(),
+                })
+                .collect();
+            summary.gemini_calls += 1;
+            let batch_res = run_async_blocking(async move {
+                crate::importer::classify_tags_batch_with_gemini(&batch_items).await
+            })
+            .unwrap_or_else(|e| Err(format!("Async task panicked: {e}")));
+
+            match batch_res {
+                Ok(mut results) => {
+                    for recipe in chunk.iter_mut() {
+                        if let Some(tags) = results.remove(&recipe.id) {
+                            let added = merge_tags(recipe, &tags);
+                            if !added.is_empty() {
+                                if save_recipe(recipe).is_ok() {
+                                    mark_processed(&recipe.id, "gemini");
+                                    summary.tagged += 1;
+                                    summary.tagged_gemini += 1;
+                                    push_detail_line(
+                                        &mut summary.details,
+                                        format!(
+                                            "Gemini tags for \"{}\" ({}): {}",
+                                            recipe.title,
+                                            recipe.id,
+                                            added.join(", ")
+                                        ),
+                                    );
+                                } else {
+                                    summary.failed += 1;
+                                }
+                            } else {
+                                mark_processed(&recipe.id, "existing");
+                            }
+                        } else {
+                            record_retry(&recipe.id);
+                            summary.failed += 1;
+                        }
+                    }
+                }
+                Err(e) => {
+                    for recipe in chunk.iter() {
+                        record_retry(&recipe.id);
+                    }
+                    summary.failed += chunk.len();
+                    push_detail_line(
+                        &mut summary.details,
+                        format!("Gemini tag batch failed: {e}"),
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct AisleBackfillSummary {
+    pub users_scanned: usize,
+    pub unclassified_found: usize,
+    pub classified: usize,
+    pub skipped_no_api_key: bool,
+    pub failed: usize,
+    pub details: Vec<String>,
+}
+
+/// Mirrors the frontend heuristic in `ShoppingListView.tsx` so we only send truly
+/// uncategorized ("Other") ingredients to Gemini.
+fn is_categorized_locally_for_aisle(raw_name: &str) -> bool {
+    let s = raw_name.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        // Meat & Fish
+        "chicken",
+        "beef",
+        "pork",
+        "lamb",
+        "salmon",
+        "cod",
+        "tuna",
+        "shrimp",
+        "prawn",
+        "bacon",
+        "sausage",
+        "turkey",
+        "steak",
+        "mince",
+        "ham",
+        "duck",
+        "fish",
+        // Dairy & Eggs
+        "milk",
+        "butter",
+        "cheese",
+        "cream",
+        "yogurt",
+        "yoghurt",
+        "egg",
+        "mozzarella",
+        "parmesan",
+        "cheddar",
+        "feta",
+        "ricotta",
+        "creme fraiche",
+        "ghee",
+        // Produce
+        "onion",
+        "garlic",
+        "tomato",
+        "potato",
+        "carrot",
+        "pepper",
+        "lemon",
+        "lime",
+        "apple",
+        "banana",
+        "lettuce",
+        "spinach",
+        "kale",
+        "broccoli",
+        "cucumber",
+        "mushroom",
+        "zucchini",
+        "courgette",
+        "aubergine",
+        "eggplant",
+        "celery",
+        "leek",
+        "shallot",
+        "avocado",
+        "ginger",
+        "chilli",
+        "chili",
+        "herb",
+        "parsley",
+        "coriander",
+        "cilantro",
+        "basil",
+        "thyme",
+        "rosemary",
+        "mint",
+        "spring onion",
+        "scallion",
+        "berry",
+        "orange",
+        // Bakery
+        "bread",
+        "bun",
+        "roll",
+        "bagel",
+        "tortilla",
+        "pita",
+        "naan",
+        "baguette",
+        "sourdough",
+        "wrap",
+        "croissant",
+        "ciabatta",
+        // Frozen
+        "frozen",
+        "ice cream",
+        "peas",
+        "sweetcorn",
+        // Drinks
+        "juice",
+        "wine",
+        "beer",
+        "coffee",
+        "tea",
+        "soda",
+        "water",
+        "broth",
+        "stock",
+        "coconut milk",
+        // Spices & Herbs
+        "salt",
+        "cumin",
+        "paprika",
+        "turmeric",
+        "cinnamon",
+        "oregano",
+        "cardamom",
+        "clove",
+        "nutmeg",
+        "curry",
+        "chili powder",
+        "cayenne",
+        "garam masala",
+        "mustard seed",
+        "bay leaf",
+        "spice",
+        "seasoning",
+        // Pantry
+        "flour",
+        "sugar",
+        "rice",
+        "pasta",
+        "noodle",
+        "oil",
+        "vinegar",
+        "soy sauce",
+        "honey",
+        "syrup",
+        "lentil",
+        "bean",
+        "chickpea",
+        "tin",
+        "can",
+        "sauce",
+        "paste",
+        "ketchup",
+        "mayo",
+        "mustard",
+        "baking",
+        "yeast",
+        "oat",
+        "cereal",
+        "nut",
+        "seed",
+        "almond",
+        "peanut",
+        "chocolate",
+        "cocoa",
+        "cornstarch",
+        "cornflour",
+    ];
+    KEYWORDS.iter().any(|k| s.contains(k))
+}
+
+/// Scans users' active shopping lists for ingredients not matched by local aisle rules or
+/// existing user overrides, classifies up to 40 per run via Gemini, and saves them into
+/// `user_aisle_prefs.ingredient_overrides_json`.
+pub fn backfill_shopping_aisle_overrides() -> Result<AisleBackfillSummary, std::io::Error> {
+    let mut summary = AisleBackfillSummary::default();
+    if !crate::importer::has_gemini_api_key() {
+        summary.skipped_no_api_key = true;
+        return Ok(summary);
+    }
+
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let mut stmt = conn
+        .prepare("SELECT user_id, items_json FROM shopping_lists")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+        .flatten()
+        .collect();
+    drop(stmt);
+    drop(conn);
+
+    summary.users_scanned = rows.len();
+    for (user_id, items_json) in rows {
+        let items: Vec<crate::models::ShoppingItem> =
+            serde_json::from_str(&items_json).unwrap_or_default();
+        let mut prefs = get_user_aisle_prefs(&user_id);
+        let mut to_classify: Vec<String> = Vec::new();
+        for item in items {
+            let key = item.name.trim().to_lowercase();
+            if key.is_empty()
+                || prefs.ingredient_overrides.contains_key(&key)
+                || is_categorized_locally_for_aisle(&key)
+                || to_classify.contains(&key)
+            {
+                continue;
+            }
+            if to_classify.len() >= 40 {
+                break;
+            }
+            to_classify.push(key);
+        }
+
+        if to_classify.is_empty() {
+            continue;
+        }
+        summary.unclassified_found += to_classify.len();
+
+        let batch = to_classify.clone();
+        let res = run_async_blocking(async move {
+            crate::importer::classify_aisles_batch_with_gemini(&batch).await
+        })
+        .unwrap_or_else(|e| Err(format!("Async task panicked: {e}")));
+
+        match res {
+            Ok(mapped) => {
+                let mut added_count = 0usize;
+                for (name, aisle) in mapped {
+                    if !prefs.ingredient_overrides.contains_key(&name) {
+                        prefs
+                            .ingredient_overrides
+                            .insert(name.clone(), aisle.clone());
+                        added_count += 1;
+                        push_detail_line(&mut summary.details, format!("{name} -> {aisle}"));
+                    }
+                }
+                if added_count > 0 {
+                    let _ = save_user_aisle_prefs(&user_id, &prefs);
+                    summary.classified += added_count;
+                }
+            }
+            Err(e) => {
+                summary.failed += 1;
+                push_detail_line(
+                    &mut summary.details,
+                    format!("Aisle classification failed for user {user_id}: {e}"),
+                );
+            }
+        }
+    }
+
+    Ok(summary)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

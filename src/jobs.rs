@@ -14,6 +14,9 @@ pub const JOB_SQLITE_OPTIMIZE: &str = "sqlite_optimize";
 pub const JOB_EXTERNAL_IMAGE_CACHE: &str = "external_image_cache";
 pub const JOB_AUDIT_LOG_PRUNE: &str = "audit_log_prune";
 pub const JOB_COOK_LOG_MERGE: &str = "cook_log_merge";
+pub const JOB_LOG_PRUNE: &str = "job_log_prune";
+pub const JOB_RECIPE_TAG_BACKFILL: &str = "recipe_tag_backfill";
+pub const JOB_AISLE_BACKFILL: &str = "aisle_backfill";
 
 const DEFAULT_BACKUP_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_THUMBNAIL_INTERVAL_HOURS: u64 = 3;
@@ -28,18 +31,25 @@ const DEFAULT_AUDIT_PRUNE_INTERVAL_HOURS: u64 = 24;
 const DEFAULT_COOK_LOG_MERGE_INTERVAL_HOURS: u64 = 1;
 const DEFAULT_COOK_LOG_MERGE_WINDOW_SECS: i64 = 12 * 3600;
 const DEFAULT_AUDIT_LOG_KEEP_MAX: usize = 5000;
+const DEFAULT_JOB_LOG_PRUNE_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_JOB_LOG_KEEP_PER_JOB: usize = 100;
+const DEFAULT_TAG_BACKFILL_INTERVAL_HOURS: u64 = 24;
+const DEFAULT_AISLE_BACKFILL_INTERVAL_HOURS: u64 = 24;
 
-const ALL_JOBS: [&str; 11] = [
+const ALL_JOBS: [&str; 14] = [
     JOB_SQLITE_BACKUP,
     JOB_THUMBNAIL_BACKFILL,
     JOB_RECIPE_ENTITY_CLEANUP,
     JOB_RECIPE_INTRO_CLEANUP,
     JOB_RECIPE_NUTRITION_BACKFILL,
+    JOB_RECIPE_TAG_BACKFILL,
+    JOB_AISLE_BACKFILL,
     JOB_EXPIRED_TOKEN_CLEANUP,
     JOB_ORPHANED_UPLOAD_CLEANUP,
     JOB_SQLITE_OPTIMIZE,
     JOB_EXTERNAL_IMAGE_CACHE,
     JOB_AUDIT_LOG_PRUNE,
+    JOB_LOG_PRUNE,
     JOB_COOK_LOG_MERGE,
 ];
 
@@ -69,7 +79,7 @@ fn job_meta(id: &str) -> Option<JobMeta> {
         JOB_SQLITE_BACKUP => Some(JobMeta {
             id: JOB_SQLITE_BACKUP,
             name: "SQLite Database Backup",
-            description: "Creates a consistent SQLite snapshot in data/backups using VACUUM INTO.",
+            description: "Creates a consistent SQLite snapshot in data/backups using VACUUM INTO, verifies it with PRAGMA integrity_check, and prunes backups beyond the retention limit.",
             default_interval_hours: DEFAULT_BACKUP_INTERVAL_HOURS,
         }),
         JOB_THUMBNAIL_BACKFILL => Some(JobMeta {
@@ -131,6 +141,24 @@ fn job_meta(id: &str) -> Option<JobMeta> {
             name: "Auto-Link Probe Cooks",
             description: "Matches unassigned Combustion probe cooks with nearby cook logs (e.g. from Meal Plan) within 12 hours by timestamp and merges their telemetry without creating duplicates.",
             default_interval_hours: DEFAULT_COOK_LOG_MERGE_INTERVAL_HOURS,
+        }),
+        JOB_LOG_PRUNE => Some(JobMeta {
+            id: JOB_LOG_PRUNE,
+            name: "Scheduled Job Log Prune",
+            description: "Trims scheduled_job_logs across every job ID (including removed/legacy jobs), keeping the most recent 100 entries per job.",
+            default_interval_hours: DEFAULT_JOB_LOG_PRUNE_INTERVAL_HOURS,
+        }),
+        JOB_RECIPE_TAG_BACKFILL => Some(JobMeta {
+            id: JOB_RECIPE_TAG_BACKFILL,
+            name: "Recipe Auto-Tagging Backfill",
+            description: "Adds objective local tags (quick, high-protein, low-carb) and uses Gemini (when configured) to suggest cuisine, course, and dietary tags for recipes missing tags. Marks processed recipes so they are not re-scanned.",
+            default_interval_hours: DEFAULT_TAG_BACKFILL_INTERVAL_HOURS,
+        }),
+        JOB_AISLE_BACKFILL => Some(JobMeta {
+            id: JOB_AISLE_BACKFILL,
+            name: "Shopping Aisle Auto-Classification",
+            description: "Classifies uncategorized ('Other') shopping list ingredients into supermarket aisles via Gemini and saves them to user aisle preferences without overwriting manual overrides.",
+            default_interval_hours: DEFAULT_AISLE_BACKFILL_INTERVAL_HOURS,
         }),
         _ => None,
     }
@@ -246,6 +274,7 @@ pub fn reset_job_processed(id: &str) -> Result<usize, String> {
         JOB_RECIPE_ENTITY_CLEANUP => "recipe_cleanup_processed",
         JOB_RECIPE_INTRO_CLEANUP => "recipe_intro_cleanup_processed",
         JOB_RECIPE_NUTRITION_BACKFILL => "recipe_nutrition_processed",
+        JOB_RECIPE_TAG_BACKFILL => "recipe_tag_processed",
         _ => {
             return Err(format!(
                 "Job '{id}' does not maintain a processed-recipes queue"
@@ -271,7 +300,9 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
 
     let outcome: Result<(String, Option<String>, usize), String> = match id {
         JOB_SQLITE_BACKUP => storage::create_db_backup()
-            .map(|info| {
+            .map_err(|e| format!("Backup job failed: {e}"))
+            .and_then(|info| {
+                let integrity = storage::verify_backup_integrity(&info.filename)?;
                 let keep = storage::get_setting("job_sqlite_backup_retention")
                     .and_then(|v| v.parse::<usize>().ok())
                     .map(|k| k.clamp(1, 365))
@@ -279,22 +310,21 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                 let pruned = storage::prune_old_backups(keep);
                 let summary = if pruned > 0 {
                     format!(
-                        "Created backup {} ({} bytes), pruned {} old backup(s) (retention={})",
+                        "Created backup {} ({} bytes, integrity={integrity}), pruned {} old backup(s) (retention={})",
                         info.filename, info.size_bytes, pruned, keep
                     )
                 } else {
                     format!(
-                        "Created backup {} ({} bytes, retention={})",
+                        "Created backup {} ({} bytes, integrity={integrity}, retention={})",
                         info.filename, info.size_bytes, keep
                     )
                 };
                 let details = format!(
-                    "Backup file: {}\nSize: {} bytes\nRetention: keep latest {}\nPruned: {} old backup(s)",
+                    "Backup file: {}\nSize: {} bytes\nIntegrity check: {integrity}\nRetention: keep latest {}\nPruned: {} old backup(s)",
                     info.filename, info.size_bytes, keep, pruned
                 );
-                (summary, Some(details), 0)
-            })
-            .map_err(|e| format!("Backup job failed: {e}")),
+                Ok((summary, Some(details), 0))
+            }),
         JOB_THUMBNAIL_BACKFILL => storage::backfill_thumbnails()
             .map(|s| {
                 let summary = format!(
@@ -397,6 +427,54 @@ pub fn run_job_now(id: &str, actor: &str) -> Result<ScheduledJobView, String> {
                 (summary, format_details(s.details), 0)
             })
             .map_err(|e| format!("Auto-link probe cooks failed: {e}")),
+        JOB_LOG_PRUNE => storage::prune_all_job_logs(DEFAULT_JOB_LOG_KEEP_PER_JOB)
+            .map(|removed| {
+                let summary = format!(
+                    "Pruned {removed} old scheduled job log row(s) (keep max={DEFAULT_JOB_LOG_KEEP_PER_JOB} per job)"
+                );
+                (summary, None, 0)
+            })
+            .map_err(|e| format!("Scheduled job log prune failed: {e}")),
+        JOB_RECIPE_TAG_BACKFILL => storage::backfill_unprocessed_recipe_tags()
+            .map(|s| {
+                let summary = if s.skipped_no_api_key {
+                    format!(
+                        "Scanned {} recipe(s): added local tags to {}, already tagged {} (Gemini API key not configured)",
+                        s.scanned, s.tagged_local, s.already_tagged
+                    )
+                } else {
+                    let rem = if s.remaining > 0 {
+                        format!(", {} queued for next run", s.remaining)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "Scanned {} recipe(s): tagged {} ({} local, {} via {} Gemini call(s)), already tagged {}, failed {}{rem}",
+                        s.scanned,
+                        s.tagged,
+                        s.tagged_local,
+                        s.tagged_gemini,
+                        s.gemini_calls,
+                        s.already_tagged,
+                        s.failed
+                    )
+                };
+                (summary, format_details(s.details), s.failed)
+            })
+            .map_err(|e| format!("Recipe auto-tagging backfill failed: {e}")),
+        JOB_AISLE_BACKFILL => storage::backfill_shopping_aisle_overrides()
+            .map(|s| {
+                let summary = if s.skipped_no_api_key {
+                    "Skipped aisle auto-classification (Gemini API key not configured)".to_string()
+                } else {
+                    format!(
+                        "Scanned {} user shopping list(s): classified {}/{} uncategorized ingredient(s), failed {}",
+                        s.users_scanned, s.classified, s.unclassified_found, s.failed
+                    )
+                };
+                (summary, format_details(s.details), s.failed)
+            })
+            .map_err(|e| format!("Aisle auto-classification failed: {e}")),
         _ => Err(format!("Unknown job: {id}")),
     };
 
@@ -620,6 +698,9 @@ mod tests {
             JOB_SQLITE_OPTIMIZE,
             JOB_EXTERNAL_IMAGE_CACHE,
             JOB_AUDIT_LOG_PRUNE,
+            JOB_LOG_PRUNE,
+            JOB_RECIPE_TAG_BACKFILL,
+            JOB_AISLE_BACKFILL,
         ] {
             let res = run_job_now(job_id, "tester").unwrap();
             assert_eq!(res.last_status.as_deref(), Some("ok"));
@@ -835,5 +916,66 @@ mod tests {
 
         // Cleanup
         let _ = storage::delete_cook_log(&mp_entry.id, &admin.id);
+    }
+
+    #[test]
+    fn test_recipe_tag_backfill_local_and_skip_existing() {
+        let _ = storage::db_init("", "admin@example.com");
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let quick_high_protein = crate::models::Recipe {
+            id: "tag-backfill-quick-hp".to_string(),
+            title: "Quick Chicken Bowl".to_string(),
+            prep_time: Some("10 mins".to_string()),
+            cook_time: Some("15 mins".to_string()),
+            ingredients: vec!["2 chicken breasts".to_string()],
+            nutrition: Some(crate::models::NutritionInfo {
+                calories: Some(420.0),
+                protein_g: Some(38.0),
+                carbs_g: Some(12.0),
+                ..Default::default()
+            }),
+            tags: vec![],
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&quick_high_protein).unwrap();
+
+        let already_tagged = crate::models::Recipe {
+            id: "tag-backfill-existing".to_string(),
+            title: "Already Tagged Pasta".to_string(),
+            tags: vec!["italian".to_string(), "dinner".to_string()],
+            owner_id: admin.id,
+            is_public: true,
+            ..Default::default()
+        };
+        storage::save_recipe(&already_tagged).unwrap();
+
+        let s1 = storage::backfill_unprocessed_recipe_tags().unwrap();
+        assert!(s1.already_tagged >= 1);
+        assert!(s1.tagged_local >= 1);
+
+        let updated = storage::read_recipe("tag-backfill-quick-hp").unwrap();
+        assert!(updated.tags.contains(&"quick".to_string()));
+        assert!(updated.tags.contains(&"high-protein".to_string()));
+        assert!(updated.tags.contains(&"low-carb".to_string()));
+
+        let s2 = storage::backfill_unprocessed_recipe_tags().unwrap();
+        assert_eq!(s2.already_tagged, 0);
+        assert_eq!(s2.tagged_local, 0);
+    }
+
+    #[test]
+    fn test_backup_integrity_check_and_job_log_prune() {
+        let _ = storage::db_init("", "admin@example.com");
+        let backup = storage::create_db_backup().unwrap();
+        let status = storage::verify_backup_integrity(&backup.filename).unwrap();
+        assert_eq!(status.to_lowercase(), "ok");
+        assert!(storage::verify_backup_integrity("../escape.db").is_err());
+        let _ = storage::delete_db_backup(&backup.filename);
+
+        let pruned = storage::prune_all_job_logs(100).unwrap();
+        assert_eq!(pruned, 0);
     }
 }
