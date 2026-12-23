@@ -148,6 +148,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [savingJobId, setSavingJobId] = useState<string | null>(null);
   const [jobSearch, setJobSearch] = useState('');
+  const [jobStatusFilter, setJobStatusFilter] = useState<'all' | 'enabled' | 'disabled' | 'errors'>('all');
+  const [jobCategoryFilter, setJobCategoryFilter] = useState<'all' | 'recipes' | 'media' | 'cooking' | 'system'>('all');
   const [jobDurations, setJobDurations] = useState<Record<string, number>>({});
   const [expandedJobLogs, setExpandedJobLogs] = useState<Record<string, boolean>>({});
   const [jobLogs, setJobLogs] = useState<Record<string, ScheduledJobLogEntry[]>>({});
@@ -2396,269 +2398,304 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* Scheduled Jobs Tab */}
       {activeTab === 'jobs' && (() => {
+        const JOB_CATEGORY_MAP: Record<string, 'recipes' | 'media' | 'cooking' | 'system'> = {
+          recipe_entity_cleanup: 'recipes',
+          recipe_intro_cleanup: 'recipes',
+          recipe_nutrition_backfill: 'recipes',
+          recipe_tag_backfill: 'recipes',
+          aisle_backfill: 'recipes',
+          thumbnail_backfill: 'media',
+          external_image_cache: 'media',
+          orphaned_upload_cleanup: 'media',
+          cook_log_merge: 'cooking',
+          sqlite_backup: 'system',
+          sqlite_optimize: 'system',
+          expired_token_cleanup: 'system',
+          audit_log_prune: 'system',
+          job_log_prune: 'system',
+        };
+        const CATEGORY_META: Array<{ id: 'recipes' | 'media' | 'cooking' | 'system'; label: string }> = [
+          { id: 'recipes', label: 'Recipes & AI' },
+          { id: 'media', label: 'Media & Images' },
+          { id: 'cooking', label: 'Cooking' },
+          { id: 'system', label: 'System & Security' },
+        ];
+        const getJobCategory = (id: string) => JOB_CATEGORY_MAP[id] || 'system';
         const enabledCount = jobs.filter((j) => j.enabled).length;
+        const disabledCount = jobs.length - enabledCount;
         const errorCount = jobs.filter((j) => j.last_status && j.last_status !== 'ok').length;
         const q = jobSearch.trim().toLowerCase();
-        const visibleJobs = q
-          ? jobs.filter(
-            (j) =>
+        const visibleJobs = jobs.filter((j) => {
+          if (jobStatusFilter === 'enabled' && !j.enabled) return false;
+          if (jobStatusFilter === 'disabled' && j.enabled) return false;
+          if (jobStatusFilter === 'errors' && (!j.last_status || j.last_status === 'ok')) return false;
+          if (jobCategoryFilter !== 'all' && getJobCategory(j.id) !== jobCategoryFilter) return false;
+          if (q) {
+            return (
               j.name.toLowerCase().includes(q) ||
               j.description.toLowerCase().includes(q) ||
               j.id.toLowerCase().includes(q)
-          )
-          : jobs;
-        return (
-          <div className="admin-tab-grid">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
-                <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                  {jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} · {enabledCount} enabled ·{' '}
-                  <span style={{ color: errorCount > 0 ? 'var(--danger)' : undefined }}>
-                    {errorCount} {errorCount === 1 ? 'error' : 'errors'}
-                  </span>
-                </span>
+            );
+          }
+          return true;
+        });
+
+        const groupedJobs = CATEGORY_META.map((cat) => ({
+          ...cat,
+          items: visibleJobs.filter((j) => getJobCategory(j.id) === cat.id),
+        })).filter((g) => g.items.length > 0);
+
+        const renderJobCard = (job: ScheduledJob) => {
+          const isError = !!job.last_status && job.last_status !== 'ok';
+          const isExpanded = !!expandedJobLogs[job.id];
+          const accentColor = isError
+            ? 'var(--danger)'
+            : job.enabled
+              ? 'var(--success, #10b981)'
+              : 'var(--border-color)';
+          return (
+            <div
+              key={job.id}
+              style={{
+                ...cardStyle,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.65rem',
+                padding: '0.9rem 1rem',
+                borderLeft: `3px solid ${accentColor}`,
+                opacity: job.enabled || isError ? 1 : 0.78,
+                gridColumn: isExpanded ? '1 / -1' : undefined,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.6rem' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: '0.94rem', color: 'var(--text-primary)' }}>{job.name}</strong>
+                    {isError ? (
+                      <span className="badge" style={{ fontSize: '0.68rem', color: 'var(--danger)', border: '1px solid rgba(239,68,68,0.35)' }}>
+                        Error
+                      </span>
+                    ) : job.last_status === 'ok' ? (
+                      <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>OK</span>
+                    ) : null}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted, var(--text-secondary))', fontFamily: 'monospace', marginTop: '0.1rem' }}>
+                    {job.id}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    id={`logs-job-${job.id}-btn`}
+                    className="btn btn-secondary btn-sm"
+                    style={{ whiteSpace: 'nowrap', padding: '0.28rem 0.55rem', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      const nextOpen = !expandedJobLogs[job.id];
+                      setExpandedJobLogs((prev) => ({ ...prev, [job.id]: nextOpen }));
+                      if (nextOpen) {
+                        loadJobLogs(job.id);
+                      }
+                    }}
+                  >
+                    <ScrollText size={13} /> {isExpanded ? 'Hide' : 'Logs'}
+                  </button>
+                  <button
+                    type="button"
+                    id={`run-job-${job.id}-btn`}
+                    className="btn btn-primary btn-sm"
+                    style={{ whiteSpace: 'nowrap', padding: '0.28rem 0.6rem', fontSize: '0.78rem' }}
+                    disabled={runningJobId === job.id}
+                    onClick={async () => {
+                      setRunningJobId(job.id);
+                      const started = performance.now();
+                      try {
+                        await api.runAdminJob(job.id);
+                        const elapsedMs = Math.round(performance.now() - started);
+                        setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
+                        showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
+                        loadJobs();
+                        if (expandedJobLogs[job.id]) {
+                          loadJobLogs(job.id);
+                        }
+                      } catch (e: any) {
+                        showNotice('err', e.message || 'Job failed');
+                        loadJobs();
+                        if (expandedJobLogs[job.id]) {
+                          loadJobLogs(job.id);
+                        }
+                      } finally {
+                        setRunningJobId(null);
+                      }
+                    }}
+                  >
+                    <Play size={13} /> {runningJobId === job.id ? 'Running...' : 'Run'}
+                  </button>
+                </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <input
-                  type="search"
-                  className="input"
-                  placeholder="Filter jobs..."
-                  value={jobSearch}
-                  onChange={(e) => setJobSearch(e.target.value)}
-                  style={{ width: 200, padding: '0.35rem 0.65rem', fontSize: '0.84rem' }}
-                />
-                <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
-                  <RefreshCw size={14} /> Refresh
+
+              <p style={{ margin: 0, fontSize: '0.81rem', lineHeight: 1.4, color: 'var(--text-secondary)' }}>
+                {job.description}
+              </p>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.45rem 1rem',
+                  fontSize: '0.76rem',
+                  color: 'var(--text-secondary)',
+                  background: 'var(--bg-elevated, rgba(128,128,128,0.06))',
+                  borderRadius: '8px',
+                  padding: '0.4rem 0.6rem',
+                }}
+              >
+                <div>
+                  Last:{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {job.last_run_epoch ? formatUnixTimestamp(String(job.last_run_epoch)) : 'Never'}
+                  </strong>
+                </div>
+                <div>
+                  Next:{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
+                  </strong>
+                </div>
+                {(jobDurations[job.id] ?? job.last_duration_ms) != null && (
+                  <div style={{ color: 'var(--success, #10b981)' }}>
+                    <strong>{jobDurations[job.id] ?? job.last_duration_ms}ms</strong>
+                  </div>
+                )}
+              </div>
+
+              {job.last_error && (
+                <div style={{ fontSize: '0.78rem', color: 'var(--danger)', background: 'rgba(239,68,68,0.1)', padding: '0.45rem 0.65rem', borderRadius: '8px', wordBreak: 'break-word' }}>
+                  {job.last_error}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', marginTop: 'auto', borderTop: '1px solid var(--border-color)', paddingTop: '0.6rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={job.enabled}
+                    disabled={savingJobId === job.id}
+                    onChange={async (e) => {
+                      setSavingJobId(job.id);
+                      try {
+                        await api.updateAdminJob(job.id, { enabled: e.target.checked });
+                        showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
+                        loadJobs();
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Failed to update job');
+                      } finally {
+                        setSavingJobId(null);
+                      }
+                    }}
+                  />
+                  {job.enabled ? 'On' : 'Off'}
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  Every
+                  <input
+                    type="number"
+                    min={1}
+                    max={720}
+                    value={jobIntervals[job.id] ?? String(job.interval_hours)}
+                    onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
+                    style={{ ...inputStyle, width: '62px', padding: '0.22rem 0.4rem', fontSize: '0.8rem' }}
+                  />
+                  h
+                </label>
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem' }}
+                  disabled={savingJobId === job.id}
+                  onClick={async () => {
+                    const hrs = Number(jobIntervals[job.id]);
+                    if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
+                      showNotice('err', 'Interval must be between 1 and 720 hours.');
+                      return;
+                    }
+                    setSavingJobId(job.id);
+                    try {
+                      await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
+                      showNotice('ok', 'Schedule saved.');
+                      loadJobs();
+                    } catch (err: any) {
+                      showNotice('err', err.message || 'Failed to save schedule');
+                    } finally {
+                      setSavingJobId(null);
+                    }
+                  }}
+                >
+                  <Save size={12} /> Save
                 </button>
-              </div>
-            </div>
-            {visibleJobs.length === 0 ? (
-              <div style={cardStyle}>
-                {jobs.length === 0 ? 'No scheduled jobs registered.' : 'No scheduled jobs match your filter.'}
-              </div>
-            ) : (
-              visibleJobs.map((job) => (
-                <div key={job.id} style={{ ...cardStyle, display: 'grid', gap: '0.85rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>{job.name}</strong>
-                        <span
-                          className={`badge ${job.enabled ? 'badge-success' : ''}`}
-                          style={{ fontSize: '0.72rem' }}
-                        >
-                          {job.enabled ? 'Enabled' : 'Disabled'}
-                        </span>
-                        {job.last_status && (
-                          <span
-                            className={`badge ${job.last_status === 'ok' ? 'badge-success' : ''}`}
-                            style={{
-                              fontSize: '0.72rem',
-                              color: job.last_status === 'ok' ? undefined : 'var(--danger)',
-                            }}
-                          >
-                            Last: {job.last_status.toUpperCase()}
-                          </span>
-                        )}
-                      </div>
-                      <p style={{ margin: '0.3rem 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-                        {job.description}
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem', flexShrink: 0 }}>
-                      <button
-                        type="button"
-                        id={`logs-job-${job.id}-btn`}
-                        className="btn btn-secondary btn-sm"
-                        style={{ whiteSpace: 'nowrap' }}
-                        onClick={() => {
-                          const nextOpen = !expandedJobLogs[job.id];
-                          setExpandedJobLogs((prev) => ({ ...prev, [job.id]: nextOpen }));
-                          if (nextOpen) {
-                            loadJobLogs(job.id);
-                          }
-                        }}
-                      >
-                        <ScrollText size={14} /> {expandedJobLogs[job.id] ? 'Hide Logs' : 'Logs'}
-                      </button>
-                      <button
-                        type="button"
-                        id={`run-job-${job.id}-btn`}
-                        className="btn btn-primary btn-sm"
-                        style={{ whiteSpace: 'nowrap' }}
-                        disabled={runningJobId === job.id}
-                        onClick={async () => {
-                          setRunningJobId(job.id);
-                          const started = performance.now();
-                          try {
-                            await api.runAdminJob(job.id);
-                            const elapsedMs = Math.round(performance.now() - started);
-                            setJobDurations((prev) => ({ ...prev, [job.id]: elapsedMs }));
-                            showNotice('ok', `Job "${job.name}" completed in ${elapsedMs}ms.`);
-                            loadJobs();
-                            if (expandedJobLogs[job.id]) {
-                              loadJobLogs(job.id);
-                            }
-                          } catch (e: any) {
-                            showNotice('err', e.message || 'Job failed');
-                            if (expandedJobLogs[job.id]) {
-                              loadJobLogs(job.id);
-                            }
-                          } finally {
-                            setRunningJobId(null);
-                          }
-                        }}
-                      >
-                        <Play size={14} /> {runningJobId === job.id ? 'Running...' : 'Run Now'}
-                      </button>
-                    </div>
-                  </div>
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                    <div>
-                      Last Run:{' '}
-                      <strong style={{ color: 'var(--text-primary)' }}>
-                        {job.last_run_epoch ? formatUnixTimestamp(String(job.last_run_epoch)) : 'Never'}
-                      </strong>
-                    </div>
-                    <div>
-                      Next Run:{' '}
-                      <strong style={{ color: 'var(--text-primary)' }}>
-                        {job.enabled && job.next_run_epoch ? formatUnixTimestamp(String(job.next_run_epoch)) : 'Paused'}
-                      </strong>
-                    </div>
-                    {(jobDurations[job.id] ?? job.last_duration_ms) != null && (
-                      <div style={{ color: 'var(--success, #10b981)' }}>
-                        Last duration: <strong>{jobDurations[job.id] ?? job.last_duration_ms}ms</strong>
-                      </div>
-                    )}
-                  </div>
-
-                  {job.last_error && (
-                    <div style={{ fontSize: '0.82rem', color: 'var(--danger)', background: 'rgba(239,68,68,0.1)', padding: '0.5rem 0.75rem', borderRadius: '8px' }}>
-                      {job.last_error}
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.88rem' }}>
-                      <input
-                        type="checkbox"
-                        checked={job.enabled}
-                        disabled={savingJobId === job.id}
-                        onChange={async (e) => {
-                          setSavingJobId(job.id);
-                          try {
-                            await api.updateAdminJob(job.id, { enabled: e.target.checked });
-                            showNotice('ok', `Job ${e.target.checked ? 'enabled' : 'disabled'}.`);
-                            loadJobs();
-                          } catch (err: any) {
-                            showNotice('err', err.message || 'Failed to update job');
-                          } finally {
-                            setSavingJobId(null);
-                          }
-                        }}
-                      />
-                      Enabled
-                    </label>
-
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                      Every
-                      <input
-                        type="number"
-                        min={1}
-                        max={720}
-                        value={jobIntervals[job.id] ?? String(job.interval_hours)}
-                        onChange={(e) => setJobIntervals((prev) => ({ ...prev, [job.id]: e.target.value }))}
-                        style={{ ...inputStyle, width: '80px', padding: '0.35rem 0.5rem' }}
-                      />
-                      hours
-                    </label>
-
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={savingJobId === job.id}
-                      onClick={async () => {
-                        const hrs = Number(jobIntervals[job.id]);
-                        if (!Number.isFinite(hrs) || hrs < 1 || hrs > 720) {
-                          showNotice('err', 'Interval must be between 1 and 720 hours.');
-                          return;
+                {job.id === 'thumbnail_backfill' && (
+                  <button
+                    type="button"
+                    id="rebuild-all-thumbnails-btn"
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem', marginLeft: 'auto' }}
+                    disabled={savingJobId === job.id || runningJobId === job.id}
+                    title="Delete all existing thumbnails and recreate them from the full-resolution uploads"
+                    onClick={async () => {
+                      if (!window.confirm('Delete all existing thumbnails and recreate them now?')) return;
+                      setSavingJobId(job.id);
+                      setRunningJobId(job.id);
+                      try {
+                        const res = await api.resetAdminJobProcessed(job.id);
+                        await api.runAdminJob(job.id);
+                        showNotice('ok', `Deleted ${res.cleared} old thumbnail(s) and recreated thumbnails.`);
+                        loadJobs();
+                        if (expandedJobLogs[job.id]) {
+                          loadJobLogs(job.id);
                         }
-                        setSavingJobId(job.id);
-                        try {
-                          await api.updateAdminJob(job.id, { interval_hours: Math.round(hrs) });
-                          showNotice('ok', 'Schedule saved.');
-                          loadJobs();
-                        } catch (err: any) {
-                          showNotice('err', err.message || 'Failed to save schedule');
-                        } finally {
-                          setSavingJobId(null);
-                        }
-                      }}
-                    >
-                      <Save size={14} /> Save Interval
-                    </button>
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Failed to rebuild thumbnails');
+                      } finally {
+                        setSavingJobId(null);
+                        setRunningJobId(null);
+                      }
+                    }}
+                  >
+                    <RotateCcw size={12} /> {runningJobId === job.id ? 'Rebuilding...' : 'Rebuild All'}
+                  </button>
+                )}
 
-                    {job.id === 'thumbnail_backfill' && (
-                      <button
-                        type="button"
-                        id="rebuild-all-thumbnails-btn"
-                        className="btn btn-secondary btn-sm"
-                        disabled={savingJobId === job.id || runningJobId === job.id}
-                        title="Delete all existing thumbnails and recreate them from the full-resolution uploads"
-                        onClick={async () => {
-                          if (!window.confirm('Delete all existing thumbnails and recreate them now?')) return;
-                          setSavingJobId(job.id);
-                          setRunningJobId(job.id);
-                          try {
-                            const res = await api.resetAdminJobProcessed(job.id);
-                            await api.runAdminJob(job.id);
-                            showNotice('ok', `Deleted ${res.cleared} old thumbnail(s) and recreated thumbnails.`);
-                            loadJobs();
-                            if (expandedJobLogs[job.id]) {
-                              loadJobLogs(job.id);
-                            }
-                          } catch (err: any) {
-                            showNotice('err', err.message || 'Failed to rebuild thumbnails');
-                          } finally {
-                            setSavingJobId(null);
-                            setRunningJobId(null);
-                          }
-                        }}
-                      >
-                        <RotateCcw size={14} /> {runningJobId === job.id ? 'Rebuilding...' : 'Rebuild All'}
-                      </button>
-                    )}
+                {(job.id === 'recipe_entity_cleanup' ||
+                  job.id === 'recipe_intro_cleanup' ||
+                  job.id === 'recipe_nutrition_backfill' ||
+                  job.id === 'recipe_tag_backfill') && (
+                  <button
+                    type="button"
+                    id={`reset-job-${job.id}-btn`}
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '0.22rem 0.5rem', fontSize: '0.76rem', marginLeft: 'auto' }}
+                    disabled={savingJobId === job.id}
+                    title="Clear the processed-recipes queue so the next run re-scans all recipes"
+                    onClick={async () => {
+                      setSavingJobId(job.id);
+                      try {
+                        const res = await api.resetAdminJobProcessed(job.id);
+                        showNotice('ok', `Reset ${res.cleared} processed recipe(s) for "${job.name}".`);
+                      } catch (err: any) {
+                        showNotice('err', err.message || 'Failed to reset job queue');
+                      } finally {
+                        setSavingJobId(null);
+                      }
+                    }}
+                  >
+                    <RotateCcw size={12} /> Reset Queue
+                  </button>
+                )}
+              </div>
 
-                    {(job.id === 'recipe_entity_cleanup' ||
-                      job.id === 'recipe_intro_cleanup' ||
-                      job.id === 'recipe_nutrition_backfill') && (
-                      <button
-                        type="button"
-                        id={`reset-job-${job.id}-btn`}
-                        className="btn btn-secondary btn-sm"
-                        disabled={savingJobId === job.id}
-                        title="Clear the processed-recipes queue so the next run re-scans all recipes"
-                        onClick={async () => {
-                          setSavingJobId(job.id);
-                          try {
-                            const res = await api.resetAdminJobProcessed(job.id);
-                            showNotice('ok', `Reset ${res.cleared} processed recipe(s) for "${job.name}".`);
-                          } catch (err: any) {
-                            showNotice('err', err.message || 'Failed to reset job queue');
-                          } finally {
-                            setSavingJobId(null);
-                          }
-                        }}
-                      >
-                        <RotateCcw size={14} /> Reset Queue
-                      </button>
-                    )}
-                  </div>
-
-                  {expandedJobLogs[job.id] && (() => {
+              {isExpanded && (() => {
                     const allEntries = jobLogs[job.id] || [];
                     const errorsOnly = !!jobLogsErrorsOnly[job.id];
                     const displayedEntries = errorsOnly
@@ -2794,6 +2831,111 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     );
                   })()}
                 </div>
+          );
+        };
+
+        const filterPill = (active: boolean, danger = false): React.CSSProperties => ({
+          padding: '0.28rem 0.7rem',
+          borderRadius: '999px',
+          fontSize: '0.78rem',
+          fontWeight: active ? 600 : 500,
+          border: `1px solid ${active ? (danger ? 'var(--danger)' : 'var(--accent-color, var(--primary))') : 'var(--border-color)'}`,
+          background: active
+            ? danger
+              ? 'rgba(239,68,68,0.14)'
+              : 'rgba(139,92,246,0.14)'
+            : 'transparent',
+          color: active ? (danger ? 'var(--danger)' : 'var(--text-primary)') : 'var(--text-secondary)',
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+        });
+
+        return (
+          <div className="admin-tab-grid" style={{ display: 'grid', gap: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Scheduled Jobs</h3>
+                <button type="button" style={filterPill(jobStatusFilter === 'all')} onClick={() => setJobStatusFilter('all')}>
+                  All ({jobs.length})
+                </button>
+                <button type="button" style={filterPill(jobStatusFilter === 'enabled')} onClick={() => setJobStatusFilter('enabled')}>
+                  Enabled ({enabledCount})
+                </button>
+                {disabledCount > 0 && (
+                  <button type="button" style={filterPill(jobStatusFilter === 'disabled')} onClick={() => setJobStatusFilter('disabled')}>
+                    Disabled ({disabledCount})
+                  </button>
+                )}
+                <button type="button" style={filterPill(jobStatusFilter === 'errors', true)} onClick={() => setJobStatusFilter('errors')}>
+                  Errors ({errorCount})
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <input
+                  type="search"
+                  className="input"
+                  placeholder="Filter jobs..."
+                  value={jobSearch}
+                  onChange={(e) => setJobSearch(e.target.value)}
+                  style={{ width: 200, padding: '0.35rem 0.65rem', fontSize: '0.84rem' }}
+                />
+                <button type="button" onClick={loadJobs} className="btn btn-secondary btn-sm" disabled={loadingJobs}>
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${jobCategoryFilter === 'all' ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ padding: '0.24rem 0.65rem', fontSize: '0.78rem' }}
+                onClick={() => setJobCategoryFilter('all')}
+              >
+                All Categories
+              </button>
+              {CATEGORY_META.map((cat) => {
+                const count = jobs.filter((j) => getJobCategory(j.id) === cat.id).length;
+                if (count === 0) return null;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`btn btn-sm ${jobCategoryFilter === cat.id ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ padding: '0.24rem 0.65rem', fontSize: '0.78rem' }}
+                    onClick={() => setJobCategoryFilter(cat.id)}
+                  >
+                    {cat.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {visibleJobs.length === 0 ? (
+              <div style={cardStyle}>
+                {jobs.length === 0 ? 'No scheduled jobs registered.' : 'No scheduled jobs match your filter.'}
+              </div>
+            ) : (
+              groupedJobs.map((group) => (
+                <section key={group.id} style={{ display: 'grid', gap: '0.6rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <h4 style={{ margin: 0, fontSize: '0.82rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>
+                      {group.label}
+                    </h4>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--text-muted, var(--text-secondary))' }}>
+                      ({group.items.length})
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))',
+                      gap: '0.75rem',
+                    }}
+                  >
+                    {group.items.map(renderJobCard)}
+                  </div>
+                </section>
               ))
             )}
           </div>

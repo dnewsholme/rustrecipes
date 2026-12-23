@@ -6695,7 +6695,7 @@ pub fn backfill_shopping_aisle_overrides() -> Result<AisleBackfillSummary, std::
 
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let mut stmt = conn
-        .prepare("SELECT user_id, items_json FROM shopping_lists")
+        .prepare("SELECT user_id, items_json FROM saved_shopping_lists")
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let rows: Vec<(String, String)> = stmt
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
