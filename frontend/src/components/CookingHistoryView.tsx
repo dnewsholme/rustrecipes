@@ -316,42 +316,40 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
 
   return (
     <div id="cooking-history-page" className="container" style={{ maxWidth: 960, padding: '1rem 1rem 3rem' }}>
-      {/* Hero Header */}
+      {/* Compact Header */}
       <div
         className="card"
         style={{
-          padding: '1.1rem 1.25rem',
-          marginBottom: '1rem',
-          background: 'linear-gradient(135deg, rgba(245,158,11,0.14) 0%, rgba(59,130,246,0.06) 100%)',
-          border: '1px solid rgba(245,158,11,0.28)',
+          padding: '0.65rem 1rem',
+          marginBottom: '0.85rem',
+          background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.10) 0%, var(--bg-secondary) 60%)',
+          border: '1px solid rgba(245, 158, 11, 0.25)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.4rem' }}>
-              <ArrowLeft size={18} />
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.25rem 0.45rem' }}>
+              <ArrowLeft size={16} />
             </button>
             <div
               style={{
-                width: 40,
-                height: 40,
-                borderRadius: 12,
-                background: 'linear-gradient(135deg, #f59e0b, #ea580c)',
+                width: 30,
+                height: 30,
+                borderRadius: 9,
+                background: 'rgba(245, 158, 11, 0.18)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#0f172a',
+                color: '#f59e0b',
                 flexShrink: 0,
               }}
             >
-              <History size={21} />
+              <History size={16} />
             </div>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.25rem' }}>Cooking History</h2>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                Every cooked recipe, date &amp; time, Combustion graph, and fun kitchen insights
-              </div>
-            </div>
+            <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, letterSpacing: '-0.01em' }}>
+              Cooking History
+            </h2>
           </div>
         </div>
       </div>
