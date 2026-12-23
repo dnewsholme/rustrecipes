@@ -380,6 +380,14 @@ impl LiveProbeHub {
         let mut drained = false;
         let mut recipe_changed = false;
         let (started_at_sec, recipe_id_snap, readings_count) = {
+            if reading.timestamp_sec <= 0.0 {
+                reading.timestamp_sec = now as f64;
+            }
+            let initial_started = if reading.timestamp_sec > 1e9 {
+                reading.timestamp_sec as u64
+            } else {
+                now
+            };
             let entry = guard
                 .probes
                 .entry(pid.clone())
@@ -388,19 +396,12 @@ impl LiveProbeHub {
                     recipe_id: reading.recipe_id.clone(),
                     latest: reading.clone(),
                     readings: Vec::new(),
-                    started_at_sec: now,
+                    started_at_sec: initial_started,
                     updated_at_sec: now,
                 });
 
-            if reading.timestamp_sec <= 0.0 {
-                reading.timestamp_sec = now as f64;
-            }
             if entry.started_at_sec == 0 {
-                entry.started_at_sec = if reading.timestamp_sec > 1e9 {
-                    reading.timestamp_sec as u64
-                } else {
-                    now
-                };
+                entry.started_at_sec = initial_started;
             }
             if reading.recipe_id.is_some() && reading.recipe_id != entry.recipe_id {
                 entry.recipe_id = reading.recipe_id.clone();

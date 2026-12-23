@@ -957,6 +957,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }, 1200);
       }
     } catch (gattErr: any) {
+      pushBleDiag('warn', 'gatt-connect', `failed: ${gattErr?.message || gattErr}`);
       if (blePollRef.current) {
         clearInterval(blePollRef.current);
         blePollRef.current = null;
@@ -969,6 +970,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         return;
       }
       const fellBack = await startAdvertisementFallback(device, deviceName).catch(() => false);
+      pushBleDiag(fellBack ? 'warn' : 'error', 'passive-fallback', fellBack ? `fell back to passive BLE for ${deviceName}` : 'passive fallback unavailable');
       if (!fellBack) {
         throw new Error(
           `Paired with "${deviceName}", but GATT failed: ${gattErr?.message || gattErr}. Note: enable chrome://flags/#enable-experimental-web-platform-features for passive advertisement mode.`
@@ -985,13 +987,19 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setRelayError(null);
     requestTimerNotificationPermission();
     cleanupBle();
-    sessionStartRef.current = null;
-    setRelayCount(0);
-    setPacketCount(0);
-    setLastUpdatedAt(null);
+    // Preserve active cook timer & samples when reconnecting mid-session
+    if (samplesRef.current.length === 0) {
+      sessionStartRef.current = null;
+      setRelayCount(0);
+      setPacketCount(0);
+      setLastUpdatedAt(null);
+    }
+    pushBleDiag('info', 'reconnect', `starting GATT reconnect to ${rememberedDevice.name || 'probe'}`);
     try {
       await connectToDevice(rememberedDevice);
+      pushBleDiag('info', 'reconnect', 'connected');
     } catch (err: any) {
+      pushBleDiag('error', 'reconnect', `${err?.name ? `${err.name}: ` : ''}${err?.message || err}`);
       setError(`${err?.name ? `${err.name}: ` : ''}${err?.message || 'Failed to reconnect. Try pairing again.'}`);
       setStatus(null);
       cleanupBle();
@@ -1119,18 +1127,28 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const sendUartCommand = async (frame: Uint8Array, successLabel: string) => {
     setConfigStatus(null);
     setError(null);
-    if (gattBusyRef.current) {
+    const hex = Array.from(frame).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+    // Wait briefly for any in-flight poll read to finish instead of failing immediately
+    const waitStart = Date.now();
+    while ((gattBusyRef.current || syncingLogsRef.current) && Date.now() - waitStart < 3000) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    if (gattBusyRef.current || syncingLogsRef.current) {
+      pushBleDiag('warn', 'uart-write', `skipped (${hex}): GATT still busy after 3s`);
       setError('Another Bluetooth GATT operation is in progress. Wait a moment and try again.');
       return;
     }
     setSendingConfig(true);
     gattBusyRef.current = true;
+    const t0 = Date.now();
     try {
-      let server = bleDeviceRef.current?.gatt;
+      const targetDevice = bleDeviceRef.current || rememberedDevice;
+      let server = targetDevice?.gatt;
       if (!server || !server.connected) {
-        if (bleDeviceRef.current?.gatt) {
+        if (targetDevice?.gatt) {
           setConfigStatus('Connecting over GATT to apply setting…');
-          server = await bleDeviceRef.current.gatt.connect();
+          server = await targetDevice.gatt.connect();
+          bleDeviceRef.current = targetDevice;
         } else {
           setError('Pair with the probe first (or click "Pair for Settings (GATT)" below) to write device settings.');
           return;
@@ -1138,10 +1156,25 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       }
       const uartService = await server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID);
       const rxChar = await uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID);
-      await rxChar.writeValue(frame);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await rxChar.writeValue(frame);
+          break;
+        } catch (wErr: any) {
+          const msg = String(wErr?.message || wErr);
+          if (attempt === 0 && /in progress|busy/i.test(msg)) {
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
+          throw wErr;
+        }
+      }
+      pushBleDiag('info', 'uart-write', `ok in ${Date.now() - t0}ms [${hex}] (${successLabel})`);
       setConfigStatus(successLabel);
     } catch (err: any) {
-      setError(`Failed to send command: ${err?.message || err}`);
+      const msg = String(err?.message || err);
+      pushBleDiag('error', 'uart-write', `fail in ${Date.now() - t0}ms [${hex}]: ${msg}`);
+      setError(`Failed to send command: ${msg}`);
     } finally {
       gattBusyRef.current = false;
       setSendingConfig(false);
@@ -1341,8 +1374,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       });
       setLastUpdatedAt(Date.now());
       setPacketCount((c) => Math.max(c, collected.length));
+      pushBleDiag('info', 'sync-logs', `synced ${collected.length} reading(s) (#${startSeq}-#${endSeq})`);
       setConfigStatus(`Synced ${collected.length} historic reading${collected.length === 1 ? '' : 's'} (#${startSeq}–#${endSeq}).`);
     } catch (err: any) {
+      pushBleDiag('error', 'sync-logs', `${err?.message || err}`);
       setError(`Failed to sync logs: ${err?.message || err}`);
     } finally {
       gattBusyRef.current = false;

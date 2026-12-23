@@ -54,7 +54,10 @@ const main = async () => {
     context = await chromium.launchPersistentContext(userDataDir, {
       headless: false,
       channel: 'chrome',
-      args: ['--enable-features=WebBluetoothNewPermissionsBackend'],
+      args: [
+        '--enable-features=WebBluetooth,WebBluetoothNewPermissionsBackend',
+        '--enable-experimental-web-platform-features',
+      ],
     });
     ownedContext = true;
   }
@@ -129,7 +132,7 @@ const main = async () => {
     // Check server Live Stream persistence
     let liveApi = null;
     try {
-      const apiBase = new URL('/recipes/api/combustion/live?wait=0', TARGET_URL).toString();
+      const apiBase = new URL('/recipes/api/v1/combustion/live?wait=0', TARGET_URL).toString();
       liveApi = await page.evaluate(async (url) => {
         const r = await fetch(url, { credentials: 'include' });
         if (!r.ok) return { ok: false, status: r.status };
