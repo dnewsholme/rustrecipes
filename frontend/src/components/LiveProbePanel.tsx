@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bluetooth, Radio, Save, Trash2, Bell, Share2, SlidersHorizontal, RotateCcw, Radar, RefreshCw } from 'lucide-react';
 import {
   Chart as ChartJS,
@@ -182,6 +182,20 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const streamLastRefreshRef = useRef(0);
   const [streamRestartKey, setStreamRestartKey] = useState(0);
   const lastRelayAtRef = useRef(0);
+  const bleDiagRef = useRef<Array<{ ts: string; level: 'info' | 'warn' | 'error'; op: string; detail: string }>>([]);
+  const [diagCount, setDiagCount] = useState(0);
+  const [showDiag, setShowDiag] = useState(false);
+  const pushBleDiag = useCallback(
+    (level: 'info' | 'warn' | 'error', op: string, detail: string) => {
+      const entry = { ts: new Date().toISOString(), level, op, detail };
+      const arr = bleDiagRef.current;
+      arr.push(entry);
+      if (arr.length > 200) arr.splice(0, arr.length - 200);
+      (window as any).__combustionBleDiag = arr;
+      setDiagCount(arr.length);
+    },
+    []
+  );
   const sessionStartRef = useRef<number | null>(null);
   const relayEnabledRef = useRef(relayEnabled);
   const targetCRef = useRef<number | null>(null);
@@ -916,7 +930,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           if (/in progress|busy/i.test(msg)) {
             // Back off 6s so Chrome's internal GATT queue can drain cleanly
             gattBackoffUntilRef.current = Date.now() + 6000;
+            pushBleDiag('warn', 'poll-backoff', `Backoff 6s (${msg})`);
           } else {
+            pushBleDiag('warn', 'poll-error', msg);
             setStatus(`Connected: ${deviceName} — waiting for probe (${msg})`);
           }
         } finally {
@@ -1142,8 +1158,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
     const withGattRetry = async <T,>(fn: () => Promise<T>, label: string): Promise<T> => {
       for (let attempt = 0; attempt < 3; attempt++) {
+        const started = Date.now();
         try {
-          return await new Promise<T>((resolve, reject) => {
+          const result = await new Promise<T>((resolve, reject) => {
             const t = setTimeout(() => reject(new Error(`${label} timed out`)), 5000);
             fn().then(
               (v) => {
@@ -1156,8 +1173,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               }
             );
           });
+          pushBleDiag('info', label, `ok in ${Date.now() - started}ms (attempt ${attempt + 1})`);
+          return result;
         } catch (err: any) {
           const msg = String(err?.message || err);
+          pushBleDiag('warn', label, `fail in ${Date.now() - started}ms (attempt ${attempt + 1}): ${msg}`);
           if (attempt < 2 && /in progress|busy/i.test(msg)) {
             await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
             continue;
@@ -2745,6 +2765,83 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 )}
               </div>
             )}
+
+            <div
+              id="probe-ble-diagnostics"
+              style={{
+                borderTop: '1px solid var(--border)',
+                paddingTop: '0.6rem',
+                display: 'grid',
+                gap: '0.4rem',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  id="probe-toggle-diag-btn"
+                  className="btn btn-ghost btn-sm"
+                  style={{ fontSize: '0.72rem', minHeight: 28, padding: '0 0.5rem' }}
+                  onClick={() => setShowDiag((v) => !v)}
+                >
+                  {showDiag ? 'Hide' : 'Show'} BLE Diagnostics ({diagCount})
+                </button>
+                <div style={{ display: 'flex', gap: '0.35rem' }}>
+                  <button
+                    type="button"
+                    id="probe-copy-diag-btn"
+                    className="btn btn-secondary btn-sm"
+                    style={{ fontSize: '0.72rem', minHeight: 28, padding: '0 0.55rem' }}
+                    onClick={() => {
+                      const text = bleDiagRef.current
+                        .map((e) => `${e.ts} [${e.level.toUpperCase()}] ${e.op}: ${e.detail}`)
+                        .join('\n');
+                      navigator.clipboard?.writeText(text || '(no BLE events recorded yet)').catch(() => {});
+                    }}
+                  >
+                    Copy Log
+                  </button>
+                  <button
+                    type="button"
+                    id="probe-clear-diag-btn"
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.72rem', minHeight: 28, padding: '0 0.45rem' }}
+                    onClick={() => {
+                      bleDiagRef.current = [];
+                      (window as any).__combustionBleDiag = [];
+                      setDiagCount(0);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              {showDiag && (
+                <pre
+                  id="probe-diag-log"
+                  style={{
+                    margin: 0,
+                    maxHeight: 180,
+                    overflow: 'auto',
+                    fontSize: '0.68rem',
+                    lineHeight: 1.35,
+                    padding: '0.5rem 0.6rem',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.45)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-secondary)',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {bleDiagRef.current.length === 0
+                    ? 'No BLE events recorded yet.'
+                    : bleDiagRef.current
+                        .slice(-60)
+                        .map((e) => `${e.ts.slice(11, 23)} [${e.level}] ${e.op}: ${e.detail}`)
+                        .join('\n')}
+                </pre>
+              )}
+            </div>
           </div>
           )}
 
