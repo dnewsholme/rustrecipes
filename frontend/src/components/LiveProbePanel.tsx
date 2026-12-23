@@ -70,6 +70,7 @@ interface ScannedMeatNetDevice {
 const LAST_PROBE_ID_KEY = 'combustion_last_probe_id';
 const LAST_PROBE_NAME_KEY = 'combustion_last_probe_name';
 const LIVE_SESSION_KEY = 'combustion_live_session_v1';
+const PREFER_PASSIVE_BLE_KEY = 'combustion_prefer_passive_ble';
 
 type ProbeSource = 'idle' | 'ble' | 'ble-adv' | 'stream';
 
@@ -110,6 +111,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [cookRating, setCookRating] = useState<number | null>(null);
   const [cookNote, setCookNote] = useState('');
   const [relayEnabled, setRelayEnabled] = useState(true);
+  const [preferPassiveBle, setPreferPassiveBle] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PREFER_PASSIVE_BLE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [relayCount, setRelayCount] = useState(0);
   const [relayError, setRelayError] = useState<string | null>(null);
   const [packetCount, setPacketCount] = useState(0);
@@ -833,6 +841,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           }
         );
       });
+
+    // If user prefers Passive BLE (e.g. Android Chrome 159 GATT bug), skip GATT and go straight to watchAdvertisements()
+    if (preferPassiveBle) {
+      pushBleDiag('info', 'passive-preferred', `skipping GATT for ${deviceName}`);
+      const started = await startAdvertisementFallback(device, deviceName).catch(() => false);
+      if (started) {
+        return;
+      }
+      pushBleDiag('warn', 'passive-preferred', 'passive mode unavailable — falling back to GATT');
+    }
 
     // Try GATT connection first for reliable probe status notifications
     try {
@@ -3132,6 +3150,39 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 )}
               </div>
             )}
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '0.5rem',
+                borderTop: '1px solid var(--border)',
+                paddingTop: '0.6rem',
+                fontSize: '0.78rem',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                id="probe-prefer-passive-ble-toggle"
+                checked={preferPassiveBle}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setPreferPassiveBle(next);
+                  try {
+                    if (next) localStorage.setItem(PREFER_PASSIVE_BLE_KEY, '1');
+                    else localStorage.removeItem(PREFER_PASSIVE_BLE_KEY);
+                  } catch {}
+                }}
+                style={{ marginTop: 2 }}
+              />
+              <span>
+                <strong>Prefer Passive BLE (skip GATT)</strong>
+                <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: 1 }}>
+                  Connects instantly via BLE advertisements instead of waiting for GATT. Recommended on Android Chrome 159; turn off to re-test direct GATT controls.
+                </span>
+              </span>
+            </label>
 
             <div
               id="probe-ble-diagnostics"
