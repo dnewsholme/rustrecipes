@@ -1985,4 +1985,132 @@ mod tests {
         assert!(CANONICAL_AISLES.contains(&"Pantry"));
         assert!(CANONICAL_AISLES.contains(&"Other"));
     }
+
+    #[test]
+    fn test_thinking_config_model_and_number_helpers() {
+        let mut body = serde_json::json!({"contents": []});
+        apply_minimal_thinking_config("gemini-3.8-flash", &mut body);
+        assert!(body.get("generationConfig").is_some());
+
+        let mut body_25 = serde_json::json!({"contents": []});
+        apply_minimal_thinking_config("gemini-2.5-flash", &mut body_25);
+        assert!(body_25.get("generationConfig").is_some());
+
+        let model = get_nutrition_gemini_model();
+        assert!(!model.is_empty());
+
+        assert_eq!(parse_nutrition_number(&serde_json::json!(42.5)), Some(42.5));
+        assert_eq!(
+            parse_nutrition_number(&serde_json::json!("1,250 mg")),
+            Some(1250.0)
+        );
+        assert_eq!(parse_nutrition_number(&serde_json::json!(null)), None);
+        assert_eq!(extract_first_number("about 3.5g sugar"), Some(3.5));
+        assert_eq!(extract_first_number("no numbers here"), None);
+    }
+
+    #[test]
+    fn test_gemini_recipe_conversion_and_optional_u32() {
+        let json = r#"{
+            "title": "Test Soup",
+            "description": "Warm soup",
+            "servings": "4",
+            "prep_time": "10 mins",
+            "cook_time": "30 mins",
+            "ingredients": ["1 onion", "2 cups broth"],
+            "markdown": "1. Simmer.",
+            "tags": ["soup", "dinner"],
+            "nutrition": {"calories": 210.0, "protein_g": 8.0}
+        }"#;
+        let gr: GeminiRecipe = serde_json::from_str(json).expect("parse GeminiRecipe");
+        assert_eq!(gr.servings, Some(4));
+        let recipe = gemini_recipe_to_recipe(gr);
+        assert_eq!(recipe.title, "Test Soup");
+        assert_eq!(recipe.servings, Some(4));
+        assert_eq!(recipe.tags, vec!["soup", "dinner"]);
+        assert!(recipe.nutrition.is_some());
+
+        let json_num = r#"{"title":"Pie","servings":6,"ingredients":[],"markdown":"","tags":[]}"#;
+        let gr2: GeminiRecipe = serde_json::from_str(json_num).expect("parse numeric servings");
+        assert_eq!(gr2.servings, Some(6));
+
+        let json_null =
+            r#"{"title":"Tea","servings":null,"ingredients":[],"markdown":"","tags":[]}"#;
+        let gr3: GeminiRecipe = serde_json::from_str(json_null).expect("parse null servings");
+        assert_eq!(gr3.servings, None);
+    }
+
+    #[test]
+    fn test_convert_ld_variants_and_process_instructions() {
+        let ld = LdRecipe {
+            name: "Herb &amp; Lemon Chicken".to_string(),
+            description: Some("Juicy&nbsp;roast".to_string()),
+            image: Some(serde_json::json!([{"url": "https://example.com/chicken.jpg"}])),
+            recipe_ingredient: vec!["1&nbsp;chicken".to_string(), "1 lemon".to_string()],
+            recipe_instructions: Some(serde_json::json!([
+                {
+                    "@type": "HowToSection",
+                    "name": "Prep",
+                    "itemListElement": [
+                        {"@type": "HowToStep", "text": "Season chicken."},
+                        "Zest lemon."
+                    ]
+                },
+                {"@type": "HowToStep", "text": "Roast at 200C."}
+            ])),
+            recipe_yield: Some(serde_json::json!(["4 servings"])),
+            prep_time: Some("PT15M".to_string()),
+            cook_time: Some("PT1H10M".to_string()),
+            nutrition: Some(serde_json::json!({
+                "calories": "480 kcal",
+                "proteinContent": "42 g"
+            })),
+        };
+        let recipe = convert_ld_to_recipe(ld, "https://example.com/chicken");
+        assert_eq!(recipe.title, "Herb & Lemon Chicken");
+        assert_eq!(recipe.description.as_deref(), Some("Juicy\u{a0}roast"));
+        assert_eq!(
+            recipe.image.as_deref(),
+            Some("https://example.com/chicken.jpg")
+        );
+        assert_eq!(recipe.servings, Some(4));
+        assert!(recipe.markdown.contains("Prep"));
+        assert!(recipe.markdown.contains("Season chicken."));
+        assert!(recipe.markdown.contains("Roast at 200C."));
+        assert_eq!(recipe.nutrition.and_then(|n| n.calories), Some(480.0));
+    }
+
+    #[tokio::test]
+    async fn test_importer_no_api_key_and_invalid_paprika() {
+        crate::storage::db_init("", "admin@example.com").unwrap();
+        let _ = crate::storage::delete_setting("gemini_api_key");
+        if std::env::var("GEMINI_API_KEY").is_err() {
+            assert!(!has_gemini_api_key());
+            assert!(import_recipe_from_text("some recipe text").await.is_err());
+            assert!(
+                estimate_nutrition_with_gemini("Exotic", Some(1), &["100g yuzu kosho".into()])
+                    .await
+                    .is_err()
+            );
+            assert!(test_gemini_api_key(None).await.is_err());
+            assert!(
+                import_recipe_from_photo("image/png", b"not-an-image")
+                    .await
+                    .is_err()
+            );
+        }
+        // Invalid zip bytes return empty Vec without panicking
+        assert!(import_paprika_archive(b"not a zip").await.is_empty());
+        // Invalid/unsafe URL returns error
+        assert!(
+            import_recipe_from_url("http://127.0.0.1/secret")
+                .await
+                .is_err()
+        );
+        assert!(
+            cache_external_image("http://127.0.0.1/img.jpg")
+                .await
+                .is_none()
+        );
+    }
 }

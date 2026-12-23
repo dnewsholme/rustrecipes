@@ -374,5 +374,58 @@ mod tests {
 
         recipe.combustion_csv = Some("   ".to_string());
         assert!(!recipe.has_combustion());
+        assert!(NutritionInfo::default().is_empty());
+        assert!(
+            !NutritionInfo {
+                calories: Some(250.0),
+                ..Default::default()
+            }
+            .is_empty()
+        );
+        assert!(default_true());
+    }
+
+    #[test]
+    fn test_recipe_ownership_tags_leaven_and_hydration() {
+        let mut recipe = Recipe {
+            owner_id: "user-1".to_string(),
+            tags: vec!["Bread".to_string(), "Dinner".to_string()],
+            ingredients: vec![
+                "## Dough".to_string(),
+                "500g bread flour".to_string(),
+                "350g water".to_string(),
+                "10g salt".to_string(),
+                "2 tbsp nutritional yeast".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        assert!(recipe.is_owned_by(&Some("user-1".to_string())));
+        assert!(!recipe.is_owned_by(&Some("user-2".to_string())));
+        assert!(!recipe.is_owned_by(&None));
+
+        assert!(recipe.has_tag("bread"));
+        assert!(recipe.has_tag("DINNER"));
+        assert!(!recipe.has_tag("dessert"));
+
+        // Nutritional yeast is ignored
+        assert_eq!(recipe.leaven_info(), (false, "none"));
+
+        recipe.ingredients.push("7g active dry yeast".to_string());
+        assert_eq!(recipe.leaven_info(), (true, "yeast"));
+
+        recipe
+            .ingredients
+            .push("100g sourdough starter".to_string());
+        assert_eq!(recipe.leaven_info(), (true, "starter"));
+
+        let hydration = recipe.hydration().expect("hydration should compute");
+        assert!((hydration - 0.7).abs() < 0.05);
+
+        let no_flour = Recipe {
+            ingredients: vec!["2 chicken breasts".to_string()],
+            ..Default::default()
+        };
+        assert!(no_flour.hydration().is_none());
     }
 }
