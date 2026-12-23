@@ -182,6 +182,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const streamLastRefreshRef = useRef(0);
   const [streamRestartKey, setStreamRestartKey] = useState(0);
   const lastRelayAtRef = useRef(0);
+  const connectToDeviceRef = useRef<((device: any) => Promise<void>) | null>(null);
   const bleDiagRef = useRef<Array<{ ts: string; level: 'info' | 'warn' | 'error'; op: string; detail: string }>>([]);
   const [diagCount, setDiagCount] = useState(0);
   const [showDiag, setShowDiag] = useState(false);
@@ -316,6 +317,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setGattState('disconnected');
   };
 
+  const autoAttachAttemptedRef = useRef(false);
   // Look up previously paired probe via navigator.bluetooth.getDevices() (no picker needed)
   useEffect(() => {
     const nav = navigator as any;
@@ -327,13 +329,29 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       .then((devices: any[]) => {
         if (!active || !Array.isArray(devices) || devices.length === 0) return;
         const match = (savedId && devices.find((d) => d.id === savedId)) || devices[0];
-        if (match) setRememberedDevice(match);
+        if (!match) return;
+        setRememberedDevice(match);
+        // If Chrome already holds an active GATT connection to this probe (e.g. after reload
+        // or returning from another tab), re-attach listeners & polling immediately so the UI
+        // never sits frozen showing "Disconnected".
+        if (
+          match.gatt?.connected &&
+          !bleDeviceRef.current &&
+          !manualDisconnectRef.current &&
+          !autoAttachAttemptedRef.current
+        ) {
+          autoAttachAttemptedRef.current = true;
+          pushBleDiag('info', 'auto-attach', `re-attaching active GATT session (${match.name || 'probe'})`);
+          connectToDeviceRef.current?.(match).catch((e: any) => {
+            pushBleDiag('warn', 'auto-attach', `failed: ${e?.message || e}`);
+          });
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [bleSupported]);
+  }, [bleSupported, pushBleDiag]);
 
   // Disconnect cleanly on unmount
   useEffect(() => {
@@ -978,6 +996,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       }
     }
   };
+  connectToDeviceRef.current = connectToDevice;
 
   const handleReconnectBle = async () => {
     if (!rememberedDevice) return;
@@ -1147,11 +1166,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     try {
       const targetDevice = bleDeviceRef.current || rememberedDevice;
       let server = targetDevice?.gatt;
+      let reconnectedHere = false;
       if (!server || !server.connected) {
         if (targetDevice?.gatt) {
           setConfigStatus('Connecting over GATT to apply setting…');
           server = await targetDevice.gatt.connect();
           bleDeviceRef.current = targetDevice;
+          reconnectedHere = true;
         } else {
           setError('Pair with the probe first (or click "Pair for Settings (GATT)" below) to write device settings.');
           return;
@@ -1174,6 +1195,16 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       }
       pushBleDiag('info', 'uart-write', `ok in ${Date.now() - t0}ms [${hex}] (${successLabel})`);
       setConfigStatus(successLabel);
+      if (reconnectedHere && targetDevice) {
+        // Re-attach notifications & polling so the UI doesn't stay "Disconnected"
+        // with an open GATT socket underneath.
+        pushBleDiag('info', 'auto-attach', 're-attaching listeners after UART reconnect');
+        setTimeout(() => {
+          if (!manualDisconnectRef.current && targetDevice.gatt?.connected) {
+            connectToDeviceRef.current?.(targetDevice).catch(() => {});
+          }
+        }, 200);
+      }
     } catch (err: any) {
       const msg = String(err?.message || err);
       pushBleDiag('error', 'uart-write', `fail in ${Date.now() - t0}ms [${hex}]: ${msg}`);
