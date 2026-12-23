@@ -771,41 +771,54 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         handleValue(ev.target?.value, true);
       });
 
-      // Read initial value BEFORE startNotifications to avoid GATT "operation in progress" errors
-      let readErrMsg: string | null = null;
-      setStatus(`Reading initial temps from ${deviceName}…`);
-      gattBusyRef.current = true;
-      try {
-        const initial: DataView = await withTimeout<DataView>(
-          characteristic.readValue(),
-          5000,
-          'Initial read'
-        );
-        handleValue(initial, false);
-      } catch (e: any) {
-        readErrMsg = e?.message || String(e);
-      } finally {
-        gattBusyRef.current = false;
-      }
-
+      // Enable notifications FIRST (most reliable order on Android Chrome / Web Bluetooth).
       lastNotifyAtRef.current = 0;
       setStatus(`Enabling live notifications…`);
       let notifyErrMsg: string | null = null;
       gattBusyRef.current = true;
       try {
-        await withTimeout(characteristic.startNotifications(), 5000, 'Start notifications');
-      } catch (ne: any) {
-        notifyErrMsg = ne?.message || String(ne);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await withTimeout(characteristic.startNotifications(), 10000, 'Start notifications');
+            notifyErrMsg = null;
+            break;
+          } catch (ne: any) {
+            notifyErrMsg = ne?.message || String(ne);
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 600));
+            }
+          }
+        }
       } finally {
         gattBusyRef.current = false;
+      }
+
+      // Brief settle pause before initial read so the BLE stack releases the CCCD write cleanly
+      await new Promise((r) => setTimeout(r, 200));
+
+      let readErrMsg: string | null = null;
+      if (Date.now() - lastNotifyAtRef.current > 500) {
+        setStatus(`Reading initial temps from ${deviceName}…`);
+        gattBusyRef.current = true;
+        try {
+          const initial: DataView = await withTimeout<DataView>(
+            characteristic.readValue(),
+            6000,
+            'Initial read'
+          );
+          handleValue(initial, false);
+        } catch (e: any) {
+          readErrMsg = e?.message || String(e);
+        } finally {
+          gattBusyRef.current = false;
+        }
       }
       reconnectAttemptsRef.current = 0;
       setGattState('connected');
       setSource('ble');
 
-      // Best-effort sequential read of Device Information Service (0x180A) guarded by gattBusyRef
-      // so it never collides with characteristic.readValue() or startNotifications().
-      if (!gattBusyRef.current && server.connected) {
+      // Best-effort sequential read of Device Information Service (0x180A) only when notifications succeeded
+      if (!notifyErrMsg && !gattBusyRef.current && server.connected) {
         gattBusyRef.current = true;
         try {
           const infoSvc = await withTimeout<any>(
@@ -837,12 +850,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       }
 
       if (notifyErrMsg) {
-        setStatus(`Connected: ${deviceName} — polling (${notifyErrMsg})`);
+        setStatus(`Connected: ${deviceName} (polling)`);
       } else if (readErrMsg) {
-        setStatus(`Connected: ${deviceName} — waiting for notify (read: ${readErrMsg})`);
+        setStatus(`Connected: ${deviceName} — waiting for reading…`);
       }
 
-      // Polling fallback: serialized with gattBusyRef so two GATT operations can NEVER overlap
+      // Polling fallback: faster cadence (2.5s) if notifications didn't start, otherwise 3.5s safety net
+      const pollIntervalMs = notifyErrMsg ? 2500 : 3500;
       blePollRef.current = setInterval(async () => {
         if (!bleDeviceRef.current?.gatt?.connected) {
           if (blePollRef.current) {
@@ -869,7 +883,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         } finally {
           gattBusyRef.current = false;
         }
-      }, 3500);
+      }, pollIntervalMs);
 
       // Automatically catch up historic logs right after reconnecting if we already have prior cook data
       const prevSample = lastSampleRef.current;
@@ -2136,7 +2150,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         const startC = samples[0]?.coreC;
         const progressPct =
           latest && startC != null && targetC != null && targetC > startC
-            ? Math.max(0, Math.min(100, ((latest.coreC - startC) / (targetC - startC)) * 100))
+            ? Math.max(0, Math.min(100, Math.round(((latest.coreC - startC) / (targetC - startC)) * 100)))
             : null;
         return (
         <div
