@@ -405,11 +405,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (source !== 'stream') return;
     streamAbortRef.current = false;
     let seq = 0;
+    let firstFetch = true;
 
     const loop = async () => {
       while (!streamAbortRef.current) {
         try {
-          const res = await api.getCombustionLive({ since: seq, wait: 12 });
+          const res = await api.getCombustionLive({ since: seq, wait: firstFetch ? 0 : 12 });
+          firstFetch = false;
           if (streamAbortRef.current) break;
           seq = res.seq;
           setStreamProbes(
@@ -428,6 +430,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             if (!wanted && res.probes.length > 1) {
               setSelectedStreamProbeId(probe.probe_id);
             }
+            if (probe.readings.length > 0) {
+              const firstTsMs = probe.readings[0].timestamp_sec * 1000;
+              if (sessionStartRef.current == null || firstTsMs < sessionStartRef.current) {
+                sessionStartRef.current = firstTsMs;
+              }
+            }
             setSamples(
               probe.readings.map((r) => ({
                 timestampSec: r.timestamp_sec,
@@ -436,6 +444,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 ambientC: r.ambient_c,
                 targetC: r.target_c,
                 probeId: r.probe_id,
+                batteryOk: r.battery_ok ?? undefined,
                 prediction:
                   r.prediction_state || r.prediction_seconds != null || r.prediction_setpoint_c != null
                     ? {
@@ -483,7 +492,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const recordSample = (decoded: LiveProbeSample) => {
     if (sessionStartRef.current == null) {
-      sessionStartRef.current = decoded.timestampSec;
+      sessionStartRef.current = decoded.timestampSec * 1000;
     }
     const prevLast = lastSampleRef.current ?? samples[samples.length - 1] ?? null;
     const timeGap = Boolean(prevLast && decoded.timestampSec - prevLast.timestampSec >= 20);
