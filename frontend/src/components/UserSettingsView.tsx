@@ -13,6 +13,8 @@ import {
   useSectionOrder,
   type ToggleableSection,
 } from '../utils/sections';
+import { checkPwaManifestHealth, type PwaManifestHealth } from '../utils/pwa';
+import { isNativeAndroidBleAvailable } from '../utils/nativeBle';
 import {
   ArrowLeft,
   Moon,
@@ -66,6 +68,19 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(() => {
     return localStorage.getItem('manualWakeLock') === 'true';
   });
+  const [manifestHealth, setManifestHealth] = useState<PwaManifestHealth | null>(null);
+
+  useEffect(() => {
+    if (isNativeAndroidBleAvailable()) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)').matches) return;
+    let cancelled = false;
+    checkPwaManifestHealth().then((result) => {
+      if (!cancelled) setManifestHealth(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [savingPref, setSavingPref] = useState(false);
   const [pantryInput, setPantryInput] = useState(prefs.excluded_pantry || '');
   const [allergensInput, setAllergensInput] = useState(prefs.allergens || '');
@@ -549,6 +564,24 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             >
               <Download size={15} /> Install App
             </button>
+          </div>
+        )}
+
+        {manifestHealth && !manifestHealth.ok && (
+          <div
+            id="pwa-manifest-warning"
+            style={{
+              padding: '0.7rem 0.85rem',
+              borderRadius: 10,
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              fontSize: '0.82rem',
+              lineHeight: 1.45,
+              color: 'var(--text-primary)',
+            }}
+          >
+            <strong style={{ color: '#f59e0b' }}>PWA manifest blocked or invalid:</strong>{' '}
+            {manifestHealth.reason}
           </div>
         )}
 

@@ -85,3 +85,58 @@ export function updateAppBadge(count: number): void {
     nav.clearAppBadge().catch(() => {});
   }
 }
+
+export interface PwaManifestHealth {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Checks whether the web app manifest is present, fetchable, and valid JSON.
+ * Detects cases where ad blockers or HTTPS-filtering tools (e.g. AdGuard for Android)
+ * strip or interfere with `<link rel="manifest">` and break PWA installation / share targets.
+ */
+export async function checkPwaManifestHealth(): Promise<PwaManifestHealth> {
+  if (typeof document === 'undefined' || typeof fetch === 'undefined') {
+    return { ok: true };
+  }
+  const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  const href = link?.getAttribute('href')?.trim();
+  if (!href) {
+    return {
+      ok: false,
+      reason:
+        'The web app manifest tag is missing from the page. An ad blocker or HTTPS filter (such as AdGuard) may be modifying the HTML — try adding this domain to its exclusions.',
+    };
+  }
+  try {
+    const res = await fetch(href, { cache: 'no-store' });
+    if (!res.ok) {
+      return {
+        ok: false,
+        reason: `Could not load manifest.json (HTTP ${res.status}). Check your proxy or ad-blocker HTTPS filtering exclusions.`,
+      };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('json') && !contentType.includes('manifest')) {
+      return {
+        ok: false,
+        reason: `manifest.json returned unexpected content-type "${contentType}". An ad blocker or proxy may be intercepting it.`,
+      };
+    }
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || !data.name || !data.start_url || !Array.isArray(data.icons) || data.icons.length === 0) {
+      return {
+        ok: false,
+        reason: 'manifest.json is missing required PWA fields (name, start_url, or icons).',
+      };
+    }
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      reason:
+        'manifest.json was blocked or could not be parsed. If you use AdGuard or an ad blocker with HTTPS filtering, exclude this domain and reload.',
+    };
+  }
+}
