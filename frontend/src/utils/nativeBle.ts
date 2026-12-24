@@ -43,6 +43,9 @@ export interface NativeBleBridgeApi {
   vibrate?(durationMs: number): void;
   setVolumeNavEnabled?(enabled: boolean): void;
   printCurrentPage?(jobName: string): void;
+  printHtml?(html: string, jobName: string): void;
+  scheduleTimer?(timerId: string, label: string, durationSeconds: number): void;
+  cancelTimer?(timerId: string): void;
   setSystemBarTheme?(bgHex: string, isLight: boolean): void;
   canUseBiometric?(): boolean;
   isBiometricLockEnabled?(): boolean;
@@ -212,6 +215,38 @@ export function printNativeOrBrowser(jobName = 'RustRecipes'): void {
   }
   if (typeof window !== 'undefined' && typeof window.print === 'function') {
     window.print();
+  }
+}
+
+export function printNativeHtml(html: string, jobName = 'RustRecipes Report'): boolean {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.printHtml) return false;
+  try {
+    bridge.printHtml(html, jobName);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function scheduleNativeTimer(timerId: string, label: string, durationSeconds: number): boolean {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.scheduleTimer) return false;
+  try {
+    bridge.scheduleTimer(timerId, label, Math.max(1, Math.round(durationSeconds)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function cancelNativeTimer(timerId: string): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.cancelTimer) return;
+  try {
+    bridge.cancelTimer(timerId);
+  } catch {
+    // Older APK
   }
 }
 

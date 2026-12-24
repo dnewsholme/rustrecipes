@@ -32,8 +32,11 @@ import {
   removeSyncAction,
 } from './utils/offlineSync';
 import {
+  cancelNativeTimer,
   consumeNativeBackgroundSyncSnapshot,
+  isNativeAndroidBleAvailable,
   printNativeOrBrowser,
+  scheduleNativeTimer,
   syncNativeSystemBarTheme,
   triggerNativeCookAlarm,
   triggerNativeHaptic,
@@ -656,7 +659,9 @@ export const App: React.FC = () => {
           const next = t.remainingSeconds - 1;
           if (next === 0) {
             showTimerNotification(t.label);
-            triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
+            if (!isNativeAndroidBleAvailable()) {
+              triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
+            }
             triggerNativeHaptic(250);
             try {
               const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
@@ -678,29 +683,42 @@ export const App: React.FC = () => {
   const handleStartTimer = (label: string, minutes: number) => {
     requestTimerNotificationPermission();
     const secs = Math.max(1, Math.round(minutes * 60));
+    const timerId = Math.random().toString(36).substring(7);
     const newTimer: ActiveTimer = {
-      id: Math.random().toString(36).substring(7),
+      id: timerId,
       label,
       totalSeconds: secs,
       remainingSeconds: secs,
       isRunning: true,
     };
+    scheduleNativeTimer(timerId, label, secs);
     setTimers((prev) => [...prev, newTimer]);
   };
 
   const handleToggleTimer = (id: string) => {
     setTimers((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, isRunning: !t.isRunning } : t))
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const nextRunning = !t.isRunning;
+        if (nextRunning && t.remainingSeconds > 0) {
+          scheduleNativeTimer(t.id, t.label, t.remainingSeconds);
+        } else {
+          cancelNativeTimer(t.id);
+        }
+        return { ...t, isRunning: nextRunning };
+      })
     );
   };
 
   const handleResetTimer = (id: string) => {
+    cancelNativeTimer(id);
     setTimers((prev) =>
       prev.map((t) => (t.id === id ? { ...t, remainingSeconds: t.totalSeconds, isRunning: false } : t))
     );
   };
 
   const handleRemoveTimer = (id: string) => {
+    cancelNativeTimer(id);
     setTimers((prev) => prev.filter((t) => t.id !== id));
   };
 

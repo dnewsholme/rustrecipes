@@ -14,6 +14,7 @@ import { Line } from 'react-chartjs-2';
 import { Activity, Download, RotateCcw, TrendingUp, Upload, Clock, X, FileText, GitCompare } from 'lucide-react';
 import { resolveMediaUrl } from '../api';
 import type { CookLogEntry } from '../types';
+import { printNativeHtml } from '../utils/nativeBle';
 
 ChartJS.register(
   CategoryScale,
@@ -859,9 +860,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
     const fmtT = (c: number) =>
       tempUnit === 'f' ? `${((c * 9) / 5 + 32).toFixed(1)}°F` : `${c.toFixed(1)}°C`;
     const latest = cookLogs && cookLogs.length > 0 ? cookLogs[0] : null;
-    const win = window.open('', '_blank', 'width=860,height=680');
-    if (!win) return;
-    win.document.write(`<!doctype html><html><head><title>Cook Report - ${recipeTitle || 'Recipe'}</title>
+    const reportHtml = `<!doctype html><html><head><title>Cook Report - ${recipeTitle || 'Recipe'}</title>
       <style>
         body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;color:#111827;padding:0 1rem}
         h1{margin:0 0 .25rem} .sub{color:#6b7280;margin-bottom:1.25rem;font-size:.9rem}
@@ -883,7 +882,13 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
       <img src="${imgUrl}" alt="Combustion Chart" />
       ${latest ? `<div style="margin-top:1rem;padding:.75rem;border:1px solid #e5e7eb;border-radius:8px"><strong>Latest Cook Log</strong>${latest.rating ? ` · ${latest.rating}/5 ★` : ''}${latest.note ? `<p style="margin:.4rem 0 0">${latest.note.replace(/</g, '&lt;')}</p>` : ''}</div>` : ''}
       <div style="margin-top:1.25rem"><button onclick="window.print()" style="padding:.5rem 1rem;cursor:pointer">Print / Save PDF</button></div>
-      </body></html>`);
+      </body></html>`;
+    if (printNativeHtml(reportHtml, `Cook Report - ${recipeTitle || 'Recipe'}`)) {
+      return;
+    }
+    const win = window.open('', '_blank', 'width=860,height=680');
+    if (!win) return;
+    win.document.write(reportHtml);
     win.document.close();
   };
 
