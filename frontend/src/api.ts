@@ -185,6 +185,15 @@ export const api = {
     });
   },
 
+  async tokenLogin(
+    token: string
+  ): Promise<{ success: boolean; user?: { id: string; email: string; is_admin: boolean } }> {
+    return request('/auth/token-login', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
   async verifyMfa(
     totp_code: string
   ): Promise<{ success: boolean; redirect_to?: string | null; user?: { id: string; email: string; is_admin: boolean } }> {

@@ -91,6 +91,7 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/openapi.json", get(crate::openapi::openapi_json))
         .route("/auth/me", get(get_current_user_api))
         .route("/auth/login", post(api_login))
+        .route("/auth/token-login", post(api_token_login))
         .route("/auth/mfa/verify", post(api_mfa_verify))
         .route("/auth/logout", post(api_logout))
         .route(
@@ -2057,6 +2058,67 @@ pub async fn api_login(
         .build();
     let updated_jar = jar.add(cookie);
 
+    let is_admin = user.is_admin || admin_user_id().as_deref() == Some(&user.id);
+
+    Ok((
+        updated_jar,
+        Json(serde_json::json!({
+            "success": true,
+            "user": {
+                "id": user.id,
+                "email": user.email,
+                "is_admin": is_admin
+            }
+        })),
+    ))
+}
+
+/// Exchanges a valid Bearer user API token (e.g. from Android Biometric Sign-In)
+/// for a fresh web session cookie that survives prior logouts.
+pub async fn api_token_login(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    jar: PrivateCookieJar,
+) -> ApiResult<(PrivateCookieJar, Json<serde_json::Value>)> {
+    let raw_token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(ApiError::Unauthorized)?;
+
+    let user = storage::find_user_by_api_token(raw_token).ok_or(ApiError::Unauthorized)?;
+    let cookie_path = if state.app_base.is_empty() {
+        "/"
+    } else {
+        state.app_base
+    };
+    let ua = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let session_token = format!("sess_{}", uuid::Uuid::new_v4());
+    storage::create_user_session(&session_token, &user.id, "biometric", ua, ip);
+
+    let cookie = Cookie::build(("admin_session", session_token))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(crate::is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::days(30))
+        .build();
+    let updated_jar = jar.add(cookie);
     let is_admin = user.is_admin || admin_user_id().as_deref() == Some(&user.id);
 
     Ok((

@@ -124,14 +124,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
         if (res.message) setError(res.message);
         return;
       }
-      const authData = await api.getAuth();
-      if (authData.user) {
-        onLoginSuccess(authData.user);
+      if (!res.token) {
+        setError('No biometric token stored. Re-enable Biometric Sign-In in Security settings.');
+        return;
+      }
+      const loginRes = await api.tokenLogin(res.token);
+      if (loginRes.user) {
+        onLoginSuccess(loginRes.user);
         onClose();
         const base = getAppBase();
         window.history.pushState(null, '', base ? `${base}/` : '/');
       } else {
-        setError('Saved session has expired. Please sign in normally once to refresh Biometric Sign-In.');
+        setError('Saved biometric token is no longer valid. Re-enable Biometric Sign-In in Security settings.');
       }
     } catch (err: any) {
       setError(err.message || 'Biometric sign-in failed');

@@ -17,9 +17,11 @@ import { checkPwaManifestHealth, type PwaManifestHealth } from '../utils/pwa';
 import {
   getNativeBackgroundSyncInfo,
   getNativeBiometricState,
+  getNativeBiometricTokenId,
   isNativeAndroidBleAvailable,
   setNativeBackgroundSyncInterval,
   setNativeBiometricLock,
+  setNativeBiometricToken,
   triggerNativeBackgroundSync,
 } from '../utils/nativeBle';
 import {
@@ -1486,10 +1488,26 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 type="button"
                 id="android-biometric-toggle"
                 className={`btn btn-sm ${biometricState.enabled ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => {
+                onClick={async () => {
                   const next = !biometricState.enabled;
-                  if (setNativeBiometricLock(next)) {
-                    setBiometricState({ ...biometricState, enabled: next });
+                  if (next) {
+                    try {
+                      const created = await api.createApiToken('Android Biometric Sign-In');
+                      if (setNativeBiometricToken(created.token, created.id)) {
+                        setBiometricState({ ...biometricState, enabled: true, hasSavedLogin: true });
+                      } else {
+                        await api.deleteApiToken(created.id).catch(() => {});
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  } else {
+                    const existingId = getNativeBiometricTokenId();
+                    if (existingId) {
+                      await api.deleteApiToken(existingId).catch(() => {});
+                    }
+                    setNativeBiometricLock(false);
+                    setBiometricState({ ...biometricState, enabled: false, hasSavedLogin: false });
                   }
                 }}
               >

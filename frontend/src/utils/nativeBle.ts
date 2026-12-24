@@ -52,6 +52,8 @@ export interface NativeBleBridgeApi {
   setBiometricLockEnabled?(enabled: boolean): boolean;
   hasSavedBiometricLogin?(): boolean;
   promptBiometricLogin?(): void;
+  setBiometricToken?(token: string, tokenId: string): boolean;
+  getBiometricTokenId?(): string;
   getBackgroundSyncIntervalHours?(): number;
   setBackgroundSyncIntervalHours?(hours: number): void;
   getLastBackgroundSyncAt?(): number;
@@ -81,7 +83,7 @@ export type NativeBleEvent =
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
   | { type: 'uiAction'; action: 'markPulled' | 'muteAlarm' | string }
   | { type: 'volumeKey'; direction: 'up' | 'down' }
-  | { type: 'biometricLoginResult'; success: boolean; message?: string }
+  | { type: 'biometricLoginResult'; success: boolean; message?: string; token?: string }
   | { type: 'diag'; level: 'info' | 'warn' | 'error'; op: string; detail: string }
   | NativeSharedFileEvent
   | { type: 'error'; message: string };
@@ -262,7 +264,7 @@ export function getNativeBiometricState(): {
   enabled: boolean;
   hasSavedLogin: boolean;
 } {
-  const bridge = getNativeBleBridge();
+  const bridge = getRawNativeBridge();
   if (!bridge?.canUseBiometric || !bridge?.isBiometricLockEnabled) {
     return { supported: false, enabled: false, hasSavedLogin: false };
   }
@@ -277,8 +279,32 @@ export function getNativeBiometricState(): {
   }
 }
 
-export function promptNativeBiometricLogin(): Promise<{ success: boolean; message?: string }> {
-  const bridge = getNativeBleBridge();
+export function setNativeBiometricToken(token: string, tokenId: string): boolean {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.setBiometricToken) return false;
+  try {
+    return Boolean(bridge.setBiometricToken(token, tokenId));
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeBiometricTokenId(): string {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.getBiometricTokenId) return '';
+  try {
+    return bridge.getBiometricTokenId() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function promptNativeBiometricLogin(): Promise<{
+  success: boolean;
+  message?: string;
+  token?: string;
+}> {
+  const bridge = getRawNativeBridge();
   if (!bridge?.promptBiometricLogin) {
     return Promise.resolve({ success: false, message: 'Biometric sign-in is unavailable in this app version.' });
   }
@@ -287,7 +313,7 @@ export function promptNativeBiometricLogin(): Promise<{ success: boolean; messag
     window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
       if (ev.type === 'biometricLoginResult') {
         window.__rrNativeBleEvent = prev;
-        resolve({ success: ev.success, message: ev.message });
+        resolve({ success: ev.success, message: ev.message, token: ev.token });
         return;
       }
       prev?.(ev);

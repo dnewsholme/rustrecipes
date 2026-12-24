@@ -68,12 +68,12 @@ test('promptNativeBiometricLogin resolves and restores previous event handler', 
     isAvailable: () => true,
     promptBiometricLogin: () => {
       mockWindow.__rrNativeBleEvent({ type: 'diag', level: 'info', op: 'noop', detail: 'hi' });
-      mockWindow.__rrNativeBleEvent({ type: 'biometricLoginResult', success: true });
+      mockWindow.__rrNativeBleEvent({ type: 'biometricLoginResult', success: true, token: 'rr_tok_123' });
     },
   };
 
   const res = await promptNativeBiometricLogin();
-  assert.deepEqual(res, { success: true, message: undefined });
+  assert.deepEqual(res, { success: true, message: undefined, token: 'rr_tok_123' });
   assert.equal(forwarded.length, 1);
   assert.equal(mockWindow.__rrNativeBleEvent, prevHandler);
 });
