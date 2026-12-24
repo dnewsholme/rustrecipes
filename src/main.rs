@@ -1105,6 +1105,7 @@ async fn register_submit(
 #[derive(Deserialize, Default)]
 struct OAuthLinkQuery {
     link: Option<String>,
+    mobile: Option<String>,
 }
 
 async fn login_google(
@@ -1167,6 +1168,16 @@ async fn login_google(
             .same_site(SameSite::Lax)
             .build();
         updated_jar = updated_jar.add(link_cookie);
+    }
+    if query.mobile.as_deref() == Some("1") {
+        let mobile_cookie = Cookie::build(("rr_mobile_auth", "1"))
+            .path(cookie_path)
+            .http_only(true)
+            .secure(is_cookie_secure())
+            .same_site(SameSite::Lax)
+            .max_age(time::Duration::minutes(5))
+            .build();
+        updated_jar = updated_jar.add(mobile_cookie);
     }
     (updated_jar, Redirect::to(auth_url.as_str())).into_response()
 }
@@ -1511,7 +1522,29 @@ fn finish_sso_login_or_mfa(
         .same_site(SameSite::Lax)
         .max_age(time::Duration::days(30))
         .build();
+    let is_mobile_auth = jar.get("rr_mobile_auth").is_some_and(|c| c.value() == "1");
+    let jar = jar.remove(Cookie::build("rr_mobile_auth").path(cookie_path).build());
     let updated_jar = jar.add(cookie);
+    if is_mobile_auth {
+        let probe_resp = (updated_jar.clone(), ()).into_response();
+        let set_cookie = probe_resp
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with("admin_session="))
+            .unwrap_or("")
+            .to_string();
+        if !set_cookie.is_empty() {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(set_cookie.as_bytes()).collect();
+            return (
+                updated_jar,
+                Redirect::to(&format!("rustrecipes://auth/callback?set_cookie={encoded}")),
+            )
+                .into_response();
+        }
+    }
     let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
     let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
     (updated_jar, Redirect::to(&target)).into_response()
@@ -1617,6 +1650,16 @@ async fn login_oidc(
             .same_site(SameSite::Lax)
             .build();
         updated_jar = updated_jar.add(link_cookie);
+    }
+    if query.mobile.as_deref() == Some("1") {
+        let mobile_cookie = Cookie::build(("rr_mobile_auth", "1"))
+            .path(cookie_path)
+            .http_only(true)
+            .secure(is_cookie_secure())
+            .same_site(SameSite::Lax)
+            .max_age(time::Duration::minutes(5))
+            .build();
+        updated_jar = updated_jar.add(mobile_cookie);
     }
     (updated_jar, Redirect::to(auth_url.as_str())).into_response()
 }
