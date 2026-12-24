@@ -53,3 +53,33 @@ test('hydrates running, paused, and drops expired timers across page reload', ()
     endAtMs: null,
   });
 });
+
+function hydrateHeaderTimer(raw: string | null, now: number) {
+  if (!raw) return { remaining: 0, running: false, endAtMs: null, alarm: false };
+  const p = JSON.parse(raw);
+  const running = Boolean(p?.running);
+  const endAtMs = typeof p?.endAtMs === 'number' ? p.endAtMs : null;
+  if (running && endAtMs != null) {
+    const rem = Math.max(0, Math.ceil((endAtMs - now) / 1000));
+    if (rem === 0) return { remaining: 0, running: false, endAtMs: null, alarm: true };
+    return { remaining: rem, running: true, endAtMs, alarm: false };
+  }
+  return {
+    remaining: Math.max(0, Number(p?.remaining) || 0),
+    running: false,
+    endAtMs: null,
+    alarm: Boolean(p?.alarm),
+  };
+}
+
+test('hydrates Header Cooking Timer across reload and marks expired running timer as alarm', () => {
+  const now = 5_000_000;
+  assert.deepEqual(
+    hydrateHeaderTimer(JSON.stringify({ remaining: 300, running: true, endAtMs: now + 119_100, alarm: false }), now),
+    { remaining: 120, running: true, endAtMs: now + 119_100, alarm: false }
+  );
+  assert.deepEqual(
+    hydrateHeaderTimer(JSON.stringify({ remaining: 60, running: true, endAtMs: now - 1000, alarm: false }), now),
+    { remaining: 0, running: false, endAtMs: null, alarm: true }
+  );
+});

@@ -28,6 +28,15 @@ import {
 } from 'lucide-react';
 import type { AuthState } from '../types';
 import { getAppBase, resolveMediaUrl } from '../api';
+import { requestTimerNotificationPermission, showTimerNotification } from '../utils/pwa';
+import {
+  cancelNativeTimer,
+  getRawNativeBridge,
+  muteNativeCookAlarm,
+  scheduleNativeTimer,
+  triggerNativeCookAlarm,
+  triggerNativeHaptic,
+} from '../utils/nativeBle';
 
 import type { ThemeId } from '../utils/theme';
 interface HeaderProps {
@@ -90,11 +99,59 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  // Quick timer state
+  // Quick timer state (persisted in localStorage with endAtMs + synced to native Android AlarmManager)
+  const HEADER_TIMER_KEY = 'rustrecipes_header_timer_v1';
+  const HEADER_TIMER_NATIVE_ID = 'header_cooking_timer';
+  const initialHeaderTimer = (() => {
+    try {
+      const raw = localStorage.getItem(HEADER_TIMER_KEY);
+      if (!raw) return { remaining: 0, running: false, endAtMs: null as number | null, alarm: false };
+      const p = JSON.parse(raw);
+      const running = Boolean(p?.running);
+      const endAtMs = typeof p?.endAtMs === 'number' ? p.endAtMs : null;
+      if (running && endAtMs != null) {
+        const rem = Math.max(0, Math.ceil((endAtMs - Date.now()) / 1000));
+        if (rem === 0) {
+          return { remaining: 0, running: false, endAtMs: null, alarm: true };
+        }
+        return { remaining: rem, running: true, endAtMs, alarm: false };
+      }
+      return {
+        remaining: Math.max(0, Number(p?.remaining) || 0),
+        running: false,
+        endAtMs: null,
+        alarm: Boolean(p?.alarm),
+      };
+    } catch {
+      return { remaining: 0, running: false, endAtMs: null as number | null, alarm: false };
+    }
+  })();
+
   const [timerInputS, setTimerInputS] = useState('');
-  const [timerRemaining, setTimerRemaining] = useState(0);
-  const [timerRunning, setTimerRunning] = useState(false);
-  const [timerAlarm, setTimerAlarm] = useState(false);
+  const [timerRemaining, setTimerRemaining] = useState(initialHeaderTimer.remaining);
+  const [timerRunning, setTimerRunning] = useState(initialHeaderTimer.running);
+  const [timerEndAtMs, setTimerEndAtMs] = useState<number | null>(initialHeaderTimer.endAtMs);
+  const [timerAlarm, setTimerAlarm] = useState(initialHeaderTimer.alarm);
+
+  useEffect(() => {
+    try {
+      if (!timerRunning && timerRemaining === 0 && !timerAlarm) {
+        localStorage.removeItem(HEADER_TIMER_KEY);
+      } else {
+        localStorage.setItem(
+          HEADER_TIMER_KEY,
+          JSON.stringify({
+            remaining: timerRemaining,
+            running: timerRunning,
+            endAtMs: timerEndAtMs,
+            alarm: timerAlarm,
+          })
+        );
+      }
+    } catch {
+      // ignore quota errors
+    }
+  }, [timerRemaining, timerRunning, timerEndAtMs, timerAlarm]);
 
   const profileRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -236,25 +293,62 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, [wakeLockActive, timerRunning]);
 
-  // Timer countdown
-  useEffect(() => {
-    let interval: any = null;
-    if (timerRunning && timerRemaining > 0) {
-      interval = setInterval(() => {
-        setTimerRemaining((prev) => {
-          if (prev <= 1) {
-            setTimerRunning(false);
-            setTimerAlarm(true);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+  const fireHeaderTimerAlert = () => {
+    showTimerNotification('Cooking Timer');
+    if (!getRawNativeBridge()?.scheduleTimer) {
+      triggerNativeCookAlarm('Timer Finished', 'Cooking Timer is done!');
     }
-    return () => {
-      if (interval) clearInterval(interval);
+    triggerNativeHaptic(250);
+    if (localStorage.getItem('timer_sound_enabled') !== 'false') {
+      try {
+        const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(800, ctx.currentTime);
+        osc.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.8);
+      } catch {}
+    }
+  };
+
+  const stopHeaderTimerAlarm = () => {
+    setTimerAlarm(false);
+    setTimerRemaining(0);
+    setTimerRunning(false);
+    setTimerEndAtMs(null);
+    cancelNativeTimer(HEADER_TIMER_NATIVE_ID);
+    muteNativeCookAlarm();
+  };
+
+  // Timer countdown (anchored to timerEndAtMs so page reloads & backgrounding stay exact)
+  useEffect(() => {
+    if (!timerRunning) return;
+    const tick = () => {
+      const next =
+        timerEndAtMs != null
+          ? Math.max(0, Math.ceil((timerEndAtMs - Date.now()) / 1000))
+          : Math.max(0, timerRemaining - 1);
+      if (next <= 0) {
+        setTimerRemaining(0);
+        setTimerRunning(false);
+        setTimerEndAtMs(null);
+        setTimerAlarm(true);
+        fireHeaderTimerAlert();
+      } else {
+        setTimerRemaining(next);
+      }
     };
-  }, [timerRunning, timerRemaining]);
+    const interval = setInterval(tick, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [timerRunning, timerEndAtMs]);
 
   const formatTimerDisplay = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
@@ -263,32 +357,54 @@ export const Header: React.FC<HeaderProps> = ({
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  const startHeaderTimerWithSeconds = (secs: number) => {
+    if (secs <= 0) return;
+    requestTimerNotificationPermission();
+    const endAt = Date.now() + secs * 1000;
+    setTimerAlarm(false);
+    setTimerRemaining(secs);
+    setTimerEndAtMs(endAt);
+    setTimerRunning(true);
+    scheduleNativeTimer(HEADER_TIMER_NATIVE_ID, 'Cooking Timer', secs);
+  };
+
+  const handleTimerReset = () => {
+    setTimerAlarm(false);
+    setTimerRunning(false);
+    setTimerRemaining(0);
+    setTimerEndAtMs(null);
+    cancelNativeTimer(HEADER_TIMER_NATIVE_ID);
+    muteNativeCookAlarm();
+  };
+
   const handleTimerStartPause = () => {
     if (timerAlarm) {
-      setTimerAlarm(false);
-      setTimerRemaining(0);
-      setTimerRunning(false);
+      stopHeaderTimerAlarm();
       return;
     }
     if (timerRunning) {
+      const rem =
+        timerEndAtMs != null
+          ? Math.max(0, Math.ceil((timerEndAtMs - Date.now()) / 1000))
+          : timerRemaining;
+      setTimerRemaining(rem);
       setTimerRunning(false);
+      setTimerEndAtMs(null);
+      cancelNativeTimer(HEADER_TIMER_NATIVE_ID);
     } else {
       if (timerRemaining === 0) {
         const secs = parseInt(timerInputS, 10) || 0;
         if (secs > 0) {
-          setTimerRemaining(secs);
-          setTimerRunning(true);
+          startHeaderTimerWithSeconds(secs);
         }
       } else {
-        setTimerRunning(true);
+        startHeaderTimerWithSeconds(timerRemaining);
       }
     }
   };
 
   const handleStartSuggestion = (seconds: number) => {
-    setTimerAlarm(false);
-    setTimerRemaining(seconds);
-    setTimerRunning(true);
+    startHeaderTimerWithSeconds(seconds);
   };
 
   // Close menus when clicking outside
@@ -552,9 +668,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={() => {
                 if (timerAlarm) {
-                  setTimerAlarm(false);
-                  setTimerRemaining(0);
-                  setTimerRunning(false);
+                  stopHeaderTimerAlarm();
                 } else {
                   setTimerOpen((prev) => {
                     const next = !prev;
@@ -628,9 +742,7 @@ export const Header: React.FC<HeaderProps> = ({
                 id="settings-dropdown-btn"
                 onClick={() => {
                   if (timerAlarm) {
-                    setTimerAlarm(false);
-                    setTimerRemaining(0);
-                    setTimerRunning(false);
+                    stopHeaderTimerAlarm();
                   } else {
                     setSettingsDropdownOpen((prev) => !prev);
                   }
@@ -687,9 +799,7 @@ export const Header: React.FC<HeaderProps> = ({
                     type="button"
                     onClick={() => {
                       if (timerAlarm) {
-                        setTimerAlarm(false);
-                        setTimerRemaining(0);
-                        setTimerRunning(false);
+                        stopHeaderTimerAlarm();
                       } else {
                         setTimerOpen((prev) => !prev);
                       }
@@ -791,6 +901,17 @@ export const Header: React.FC<HeaderProps> = ({
                     >
                       {timerAlarm ? 'Stop Alarm' : timerRunning ? 'Pause' : 'Start'}
                     </button>
+                    {(timerRemaining > 0 || timerRunning) && !timerAlarm && (
+                      <button
+                        id="timer-reset-btn"
+                        type="button"
+                        onClick={handleTimerReset}
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '0.4rem 0.6rem' }}
+                      >
+                        Reset
+                      </button>
+                    )}
                   </div>
 
                   {/* Suggestions */}

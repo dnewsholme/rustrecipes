@@ -40,6 +40,7 @@ export interface NativeBleBridgeApi {
   setKeepScreenOn?(enabled: boolean): void;
   requestBatteryOptimizationExemption?(): void;
   triggerCookAlarm?(title: string, message: string): void;
+  muteCookAlarm?(): void;
   vibrate?(durationMs: number): void;
   setVolumeNavEnabled?(enabled: boolean): void;
   printCurrentPage?(jobName: string): void;
@@ -156,10 +157,20 @@ export function requestNativeBatteryExemption(): void {
 }
 
 export function triggerNativeCookAlarm(title: string, message: string): void {
-  const bridge = getNativeBleBridge();
+  const bridge = getRawNativeBridge();
   if (!bridge?.triggerCookAlarm) return;
   try {
     bridge.triggerCookAlarm(title, message);
+  } catch {
+    // Older APK
+  }
+}
+
+export function muteNativeCookAlarm(): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.muteCookAlarm) return;
+  try {
+    bridge.muteCookAlarm();
   } catch {
     // Older APK
   }

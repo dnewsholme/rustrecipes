@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
     routing::{delete, get, post},
 };
-use axum_extra::extract::cookie::{Cookie, Key, PrivateCookieJar, SameSite};
+use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
 
@@ -460,32 +460,54 @@ impl FromRequestParts<AppState> for MaybeUser {
         }
 
         // 2. Session cookie.
-        let jar = match PrivateCookieJar::<Key>::from_request_parts(parts, state).await {
-            Ok(jar) => jar,
-            Err(never) => match never {},
-        };
-        let raw = match jar.get("admin_session") {
-            Some(c) if !c.value().is_empty() => c.value().to_string(),
-            _ => return Ok(MaybeUser(None)),
-        };
+        // Note: A client may carry a stale `admin_session` cookie on a broader path (e.g. `Path=/`
+        // alongside `Path=/recipes`), which in CookieJar::from_headers overwrites the earlier
+        // more-specific cookie. Collect all `admin_session` candidate values (preserving RFC 6265
+        // most-specific-first order) and accept the first valid unrevoked session.
+        let mut candidate_tokens: Vec<String> = Vec::new();
+        for header_val in parts.headers.get_all(header::COOKIE) {
+            if let Ok(header_str) = header_val.to_str() {
+                for piece in header_str.split(';') {
+                    let trimmed = piece.trim();
+                    if trimmed.starts_with("admin_session=") {
+                        let mut single_headers = axum::http::HeaderMap::new();
+                        if let Ok(hv) = axum::http::HeaderValue::from_str(trimmed) {
+                            single_headers.insert(header::COOKIE, hv);
+                            let single_jar =
+                                PrivateCookieJar::from_headers(&single_headers, state.key.clone());
+                            if let Some(c) = single_jar.get("admin_session") {
+                                let v = c.value().to_string();
+                                if !v.is_empty() && !candidate_tokens.contains(&v) {
+                                    candidate_tokens.push(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if candidate_tokens.is_empty() {
+            return Ok(MaybeUser(None));
+        }
 
         let admin_id = blocking(admin_user_id).await?;
-        let id = if raw == "true" {
-            // Legacy admin session cookie
-            match admin_id.clone() {
-                Some(id) => id,
-                None => return Ok(MaybeUser(None)),
-            }
-        } else {
-            let resolved = blocking({
+        let mut resolved_uid: Option<String> = None;
+        for raw in candidate_tokens {
+            if raw == "true" {
+                if let Some(ref aid) = admin_id {
+                    resolved_uid = Some(aid.clone());
+                    break;
+                }
+            } else {
                 let tok = raw.clone();
-                move || storage::resolve_session_user_id(&tok)
-            })
-            .await?;
-            match resolved {
-                Some(uid) => uid,
-                None => return Ok(MaybeUser(None)),
+                if let Some(uid) = blocking(move || storage::resolve_session_user_id(&tok)).await? {
+                    resolved_uid = Some(uid);
+                    break;
+                }
             }
+        }
+        let Some(id) = resolved_uid else {
+            return Ok(MaybeUser(None));
         };
         let is_admin = admin_id.as_deref() == Some(id.as_str())
             || blocking({
@@ -5770,7 +5792,59 @@ mod tests {
         let response = app.clone().oneshot(req).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
-        // 4. Logout
+        // 4. Duplicate stale admin_session cookie (e.g. stray Path=/ alongside Path=/recipes)
+        //    must NOT shadow a valid session cookie.
+        let (_, raw_api_tok) =
+            storage::create_user_api_token("auth-test-user", "Biometric Test").unwrap();
+        let tok_login_req = Request::builder()
+            .method("POST")
+            .uri("/auth/token-login")
+            .header("Authorization", format!("Bearer {raw_api_tok}"))
+            .body(Body::empty())
+            .unwrap();
+        let tok_login_res = app.clone().oneshot(tok_login_req).await.unwrap();
+        assert_eq!(tok_login_res.status(), StatusCode::OK);
+        let valid_cookie = tok_login_res
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with("admin_session="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Build a second encrypted cookie pointing to a non-existent/revoked session token
+        let jar_stale = PrivateCookieJar::new(state.key.clone()).add(
+            axum_extra::extract::cookie::Cookie::new("admin_session", "sess_revoked_deadbeef"),
+        );
+        let stale_resp = (jar_stale, ()).into_response();
+        let stale_cookie = stale_resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with("admin_session="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let dup_me_req = Request::builder()
+            .method("GET")
+            .uri("/auth/me")
+            .header("Cookie", format!("{valid_cookie}; {stale_cookie}"))
+            .body(Body::empty())
+            .unwrap();
+        let dup_me_res = app.clone().oneshot(dup_me_req).await.unwrap();
+        assert_eq!(dup_me_res.status(), StatusCode::OK);
+        let dup_me_val = json_body(dup_me_res).await;
+        assert_eq!(dup_me_val["user"]["id"], "auth-test-user");
+
+        // 5. Logout
         let req = Request::builder()
             .method("POST")
             .uri("/auth/logout")
