@@ -711,7 +711,7 @@ export const Header: React.FC<HeaderProps> = ({
                     const next = !prev;
                     if (next && sidebarTimerRef.current) {
                       const r = sidebarTimerRef.current.getBoundingClientRect();
-                      const panelHeight = 310;
+                      const panelHeight = 410;
                       const top = Math.max(12, Math.min(r.top, window.innerHeight - panelHeight - 12));
                       setTimerAnchor({ top, left: r.right + 12 });
                     }
@@ -891,6 +891,8 @@ export const Header: React.FC<HeaderProps> = ({
                       : { top: '4.25rem', right: '1rem' }),
                     minWidth: '260px',
                     width: 'min(320px, calc(100vw - 2rem))',
+                    maxHeight: 'calc(100vh - 24px)',
+                    overflowY: 'auto',
                     padding: '1.15rem',
                     borderRadius: 'var(--radius-md)',
                     boxShadow: 'var(--shadow-lg)',
