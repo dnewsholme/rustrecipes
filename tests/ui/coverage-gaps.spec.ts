@@ -22,7 +22,7 @@ test.describe('Additional UI Coverage', () => {
       await timerBtn.click();
 
       // Timer overlay should format >= 1h as H:MM:SS (e.g., 2:30:00 or 2:29:59)
-      await expect(page.getByText(/2:(?:30:00|29:5\d)/)).toBeVisible();
+      await expect(page.locator('.timer-pill').getByText(/2:(?:30:00|29:5\d)/)).toBeVisible();
     } finally {
       await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
     }

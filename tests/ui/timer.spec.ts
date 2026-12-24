@@ -120,6 +120,12 @@ test.describe('Cooking Timer', () => {
     // Clicking Cancel removes the timer from both the pill and header timer
     await popover.getByRole('button', { name: 'Cancel' }).click();
     await expect(pill).toHaveCount(0);
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#timer-toggle-btn');
+    } else {
+      await page.click('#sidebar-timer-btn');
+    }
     await expect(page.locator('#timer-display')).toHaveText('00:00:00');
   });
 });
