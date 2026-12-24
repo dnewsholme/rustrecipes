@@ -595,17 +595,23 @@ pub fn parse_recipe_steps(markdown: &str) -> Vec<crate::models::RecipeStep> {
     let mut steps = Vec::new();
     let mut step_num = 1;
     let mut current_section: Option<String> = None;
-    let step_num_re = regex::Regex::new(r"^(?:(?i:step)\s+)?\d+[\.:\)]\s*").ok();
+    let normalized_eol = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let step_num_re = regex::Regex::new(
+        r"^(?:\*{1,2}|_{1,2})?(?:(?i:step)\s+\d+(?:\s*[\.:\)])?|\d+[\.:\)])(?:\*{1,2}|_{1,2})?\s*",
+    )
+    .ok();
 
     // Ensure markdown heading lines (e.g. "## Marinade", "### Dough") are separated into their own blocks
     // even when written without blank lines before or after them.
-    let re_heading_line = regex::Regex::new(r"(?m)^[ \t]*(#{1,6}[ \t]+[^\r\n]+)\r?$").unwrap();
-    let with_headings_isolated = re_heading_line.replace_all(markdown, "\n\n$1\n\n");
+    let re_heading_line = regex::Regex::new(r"(?m)^[ \t]*(#{1,6}[ \t]+[^\n]+)$").unwrap();
+    let with_headings_isolated = re_heading_line.replace_all(&normalized_eol, "\n\n$1\n\n");
 
-    // Ensure steps with numbers (e.g. "1. Mix\n2. Rest") or bullets have paragraph breaks so they parse properly
-    // even without double line breaks.
-    let re_single_break =
-        regex::Regex::new(r"([^\n])\r?\n(\s*(?:(?:(?i:step)\s+)?\d+[\.:\)]|[-\*]\s+))").unwrap();
+    // Ensure steps with numbers (e.g. "1. Mix\n2. Rest"), bold/plain "Step N", or bullets have paragraph breaks
+    // so they parse properly even without double line breaks.
+    let re_single_break = regex::Regex::new(
+        r"([^\n])\n(\s*(?:(?:\*{1,2}|_{1,2})?(?:(?i:step)\s+\d+|\d+[\.:\)])|[-\*]\s+))",
+    )
+    .unwrap();
     let normalized = re_single_break.replace_all(&with_headings_isolated, "$1\n\n$2");
 
     for block in normalized.split("\n\n") {
@@ -732,6 +738,22 @@ mod tests {
         assert_eq!(stage_steps[3].section.as_deref(), Some("Dough"));
         assert_eq!(stage_steps[3].step_number, 2);
         assert_eq!(stage_steps[3].instruction, "Knead for 10 minutes.");
+    }
+
+    #[test]
+    fn test_parse_recipe_steps_crlf_and_bold_step_headers() {
+        let md = "**Step 1**\r\nSlice the aubergine lengthways.\r\n\r\n**Step 2**\r\nPreheat the oven to 190°C.\r\n\r\n**Step 3**\r\nFinely dice the onion, garlic and chilli.";
+        let steps = parse_recipe_steps(md);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].step_number, 1);
+        assert_eq!(steps[0].instruction, "Slice the aubergine lengthways.");
+        assert_eq!(steps[1].step_number, 2);
+        assert_eq!(steps[1].instruction, "Preheat the oven to 190°C.");
+        assert_eq!(steps[2].step_number, 3);
+        assert_eq!(
+            steps[2].instruction,
+            "Finely dice the onion, garlic and chilli."
+        );
     }
 
     #[test]

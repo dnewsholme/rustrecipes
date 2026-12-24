@@ -597,6 +597,40 @@ pub fn db_init(
     let _ = conn.execute("ALTER TABLE recipe_steps ADD COLUMN section TEXT", []);
     let _ = conn.execute("ALTER TABLE recipes ADD COLUMN nutrition_json TEXT", []);
 
+    // Repair any existing recipes whose CRLF / "**Step N**" markdown previously collapsed into <= 1 step
+    if let Ok(mut repair_stmt) = conn.prepare(
+        "SELECT r.id, r.markdown
+         FROM recipes r
+         WHERE r.markdown IS NOT NULL
+           AND TRIM(r.markdown) != ''
+           AND (SELECT COUNT(*) FROM recipe_steps s WHERE s.recipe_id = r.id) <= 1",
+    ) && let Ok(rows) = repair_stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) {
+        let candidates: Vec<(String, String)> = rows.flatten().collect();
+        for (recipe_id, markdown) in candidates {
+            let reparsed = crate::conversions::parse_recipe_steps(&markdown);
+            if reparsed.len() > 1 {
+                let _ = conn.execute(
+                    "DELETE FROM recipe_steps WHERE recipe_id = ?1",
+                    [&recipe_id],
+                );
+                for step in reparsed {
+                    let _ = conn.execute(
+                        "INSERT INTO recipe_steps (recipe_id, step_number, instruction, section)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![
+                            &recipe_id,
+                            step.step_number,
+                            &step.instruction,
+                            &step.section
+                        ],
+                    );
+                }
+            }
+        }
+    }
+
     // #12 Recipe version history
     conn.execute(
         "CREATE TABLE IF NOT EXISTS recipe_versions (
@@ -1438,7 +1472,14 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
             })
         }) {
             let steps: Vec<crate::models::RecipeStep> = step_rows.flatten().collect();
-            if !steps.is_empty() {
+            if steps.len() <= 1 && !recipe.markdown.trim().is_empty() {
+                let reparsed = crate::conversions::parse_recipe_steps(&recipe.markdown);
+                if reparsed.len() > 1 {
+                    recipe.steps = reparsed;
+                } else if !steps.is_empty() {
+                    recipe.steps = steps;
+                }
+            } else if !steps.is_empty() {
                 recipe.steps = steps;
             }
         }
@@ -7451,6 +7492,48 @@ mod tests {
 
         delete_recipe(test_id).unwrap();
         assert!(read_recipe(test_id).is_none());
+    }
+
+    #[test]
+    fn test_crlf_bold_step_recipe_reads_multiple_steps() {
+        let _ = std::fs::create_dir_all("data");
+        db_init(
+            "$2b$12$xeIhvWgV.yZ2FMHbwZL39.WZSDZWSKIokohV5S7aIwR.spHXuW72G",
+            "admin@example.com",
+        )
+        .unwrap();
+        let slug = "test-crlf-bold-steps-check";
+        let admin_id = find_user_by_email("admin@example.com").unwrap().id;
+        let recipe = Recipe {
+            id: slug.to_string(),
+            title: "CRLF Bold Steps".to_string(),
+            description: None,
+            image: None,
+            source_url: None,
+            tags: vec![],
+            servings: None,
+            prep_time: None,
+            cook_time: None,
+            ingredients: vec!["1 Aubergine".to_string()],
+            structured_ingredients: vec![],
+            steps: vec![],
+            markdown: "**Step 1**\r\nPrep the veggies.\r\n\r\n**Step 2**\r\nRoast for 20 minutes.\r\n\r\n**Step 3**\r\nServe hot.".to_string(),
+            combustion_csv: None,
+            video_url: None,
+            favorite: false,
+            owner_id: admin_id,
+            owner_email: Some("admin@example.com".to_string()),
+            html: None,
+            is_public: false,
+            nutrition: None,
+        };
+        save_recipe(&recipe).unwrap();
+        let loaded = read_recipe(slug).expect("recipe should load");
+        assert_eq!(loaded.steps.len(), 3);
+        assert_eq!(loaded.steps[0].instruction, "Prep the veggies.");
+        assert_eq!(loaded.steps[1].instruction, "Roast for 20 minutes.");
+        assert_eq!(loaded.steps[2].instruction, "Serve hot.");
+        let _ = delete_recipe(slug);
     }
 
     #[test]

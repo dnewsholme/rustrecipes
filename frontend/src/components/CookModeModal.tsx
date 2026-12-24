@@ -27,6 +27,9 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [readAloud, setReadAloud] = useState(false);
   const [showProbePanel, setShowProbePanel] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'steps' | 'ingredients'>('steps');
+  const touchStartX = useRef<number | null>(null);
+  const touchStartY = useRef<number | null>(null);
   const [nativeVoice] = useState(() => isNativeVoiceAvailable());
   const [voiceSupported] = useState(
     () =>
@@ -256,16 +259,22 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
       }}
     >
       {/* Top Bar */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingBottom: '1rem',
-        borderBottom: '1px solid var(--border)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.25rem' }}>
+      <div
+        className="cook-mode-header"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          paddingBottom: '0.75rem',
+          borderBottom: '1px solid var(--border)',
+          flexWrap: 'wrap',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', minWidth: 0 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.2rem' }}>
               <span className="badge badge-accent">COOK MODE</span>
               {scale !== 1 && (
                 <span className="badge" style={{ background: 'rgba(99, 102, 241, 0.14)', color: '#818cf8' }}>
@@ -273,10 +282,11 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
                 </span>
               )}
             </div>
-            <h2 style={{ fontSize: '1.4rem', fontWeight: 800 }}>{recipe.title}</h2>
+            <h2 style={{ fontSize: '1.25rem', fontWeight: 800, overflowWrap: 'anywhere' }}>{recipe.title}</h2>
           </div>
           <div
             id="wake-lock-status-text"
+            className="cook-mode-wake-badge"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -328,9 +338,57 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
           </button>
         </div>
 
-        <button onClick={onClose} className="btn btn-secondary btn-sm" style={{ padding: '0.5rem 1rem' }}>
+        <button onClick={onClose} className="btn btn-secondary btn-sm" style={{ padding: '0.45rem 0.85rem' }}>
           <X size={18} />
           <span>Exit</span>
+        </button>
+      </div>
+
+      {/* Step progress bar */}
+      <div
+        aria-hidden="true"
+        style={{
+          height: 3,
+          width: '100%',
+          background: 'var(--border)',
+          borderRadius: 999,
+          overflow: 'hidden',
+          flexShrink: 0,
+        }}
+      >
+        <div
+          style={{
+            height: '100%',
+            width: `${Math.round(((currentStepIdx + 1) / Math.max(1, steps.length)) * 100)}%`,
+            background: 'var(--accent)',
+            transition: 'width 0.2s ease',
+          }}
+        />
+      </div>
+
+      {/* Mobile-only segmented tab switcher */}
+      <div className="cook-mode-mobile-tabs" role="tablist" aria-label="Cook mode sections">
+        <button
+          id="cook-tab-steps"
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'steps'}
+          onClick={() => setMobileTab('steps')}
+          className={`btn btn-sm ${mobileTab === 'steps' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ justifyContent: 'center', fontWeight: 700, minHeight: 38 }}
+        >
+          Steps ({currentStepIdx + 1}/{steps.length})
+        </button>
+        <button
+          id="cook-tab-ingredients"
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'ingredients'}
+          onClick={() => setMobileTab('ingredients')}
+          className={`btn btn-sm ${mobileTab === 'ingredients' ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ justifyContent: 'center', fontWeight: 700, minHeight: 38 }}
+        >
+          Ingredients ({checkedIngredients.size}/{recipe.ingredients.filter((i) => !isIngredientHeader(i)).length})
         </button>
       </div>
 
@@ -350,7 +408,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
       {/* Main Grid: Left = Ingredients Checklist, Right = Step Runner */}
       <div className="cook-mode-grid">
         {/* Left: Ingredients Checklist */}
-        <div className="card cook-mode-ingredients">
+        <div className={`card cook-mode-ingredients ${mobileTab !== 'ingredients' ? 'cook-mode-tab-hidden' : ''}`}>
           <h3 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: '1rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.5rem' }}>
             Ingredients ({recipe.ingredients.length})
           </h3>
@@ -410,9 +468,30 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
         </div>
 
         {/* Right: Step Progression */}
-        <div className="cook-mode-steps-col">
-          {/* Step Cards List */}
-          <div id="cook-steps-list" className="card cook-mode-steps-card">
+        <div className={`cook-mode-steps-col ${mobileTab !== 'steps' ? 'cook-mode-tab-hidden' : ''}`}>
+          {/* Step Cards List (swipe left/right on touch screens) */}
+          <div
+            id="cook-steps-list"
+            className="card cook-mode-steps-card"
+            onTouchStart={(e) => {
+              touchStartX.current = e.touches[0]?.clientX ?? null;
+              touchStartY.current = e.touches[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (touchStartX.current == null || touchStartY.current == null) return;
+              const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+              const dy = (e.changedTouches[0]?.clientY ?? touchStartY.current) - touchStartY.current;
+              touchStartX.current = null;
+              touchStartY.current = null;
+              if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
+                if (dx < 0) {
+                  setCurrentStepIdx((i) => Math.min(steps.length - 1, i + 1));
+                } else {
+                  setCurrentStepIdx((i) => Math.max(0, i - 1));
+                }
+              }
+            }}
+          >
             {steps.map((st, idx) => {
               if (idx !== currentStepIdx && steps.length > 1) return null;
               const isStepDone = completedSteps.has(idx);
@@ -493,7 +572,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
           </div>
 
           {/* Navigation Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap', marginTop: '1.25rem' }}>
+          <div className="cook-mode-nav" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap', marginTop: '1.25rem' }}>
             <button
               onClick={() => setCurrentStepIdx((i) => Math.max(0, i - 1))}
               disabled={currentStepIdx === 0}
