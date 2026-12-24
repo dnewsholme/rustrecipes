@@ -49,8 +49,12 @@ import {
   connectNativeBleProbe,
   getNativeBleBridge,
   isNativeAndroidBleAvailable,
+  requestNativeBatteryExemption,
+  sendNativeUartCommand,
+  setNativeKeepScreenOn,
   startNativeMeatNetScan,
   stopNativeLiveCook,
+  triggerNativeCookAlarm,
   updateNativeLiveCook,
 } from '../utils/nativeBle';
 import { extractCombustionMetricsFromCsv } from './CombustionChart';
@@ -282,7 +286,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (!latest || targetC == null || alertFired) return;
     if (latest.coreC >= targetC) {
       setAlertFired(true);
-      showTimerNotification(`Probe reached ${formatTemp(latest.coreC, tempUnit)}`);
+      const alertText = `Probe reached ${formatTemp(latest.coreC, tempUnit)}`;
+      showTimerNotification(alertText);
+      triggerNativeCookAlarm('Target Temp Reached', alertText);
       try {
         const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
         const osc = ctx.createOscillator();
@@ -317,6 +323,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       nativeBleDisconnectRef.current = null;
     }
     stopNativeLiveCook();
+    setNativeKeepScreenOn(false);
     stopLeScan();
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -1182,6 +1189,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           setGattState(mode === 'gatt' ? 'connected' : 'disconnected');
           setStatus(mode === 'gatt' ? `Connected (native GATT): ${name}` : `Receiving (native BLE): ${name}`);
           setError(null);
+          setNativeKeepScreenOn(true);
+        },
+        onUiAction: (action) => {
+          if (action === 'markPulled') {
+            setRestStartedAt((prev) => prev ?? Date.now());
+          }
         },
         onDisconnected: () => {
           setGattState('disconnected');
@@ -1297,6 +1310,23 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setConfigStatus(null);
     setError(null);
     const hex = Array.from(frame).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+    // Native Android BluetoothGatt UART write path (inside rustrecipes-android APK)
+    if (isNativeAndroidBleAvailable() && gattState === 'connected') {
+      setSendingConfig(true);
+      try {
+        const ok = sendNativeUartCommand(frame, true);
+        if (ok) {
+          pushBleDiag('info', 'native-uart-write', `ok (${hex})`);
+          setConfigStatus(successLabel);
+        } else {
+          pushBleDiag('warn', 'native-uart-write', `failed (${hex})`);
+          setError('Native Bluetooth UART write failed. Make sure the probe is connected via GATT.');
+        }
+      } finally {
+        setSendingConfig(false);
+      }
+      return;
+    }
     // Wait for any in-flight poll or historic log sync to finish instead of failing early
     const waitStart = Date.now();
     if (gattBusyRef.current || syncingLogsRef.current) {
@@ -3268,6 +3298,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                       onClick={() => bridge?.checkForUpdate()}
                     >
                       Check Update
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: '0.7rem', minHeight: 28, padding: '0 0.5rem' }}
+                      onClick={() => requestNativeBatteryExemption()}
+                    >
+                      Battery
                     </button>
                   </div>
                 </div>

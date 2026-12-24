@@ -2,6 +2,8 @@ import {
   COMBUSTION_COMPANY_ID,
   COMBUSTION_PROBE_STATUS_CHAR_UUID,
   COMBUSTION_SERVICE_UUID,
+  COMBUSTION_UART_RX_CHAR_UUID,
+  COMBUSTION_UART_SERVICE_UUID,
   decodeCombustionStatusPayload,
   type LiveProbeSample,
 } from './combustionBle';
@@ -34,6 +36,9 @@ export interface NativeBleBridgeApi {
   stopNotifications(serviceUuid: string, charUuid: string): boolean;
   updateLiveCook(json: string): void;
   stopLiveCook(): void;
+  setKeepScreenOn?(enabled: boolean): void;
+  requestBatteryOptimizationExemption?(): void;
+  triggerCookAlarm?(title: string, message: string): void;
 }
 
 export type NativeBleEvent =
@@ -49,6 +54,8 @@ export type NativeBleEvent =
   | { type: 'servicesDiscovered'; status: number; services: Array<{ uuid: string; characteristics: string[] }> }
   | { type: 'read' | 'notification'; serviceUuid: string; charUuid: string; status: number; value: string }
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
+  | { type: 'uiAction'; action: 'markPulled' | 'muteAlarm' | string }
+  | { type: 'sharedFile'; kind: 'csv' | 'image'; mimeType: string; dataBase64: string }
   | { type: 'error'; message: string };
 
 declare global {
@@ -93,6 +100,51 @@ export function stopNativeLiveCook(): void {
   }
 }
 
+export function setNativeKeepScreenOn(enabled: boolean): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.setKeepScreenOn) return;
+  try {
+    bridge.setKeepScreenOn(enabled);
+  } catch {
+    // Older APK without keep-screen-on method
+  }
+}
+
+export function requestNativeBatteryExemption(): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.requestBatteryOptimizationExemption) return;
+  try {
+    bridge.requestBatteryOptimizationExemption();
+  } catch {
+    // Older APK
+  }
+}
+
+export function triggerNativeCookAlarm(title: string, message: string): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.triggerCookAlarm) return;
+  try {
+    bridge.triggerCookAlarm(title, message);
+  } catch {
+    // Older APK
+  }
+}
+
+export function sendNativeUartCommand(frame: Uint8Array, withResponse = true): boolean {
+  const bridge = getNativeBleBridge();
+  if (!bridge) return false;
+  try {
+    return bridge.write(
+      COMBUSTION_UART_SERVICE_UUID,
+      COMBUSTION_UART_RX_CHAR_UUID,
+      bytesToBase64(frame),
+      withResponse
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function base64ToDataView(b64: string): DataView {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -117,6 +169,7 @@ export interface ConnectNativeBleOptions {
   onConnected: (deviceName: string, mode: 'gatt' | 'passive') => void;
   onDisconnected: () => void;
   onError: (msg: string) => void;
+  onUiAction?: (action: string) => void;
 }
 
 /**
@@ -201,6 +254,10 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       connectedAddress = null;
       connecting = false;
       opts.onDisconnected();
+      return;
+    }
+    if (ev.type === 'uiAction') {
+      opts.onUiAction?.(ev.action);
     }
   };
 
