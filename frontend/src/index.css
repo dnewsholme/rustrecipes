@@ -984,6 +984,87 @@ body {
   }
 }
 
+/* Cook Mode Modal Responsive Layout */
+.cook-mode-modal {
+  padding: 1.5rem;
+  overflow: hidden;
+}
+
+.cook-mode-grid {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 2rem;
+  flex: 1;
+  margin-top: 1.5rem;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.cook-mode-ingredients {
+  padding: 1.25rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cook-mode-steps-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.cook-mode-steps-card {
+  padding: 2.5rem;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.cook-mode-step-text {
+  font-size: 1.6rem;
+  font-weight: 500;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .cook-mode-modal {
+    padding: calc(0.85rem + env(safe-area-inset-top, 0px)) 0.85rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .cook-mode-grid {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    margin-top: 1rem;
+    overflow: visible;
+    flex: 0 0 auto;
+  }
+
+  .cook-mode-steps-col {
+    order: -1;
+  }
+
+  .cook-mode-steps-card {
+    padding: 1.15rem;
+  }
+
+  .cook-mode-step-text {
+    font-size: 1.2rem;
+    line-height: 1.5;
+  }
+
+  .cook-mode-ingredients {
+    max-height: 280px;
+    padding: 1rem;
+  }
+}
+
 .mobile-nav-fab {
   width: 30px;
   height: 30px;

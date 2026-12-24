@@ -175,6 +175,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
   return (
     <div
       id="cook-mode-overlay"
+      className="cook-mode-modal"
       style={{
         position: 'fixed',
         inset: 0,
@@ -182,8 +183,6 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
         zIndex: 2000,
         display: 'flex',
         flexDirection: 'column',
-        padding: '1.5rem',
-        overflow: 'hidden',
       }}
     >
       {/* Top Bar */}
@@ -268,16 +267,9 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
       )}
 
       {/* Main Grid: Left = Ingredients Checklist, Right = Step Runner */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: '320px 1fr',
-        gap: '2rem',
-        flex: 1,
-        marginTop: '1.5rem',
-        overflow: 'hidden',
-      }}>
+      <div className="cook-mode-grid">
         {/* Left: Ingredients Checklist */}
-        <div className="card" style={{ padding: '1.25rem', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+        <div className="card cook-mode-ingredients">
           <h3 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: '1rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.5rem' }}>
             Ingredients ({recipe.ingredients.length})
           </h3>
@@ -337,9 +329,9 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
         </div>
 
         {/* Right: Step Progression */}
-        <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+        <div className="cook-mode-steps-col">
           {/* Step Cards List */}
-          <div id="cook-steps-list" className="card" style={{ padding: '2.5rem', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+          <div id="cook-steps-list" className="card cook-mode-steps-card">
             {steps.map((st, idx) => {
               if (idx !== currentStepIdx && steps.length > 1) return null;
               const isStepDone = completedSteps.has(idx);
@@ -385,13 +377,13 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
                   </div>
 
                   {/* Instruction text with large typography */}
-                  <p style={{
-                    fontSize: '1.6rem',
-                    fontWeight: 500,
-                    lineHeight: 1.6,
-                    color: isStepDone ? 'var(--text-muted)' : 'var(--text-primary)',
-                    textDecoration: isStepDone ? 'line-through' : 'none',
-                  }}>
+                  <p
+                    className="cook-mode-step-text"
+                    style={{
+                      color: isStepDone ? 'var(--text-muted)' : 'var(--text-primary)',
+                      textDecoration: isStepDone ? 'line-through' : 'none',
+                    }}
+                  >
                     {st.instruction}
                   </p>
                 </div>
@@ -420,7 +412,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
           </div>
 
           {/* Navigation Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '1.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap', marginTop: '1.25rem' }}>
             <button
               onClick={() => setCurrentStepIdx((i) => Math.max(0, i - 1))}
               disabled={currentStepIdx === 0}
