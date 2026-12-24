@@ -337,6 +337,16 @@ export const App: React.FC = () => {
     }
   }, [timers]);
 
+  // Native notification "Cancel" action → remove matching timer
+  useEffect(() => {
+    const onNativeCancel = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) setTimers((prev) => prev.filter((t) => t.id !== id));
+    };
+    window.addEventListener('rr-timer-cancel', onNativeCancel);
+    return () => window.removeEventListener('rr-timer-cancel', onNativeCancel);
+  }, []);
+
   // Apply theme to document and sync Android system bars when running in native shell
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);

@@ -350,6 +350,21 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, [timerRunning, timerEndAtMs]);
 
+  // Native notification "Cancel" action → stop the Header timer in the web UI
+  useEffect(() => {
+    const onNativeCancel = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (id === HEADER_TIMER_NATIVE_ID) {
+        setTimerAlarm(false);
+        setTimerRunning(false);
+        setTimerRemaining(0);
+        setTimerEndAtMs(null);
+      }
+    };
+    window.addEventListener('rr-timer-cancel', onNativeCancel);
+    return () => window.removeEventListener('rr-timer-cancel', onNativeCancel);
+  }, []);
+
   const formatTimerDisplay = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
     const m = Math.floor((seconds % 3600) / 60);
