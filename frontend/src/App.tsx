@@ -15,6 +15,18 @@ import {
   showTimerNotification,
   updateAppBadge,
 } from './utils/pwa';
+import {
+  OFFLINE_SYNC_EVENT,
+  cacheMealPlan,
+  cacheRecipesList,
+  enqueueSyncAction,
+  flushOfflineSyncQueue,
+  getCachedMealPlan,
+  getCachedRecipesList,
+  getPendingSyncCount,
+  isNetworkError,
+  removeCachedRecipe,
+} from './utils/offlineSync';
 
 const RecipeDetail = lazy(() =>
   import('./components/RecipeDetail').then((m) => ({ default: m.RecipeDetail }))
@@ -99,6 +111,11 @@ export const App: React.FC = () => {
   const [sharedError, setSharedError] = useState<string | null>(null);
   const [showPublic, setShowPublic] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingSyncCount());
+  const [syncingOffline, setSyncingOffline] = useState<boolean>(false);
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('recent_recipes') || '[]');
@@ -279,10 +296,17 @@ export const App: React.FC = () => {
   const loadPlannedMeals = async () => {
     try {
       const meals = await api.getMealPlan();
+      cacheMealPlan(meals);
       setMealPlanCount(meals.length);
       setMealPlanIds(new Set(meals.map((m) => m.recipe_id)));
-    } catch {
-      // ignore
+    } catch (err) {
+      if (isNetworkError(err)) {
+        const cached = getCachedMealPlan();
+        if (cached) {
+          setMealPlanCount(cached.meals.length);
+          setMealPlanIds(new Set(cached.meals.map((m) => m.recipe_id)));
+        }
+      }
     }
   };
 
@@ -459,12 +483,31 @@ export const App: React.FC = () => {
         q: activeQ,
         favorite: activeFav,
       });
-      setRecipes(data.recipes || []);
+      const fetched = data.recipes || [];
+      setRecipes(fetched);
       if (!activeQ && !activeFav) {
-        setTotalRecipeCount(typeof data.total === 'number' ? data.total : (data.recipes || []).length);
+        const total = typeof data.total === 'number' ? data.total : fetched.length;
+        setTotalRecipeCount(total);
+        cacheRecipesList(fetched, total);
       }
     } catch (err) {
       console.error('Failed to load recipes', err);
+      const cached = getCachedRecipesList();
+      if (cached) {
+        let fallback = cached.recipes;
+        if (activeFav) fallback = fallback.filter((r) => r.favorite);
+        if (activeQ) {
+          const ql = activeQ.toLowerCase();
+          fallback = fallback.filter(
+            (r) =>
+              r.title.toLowerCase().includes(ql) ||
+              (r.description || '').toLowerCase().includes(ql) ||
+              (r.tags || []).some((t) => t.toLowerCase().includes(ql))
+          );
+        }
+        setRecipes(fallback);
+        if (!activeQ && !activeFav) setTotalRecipeCount(cached.total);
+      }
     } finally {
       setLoading(false);
     }
@@ -474,18 +517,48 @@ export const App: React.FC = () => {
     loadRecipes();
   }, [searchQuery, filterTab, auth.user?.id]);
 
-  // #1 Offline shopping sync, #3 PWA update banner, and #7 OS File Handler (launchQueue)
+  const runOfflineSync = async (silentIfEmpty = true) => {
+    if (syncingOffline || !navigator.onLine) return;
+    setSyncingOffline(true);
+    try {
+      const [shoppingSynced, syncRes] = await Promise.all([
+        flushOfflineShoppingQueue(),
+        flushOfflineSyncQueue(),
+      ]);
+      setPendingSyncCount(syncRes.remaining);
+      if (shoppingSynced || syncRes.synced > 0) {
+        const parts: string[] = [];
+        if (syncRes.synced > 0) parts.push(`${syncRes.synced} offline change${syncRes.synced === 1 ? '' : 's'}`);
+        if (shoppingSynced) parts.push('shopping list');
+        showToast(`Synced ${parts.join(' and ')}!`);
+        loadRecipes();
+        loadPlannedMeals();
+      } else if (syncRes.failed > 0) {
+        showToast(`${syncRes.failed} offline change${syncRes.failed === 1 ? '' : 's'} could not be synced`, 'err');
+      } else if (!silentIfEmpty) {
+        showToast('Everything is up to date');
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
+
+  // #1 Offline shopping/recipes/meal-plan sync, #3 PWA update banner, and #7 OS File Handler (launchQueue)
   useEffect(() => {
     const onOnline = () => {
-      flushOfflineShoppingQueue().then((synced) => {
-        if (synced) {
-          showToast('Offline shopping list changes synced!');
-        }
-      });
+      setIsOffline(false);
+      runOfflineSync(true);
+    };
+    const onOffline = () => setIsOffline(true);
+    const onSyncChanged = (e: Event) => {
+      const count = (e as CustomEvent<{ count?: number }>).detail?.count;
+      setPendingSyncCount(typeof count === 'number' ? count : getPendingSyncCount());
     };
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener(OFFLINE_SYNC_EVENT, onSyncChanged);
     if (navigator.onLine) {
-      onOnline();
+      runOfflineSync(true);
     }
 
     const onUpdate = (e: Event) => {
@@ -512,6 +585,8 @@ export const App: React.FC = () => {
 
     return () => {
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener(OFFLINE_SYNC_EVENT, onSyncChanged);
       window.removeEventListener('pwa-update-available', onUpdate);
     };
   }, []);
@@ -578,13 +653,20 @@ export const App: React.FC = () => {
   };
 
   const handleToggleFavorite = async (id: string) => {
-    // Optimistically flip immediately for snappy feedback; revert on failure.
-    setRecipes((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, favorite: !r.favorite } : r))
-    );
+    // Optimistically flip immediately for snappy feedback; queue offline or revert on failure.
+    setRecipes((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, favorite: !r.favorite } : r));
+      cacheRecipesList(next, totalRecipeCount || next.length);
+      return next;
+    });
     try {
       await api.toggleFavorite(id);
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueSyncAction({ type: 'recipe_favorite', recipeId: id });
+        showToast('Saved favorite offline — will sync when online');
+        return;
+      }
       console.error('Failed to toggle favorite', err);
       setRecipes((prev) =>
         prev.map((r) => (r.id === id ? { ...r, favorite: !r.favorite } : r))
@@ -593,18 +675,48 @@ export const App: React.FC = () => {
   };
 
   const handleToggleMealPlan = async (id: string) => {
-    if (!auth.user) {
+    if (!auth.user && navigator.onLine) {
       setLoginModalOpen(true);
       return;
     }
+    const wasInPlan = mealPlanIds.has(id);
     try {
-      if (mealPlanIds.has(id)) {
+      if (wasInPlan) {
         await api.removeFromMealPlan(id);
       } else {
         await api.addToMealPlan(id);
       }
       await loadPlannedMeals();
     } catch (err) {
+      if (isNetworkError(err)) {
+        const cached = getCachedMealPlan();
+        const meals = cached?.meals || [];
+        let nextMeals = meals;
+        if (wasInPlan) {
+          enqueueSyncAction({ type: 'meal_plan_remove', recipeId: id });
+          nextMeals = meals.filter((m) => m.recipe_id !== id);
+        } else {
+          enqueueSyncAction({ type: 'meal_plan_add', recipeIds: [id] });
+          const rec = recipes.find((r) => r.id === id);
+          if (!meals.some((m) => m.recipe_id === id)) {
+            nextMeals = [
+              ...meals,
+              {
+                recipe_id: id,
+                title: rec?.title || id,
+                image: rec?.image || undefined,
+                checked: false,
+                has_recipe: true,
+              },
+            ];
+          }
+        }
+        cacheMealPlan(nextMeals);
+        setMealPlanCount(nextMeals.length);
+        setMealPlanIds(new Set(nextMeals.map((m) => m.recipe_id)));
+        showToast('Meal plan change saved offline — will sync when online');
+        return;
+      }
       console.error('Failed to toggle meal plan', err);
     }
   };
@@ -620,12 +732,37 @@ export const App: React.FC = () => {
 
   const handleAddSelectedToMealPlan = async () => {
     if (selectedRecipeIds.size === 0) return;
+    const ids = Array.from(selectedRecipeIds);
     try {
-      await api.addToMealPlan(Array.from(selectedRecipeIds));
+      await api.addToMealPlan(ids);
       await loadPlannedMeals();
       setAddedToMealsSuccess(true);
       setTimeout(() => setAddedToMealsSuccess(false), 2000);
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueSyncAction({ type: 'meal_plan_add', recipeIds: ids });
+        const cached = getCachedMealPlan();
+        const nextMeals = [...(cached?.meals || [])];
+        for (const id of ids) {
+          if (!nextMeals.some((m) => m.recipe_id === id)) {
+            const rec = recipes.find((r) => r.id === id);
+            nextMeals.push({
+              recipe_id: id,
+              title: rec?.title || id,
+              image: rec?.image || undefined,
+              checked: false,
+              has_recipe: true,
+            });
+          }
+        }
+        cacheMealPlan(nextMeals);
+        setMealPlanCount(nextMeals.length);
+        setMealPlanIds(new Set(nextMeals.map((m) => m.recipe_id)));
+        setAddedToMealsSuccess(true);
+        showToast('Added to meal plan offline — will sync when online');
+        setTimeout(() => setAddedToMealsSuccess(false), 2000);
+        return;
+      }
       console.error('Failed to add selected recipes to meal plan', err);
     }
   };
@@ -658,10 +795,20 @@ export const App: React.FC = () => {
     if (confirm('Are you sure you want to delete this recipe?')) {
       try {
         await api.deleteRecipe(id);
+        removeCachedRecipe(id);
         setTotalRecipeCount((c) => Math.max(0, c - 1));
         navigateTo('recipes');
         loadRecipes();
       } catch (err) {
+        if (isNetworkError(err)) {
+          enqueueSyncAction({ type: 'recipe_delete', recipeId: id });
+          removeCachedRecipe(id);
+          setRecipes((prev) => prev.filter((r) => r.id !== id));
+          setTotalRecipeCount((c) => Math.max(0, c - 1));
+          navigateTo('recipes');
+          showToast('Deleted offline — will sync when online');
+          return;
+        }
         console.error('Failed to delete recipe', err);
       }
     }
@@ -766,6 +913,43 @@ export const App: React.FC = () => {
       />
 
       <main className="main-content">
+        {(isOffline || pendingSyncCount > 0) && (
+          <div
+            id="offline-sync-banner"
+            className="no-print"
+            style={{
+              padding: '0.5rem 0.9rem',
+              marginBottom: '0.85rem',
+              borderRadius: '10px',
+              background: isOffline ? 'rgba(245, 158, 11, 0.14)' : 'rgba(59, 130, 246, 0.14)',
+              border: `1px solid ${isOffline ? 'rgba(245, 158, 11, 0.35)' : 'rgba(59, 130, 246, 0.35)'}`,
+              color: 'var(--text-primary)',
+              fontSize: '0.84rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>
+              {isOffline
+                ? `Offline mode — showing cached recipes & meal plan${pendingSyncCount > 0 ? ` (${pendingSyncCount} pending sync)` : ''}`
+                : `${pendingSyncCount} offline change${pendingSyncCount === 1 ? '' : 's'} waiting to sync`}
+            </span>
+            {!isOffline && pendingSyncCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ padding: '0.2rem 0.6rem', fontSize: '0.78rem' }}
+                disabled={syncingOffline}
+                onClick={() => runOfflineSync(false)}
+              >
+                {syncingOffline ? 'Syncing...' : 'Sync now'}
+              </button>
+            )}
+          </div>
+        )}
         {auth.config?.maintenance_banner && (
           <div
             id="maintenance-banner"

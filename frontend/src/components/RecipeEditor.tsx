@@ -2,6 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Upload, Save, ArrowLeft, Wand2, Bold, Italic, Heading, Link, ListOrdered } from 'lucide-react';
 import type { NutritionInfo, Recipe, RecipeInput } from '../types';
 import { api } from '../api';
+import {
+  buildOfflineRecipe,
+  enqueueSyncAction,
+  isNetworkError,
+  upsertCachedRecipe,
+} from '../utils/offlineSync';
 
 interface RecipeEditorProps {
   initialRecipe?: Recipe | null;
@@ -233,8 +239,38 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
           console.error('Failed to share with household:', shareErr);
         }
       }
+      upsertCachedRecipe(savedRecipe);
       onSave(savedRecipe);
     } catch (err: any) {
+      if (isNetworkError(err)) {
+        const editId = initialRecipe?.id?.trim();
+        if (isEditing && editId) {
+          const optimistic: Recipe = {
+            ...(initialRecipe as Recipe),
+            ...input,
+            id: editId,
+            description: input.description ?? null,
+            image: input.image ?? null,
+            source_url: input.source_url ?? null,
+            servings: input.servings ?? null,
+            prep_time: input.prep_time ?? null,
+            cook_time: input.cook_time ?? null,
+            combustion_csv: input.combustion_csv ?? null,
+            video_url: input.video_url ?? null,
+            is_public: Boolean(input.is_public),
+          };
+          enqueueSyncAction({ type: 'recipe_update', recipeId: editId, input });
+          upsertCachedRecipe(optimistic);
+          onSave(optimistic);
+          return;
+        }
+        const tempId = `offline-${Date.now()}`;
+        const optimistic = buildOfflineRecipe(tempId, input);
+        enqueueSyncAction({ type: 'recipe_create', tempId, input });
+        upsertCachedRecipe(optimistic);
+        onSave(optimistic);
+        return;
+      }
       setError(err.message || 'Failed to save recipe');
     } finally {
       setSaving(false);

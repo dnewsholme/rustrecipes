@@ -15,6 +15,12 @@ import {
 } from 'lucide-react';
 import type { MealPlanItem, Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveMediaUrl } from '../api';
+import {
+  cacheMealPlan,
+  enqueueSyncAction,
+  getCachedMealPlan,
+  isNetworkError,
+} from '../utils/offlineSync';
 
 export const DAYS_OF_WEEK = [
   'Monday',
@@ -105,10 +111,16 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
     try {
       const data = await api.getMealPlan();
       setMeals(data);
+      cacheMealPlan(data);
       onCountChange?.(data.length);
       onMealsChange?.();
     } catch (err) {
       console.error('Failed to load meal plan', err);
+      const cached = getCachedMealPlan();
+      if (cached) {
+        setMeals(cached.meals);
+        onCountChange?.(cached.meals.length);
+      }
     } finally {
       setLoading(false);
     }
@@ -158,6 +170,27 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
       await api.addToMealPlan(idToSend);
       await loadMeals();
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueSyncAction({ type: 'meal_plan_add', recipeIds: [idToSend] });
+        const matched = availableRecipes.find((r) => r.id === idToSend);
+        const nextMeals: MealPlanItem[] = meals.some((m) => m.recipe_id === idToSend)
+          ? meals
+          : [
+              ...meals,
+              {
+                recipe_id: idToSend,
+                title: matched?.title || val,
+                image: matched?.image || undefined,
+                checked: false,
+                has_recipe: Boolean(matched) && !idToSend.startsWith('manual:'),
+              },
+            ];
+        setMeals(nextMeals);
+        cacheMealPlan(nextMeals);
+        onCountChange?.(nextMeals.length);
+        onMealsChange?.();
+        return;
+      }
       console.error('Failed to add meal', err);
     }
   };
@@ -167,24 +200,35 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
       m.recipe_id === recipeId ? { ...m, checked: !m.checked } : m
     );
     setMeals(updated);
+    cacheMealPlan(updated);
     try {
       await api.toggleMealPlan(recipeId);
       loadRecentCooks();
       onMealsChange?.();
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueSyncAction({ type: 'meal_plan_toggle', recipeId });
+        return;
+      }
       console.error('Failed to toggle meal item', err);
     }
   };
 
   const handleAssignDay = async (recipeId: string, dayOfWeek: string | null) => {
     const normalized = dayOfWeek && dayOfWeek !== 'Unassigned' ? dayOfWeek : null;
-    setMeals((prev) =>
-      prev.map((m) => (m.recipe_id === recipeId ? { ...m, day_of_week: normalized } : m))
+    const nextMeals = meals.map((m) =>
+      m.recipe_id === recipeId ? { ...m, day_of_week: normalized } : m
     );
+    setMeals(nextMeals);
+    cacheMealPlan(nextMeals);
     try {
       await api.assignMealPlanDay(recipeId, normalized);
       onMealsChange?.();
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueSyncAction({ type: 'meal_plan_assign', recipeId, dayOfWeek: normalized });
+        return;
+      }
       console.error('Failed to assign meal day', err);
       await loadMeals();
     }
@@ -193,19 +237,33 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const handleRemove = async (recipeId: string) => {
     const updated = meals.filter((m) => m.recipe_id !== recipeId);
     setMeals(updated);
+    cacheMealPlan(updated);
     onCountChange?.(updated.length);
     try {
       await api.removeFromMealPlan(recipeId);
       onMealsChange?.();
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueSyncAction({ type: 'meal_plan_remove', recipeId });
+        return;
+      }
       console.error('Failed to remove from meal plan', err);
     }
   };
 
   const handleClear = async () => {
     if (confirm('Clear entire meal plan?')) {
-      await api.clearMealPlan();
+      try {
+        await api.clearMealPlan();
+      } catch (err) {
+        if (isNetworkError(err)) {
+          enqueueSyncAction({ type: 'meal_plan_clear' });
+        } else {
+          throw err;
+        }
+      }
       setMeals([]);
+      cacheMealPlan([]);
       onCountChange?.(0);
       onMealsChange?.();
     }
@@ -216,9 +274,14 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
     if (done.length === 0) return;
     const remaining = meals.filter((m) => !m.checked);
     setMeals(remaining);
+    cacheMealPlan(remaining);
     onCountChange?.(remaining.length);
     for (const m of done) {
-      await api.removeFromMealPlan(m.recipe_id).catch(() => {});
+      await api.removeFromMealPlan(m.recipe_id).catch((err) => {
+        if (isNetworkError(err)) {
+          enqueueSyncAction({ type: 'meal_plan_remove', recipeId: m.recipe_id });
+        }
+      });
     }
     onMealsChange?.();
   };

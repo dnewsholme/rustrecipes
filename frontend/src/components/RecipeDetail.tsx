@@ -20,6 +20,12 @@ import {
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
+import {
+  cacheRecipeDetail,
+  enqueueSyncAction,
+  getCachedRecipeDetail,
+  isNetworkError,
+} from '../utils/offlineSync';
 import { showToast } from './Toast';
 import { setNativeVolumeNavEnabled } from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
@@ -197,13 +203,20 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
         bakers: overrideBakers !== undefined ? overrideBakers : bakers,
       });
       setRecipe(data);
+      cacheRecipeDetail(data);
 
       if (data.leaven_type && data.leaven_amount !== null && data.leaven_amount !== undefined) {
         setFermentType(data.leaven_type === 'starter' ? 'starter' : 'yeast');
         setFermentAmount(Math.round(data.leaven_amount * 10) / 10);
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to load recipe');
+      const cached = getCachedRecipeDetail(recipeId);
+      if (cached && isNetworkError(err)) {
+        setRecipe(cached.recipe);
+        setError(null);
+      } else {
+        setError(err.message || 'Failed to load recipe');
+      }
     } finally {
       setLoading(false);
     }
@@ -266,7 +279,15 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           break;
         }
       }
-      await api.saveRecipeNotes(recipeId, noteToSave);
+      try {
+        await api.saveRecipeNotes(recipeId, noteToSave);
+      } catch (saveErr) {
+        if (isNetworkError(saveErr)) {
+          enqueueSyncAction({ type: 'recipe_notes', recipeId, notes: noteToSave });
+        } else {
+          throw saveErr;
+        }
+      }
       setNotes(noteToSave);
       setNotesSaved(true);
       setTimeout(() => setNotesSaved(false), 2000);
