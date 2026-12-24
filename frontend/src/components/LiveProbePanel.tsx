@@ -45,6 +45,12 @@ import {
   type LiveProbeSample,
 } from '../utils/combustionBle';
 import { requestTimerNotificationPermission, showTimerNotification } from '../utils/pwa';
+import {
+  connectNativeBleProbe,
+  isNativeAndroidBleAvailable,
+  stopNativeLiveCook,
+  updateNativeLiveCook,
+} from '../utils/nativeBle';
 import { extractCombustionMetricsFromCsv } from './CombustionChart';
 
 interface LiveProbePanelProps {
@@ -212,7 +218,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const targetInputFocusedRef = useRef(false);
   const lastProbeSetpointRef = useRef<number | null>(null);
 
-  const bleSupported = useMemo(() => isWebBluetoothSupported(), []);
+  const nativeBleDisconnectRef = useRef<(() => void) | null>(null);
+  const bleSupported = useMemo(() => isWebBluetoothSupported() || isNativeAndroidBleAvailable(), []);
   const latest = samples[samples.length - 1] ?? null;
 
   useEffect(() => {
@@ -301,6 +308,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   };
 
   const cleanupBle = () => {
+    if (nativeBleDisconnectRef.current) {
+      try {
+        nativeBleDisconnectRef.current();
+      } catch {}
+      nativeBleDisconnectRef.current = null;
+    }
+    stopNativeLiveCook();
     stopLeScan();
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -646,6 +660,28 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     });
     setLastUpdatedAt(Date.now());
     setPacketCount((c) => c + 1);
+
+    // Feed Android 16+ Live Updates pill & background foreground service when running inside the native APK
+    if (isNativeAndroidBleAvailable()) {
+      const parsedTarget = Number(targetInput);
+      const targetC =
+        Number.isFinite(parsedTarget) && parsedTarget > 0
+          ? tempUnit === 'f'
+            ? ((parsedTarget - 32) * 5) / 9
+            : parsedTarget
+          : decoded.prediction?.setpointC ?? null;
+      const startC = samplesRef.current[0]?.coreC ?? decoded.coreC;
+      updateNativeLiveCook({
+        title: decoded.probeId || 'Live Combustion Cook',
+        coreC: decoded.coreC,
+        surfaceC: decoded.surfaceC ?? lastSampleRef.current?.surfaceC ?? null,
+        ambientC: decoded.ambientC ?? lastSampleRef.current?.ambientC ?? null,
+        targetC,
+        startC,
+        etaSeconds: decoded.prediction?.secondsRemaining ?? -1,
+        stage: decoded.prediction?.stateLabel || 'Cooking',
+      });
+    }
 
     // Automatically catch up missing historic logs over GATT after a gap (>=20s or >5 seq records)
     if (
@@ -1126,6 +1162,36 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setPacketCount(0);
     setLastUpdatedAt(null);
     setLastRssi(null);
+
+    // Prefer pure native Android BluetoothGatt / BluetoothLeScanner when inside the rustrecipes-android shell
+    if (isNativeAndroidBleAvailable()) {
+      const usePassive = passiveOnly || preferPassiveBle;
+      pushBleDiag('info', 'native-ble', `starting native Android BLE (${usePassive ? 'passive' : 'gatt'})`);
+      setGattState(usePassive ? 'disconnected' : 'connecting');
+      nativeBleDisconnectRef.current = connectNativeBleProbe({
+        passiveOnly: usePassive,
+        onStatus: (msg) => setStatus(msg),
+        onSample: (sample, rssi) => {
+          if (typeof rssi === 'number') setLastRssi(rssi);
+          recordSample(sample);
+        },
+        onConnected: (name, mode) => {
+          setSource(mode === 'passive' ? 'ble-adv' : 'ble');
+          setGattState(mode === 'gatt' ? 'connected' : 'disconnected');
+          setStatus(mode === 'gatt' ? `Connected (native GATT): ${name}` : `Receiving (native BLE): ${name}`);
+          setError(null);
+        },
+        onDisconnected: () => {
+          setGattState('disconnected');
+          setStatus('Disconnected from probe');
+        },
+        onError: (msg) => {
+          pushBleDiag('warn', 'native-ble', msg);
+          setError(msg);
+        },
+      });
+      return;
+    }
 
     try {
       setStatus(

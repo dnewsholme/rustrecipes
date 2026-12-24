@@ -1,0 +1,226 @@
+import {
+  COMBUSTION_COMPANY_ID,
+  COMBUSTION_PROBE_STATUS_CHAR_UUID,
+  COMBUSTION_SERVICE_UUID,
+  decodeCombustionStatusPayload,
+  type LiveProbeSample,
+} from './combustionBle';
+
+export interface NativeLiveCookPayload {
+  title: string;
+  coreC: number | null;
+  surfaceC: number | null;
+  ambientC: number | null;
+  targetC: number | null;
+  startC: number | null;
+  etaSeconds: number;
+  stage: string;
+}
+
+export interface NativeBleBridgeApi {
+  isAvailable(): boolean;
+  getVersionName(): string;
+  getVersionCode(): number;
+  changeServerUrl(): void;
+  checkForUpdate(): void;
+  ensurePermissions(): void;
+  startScan(serviceUuidsJson?: string): void;
+  stopScan(): void;
+  connect(deviceAddress: string): void;
+  disconnect(): void;
+  read(serviceUuid: string, charUuid: string): boolean;
+  write(serviceUuid: string, charUuid: string, base64Data: string, withResponse: boolean): boolean;
+  startNotifications(serviceUuid: string, charUuid: string): boolean;
+  stopNotifications(serviceUuid: string, charUuid: string): boolean;
+  updateLiveCook(json: string): void;
+  stopLiveCook(): void;
+}
+
+export type NativeBleEvent =
+  | {
+      type: 'scanResult';
+      deviceId: string;
+      name: string | null;
+      rssi: number;
+      manufacturerData?: Record<string, string>;
+    }
+  | { type: 'connected'; deviceId: string }
+  | { type: 'disconnected'; deviceId: string; status: number }
+  | { type: 'servicesDiscovered'; status: number; services: Array<{ uuid: string; characteristics: string[] }> }
+  | { type: 'read' | 'notification'; serviceUuid: string; charUuid: string; status: number; value: string }
+  | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
+  | { type: 'error'; message: string };
+
+declare global {
+  interface Window {
+    RustRecipesNativeBle?: NativeBleBridgeApi;
+    __rrNativeBleEvent?: (event: NativeBleEvent) => void;
+  }
+}
+
+export function getNativeBleBridge(): NativeBleBridgeApi | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.RustRecipesNativeBle;
+  if (!bridge) return null;
+  try {
+    return bridge.isAvailable() ? bridge : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isNativeAndroidBleAvailable(): boolean {
+  return getNativeBleBridge() !== null;
+}
+
+export function updateNativeLiveCook(payload: NativeLiveCookPayload): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge) return;
+  try {
+    bridge.updateLiveCook(JSON.stringify(payload));
+  } catch {
+    // Non-fatal UI enhancement
+  }
+}
+
+export function stopNativeLiveCook(): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge) return;
+  try {
+    bridge.stopLiveCook();
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function base64ToDataView(b64: string): DataView {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new DataView(bytes.buffer);
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+export interface ConnectNativeBleOptions {
+  passiveOnly?: boolean;
+  onStatus: (status: string) => void;
+  onSample: (sample: LiveProbeSample, rssi?: number) => void;
+  onConnected: (deviceName: string, mode: 'gatt' | 'passive') => void;
+  onDisconnected: () => void;
+  onError: (msg: string) => void;
+}
+
+/**
+ * Connects to a Combustion probe using pure native Android BluetoothGatt / BluetoothLeScanner
+ * exposed by the rustrecipes-android shell (bypassing Chromium's Android Web Bluetooth wrapper).
+ */
+export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void {
+  const bridge = getNativeBleBridge();
+  if (!bridge) {
+    opts.onError('Native Android BLE bridge is unavailable.');
+    return () => {};
+  }
+
+  bridge.ensurePermissions();
+  let stopped = false;
+  let connectedAddress: string | null = null;
+  let deviceName = 'Combustion Probe';
+  let connecting = false;
+
+  window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
+    if (stopped) return;
+    if (ev.type === 'error') {
+      opts.onError(ev.message);
+      return;
+    }
+    if (ev.type === 'scanResult') {
+      const mfgB64 = ev.manufacturerData?.[String(COMBUSTION_COMPANY_ID)];
+      if (mfgB64) {
+        const view = base64ToDataView(mfgB64);
+        const decoded = decodeCombustionStatusPayload(view, ev.name || deviceName, true);
+        if (decoded) {
+          if (opts.passiveOnly) {
+            opts.onConnected(decoded.probeId || deviceName, 'passive');
+            opts.onStatus(`Receiving (native BLE): ${decoded.probeId || deviceName}`);
+          }
+          opts.onSample(decoded, ev.rssi);
+        }
+      }
+      if (!opts.passiveOnly && !connecting && !connectedAddress) {
+        connecting = true;
+        connectedAddress = ev.deviceId;
+        deviceName = ev.name || `Probe (${ev.deviceId.slice(-5)})`;
+        bridge.stopScan();
+        opts.onStatus(`Connecting natively to ${deviceName}…`);
+        bridge.connect(ev.deviceId);
+      }
+      return;
+    }
+    if (ev.type === 'connected') {
+      opts.onStatus(`Discovering Combustion service on ${deviceName}…`);
+      return;
+    }
+    if (ev.type === 'servicesDiscovered') {
+      if (ev.status !== 0) {
+        opts.onError(`Service discovery failed (status ${ev.status})`);
+        return;
+      }
+      const okNotify = bridge.startNotifications(
+        COMBUSTION_SERVICE_UUID,
+        COMBUSTION_PROBE_STATUS_CHAR_UUID
+      );
+      bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
+      opts.onConnected(deviceName, 'gatt');
+      opts.onStatus(
+        okNotify
+          ? `Connected (native GATT): ${deviceName}`
+          : `Connected (native GATT, reading): ${deviceName}`
+      );
+      return;
+    }
+    if (ev.type === 'read' || ev.type === 'notification') {
+      if (ev.charUuid.toLowerCase() !== COMBUSTION_PROBE_STATUS_CHAR_UUID.toLowerCase()) return;
+      if (!ev.value) return;
+      const view = base64ToDataView(ev.value);
+      const decoded = decodeCombustionStatusPayload(view, deviceName, false);
+      if (decoded) {
+        opts.onSample(decoded);
+      }
+      return;
+    }
+    if (ev.type === 'disconnected') {
+      connectedAddress = null;
+      connecting = false;
+      opts.onDisconnected();
+    }
+  };
+
+  opts.onStatus(
+    opts.passiveOnly
+      ? 'Scanning natively for Combustion advertisements…'
+      : 'Scanning natively for Combustion Probe…'
+  );
+  bridge.startScan(JSON.stringify([COMBUSTION_SERVICE_UUID]));
+
+  return () => {
+    stopped = true;
+    try {
+      bridge.stopScan();
+      bridge.disconnect();
+    } catch {
+      // Ignore cleanup errors
+    }
+    if (window.__rrNativeBleEvent) {
+      delete window.__rrNativeBleEvent;
+    }
+  };
+}
