@@ -751,16 +751,32 @@ export const App: React.FC = () => {
         setTimers((prev) => prev.filter((t) => t.id !== id));
       }
     };
+    const onNativeExtend = (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: string; deltaSeconds?: number }>).detail;
+      if (detail?.id && detail.deltaSeconds && detail.deltaSeconds > 0) {
+        handleAddTimerSeconds(detail.id, detail.deltaSeconds, false);
+      }
+    };
+    const onDeepLinkTimer = (e: Event) => {
+      const detail = (e as CustomEvent<{ seconds?: number; label?: string }>).detail;
+      if (detail?.seconds && detail.seconds > 0) {
+        handleStartTimerSeconds(detail.label || 'Cooking Timer', detail.seconds, false);
+      }
+    };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('rr-timer-cancel', onNativeCancel);
+    window.addEventListener('rr-timer-extend', onNativeExtend);
+    window.addEventListener('rr-deep-link-timer', onDeepLinkTimer);
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('rr-timer-cancel', onNativeCancel);
+      window.removeEventListener('rr-timer-extend', onNativeExtend);
+      window.removeEventListener('rr-deep-link-timer', onDeepLinkTimer);
     };
   }, []);
 
-  const handleStartTimerSeconds = (label: string, seconds: number) => {
+  const handleStartTimerSeconds = (label: string, seconds: number, syncNative = true) => {
     const secs = Math.max(1, Math.round(seconds));
     requestTimerNotificationPermission();
     const timerId = Math.random().toString(36).substring(7);
@@ -773,7 +789,9 @@ export const App: React.FC = () => {
       muted: false,
       endAtMs: Date.now() + secs * 1000,
     };
-    scheduleNativeTimer(timerId, label, secs);
+    if (syncNative) {
+      scheduleNativeTimer(timerId, label, secs);
+    }
     setTimers((prev) => [...prev, newTimer]);
   };
 
@@ -781,7 +799,7 @@ export const App: React.FC = () => {
     handleStartTimerSeconds(label, Math.max(1, Math.round(minutes * 60)));
   };
 
-  const handleAddTimerSeconds = (id: string, deltaSeconds: number) => {
+  const handleAddTimerSeconds = (id: string, deltaSeconds: number, syncNative = true) => {
     if (deltaSeconds <= 0) return;
     setTimers((prev) =>
       prev.map((t) => {
@@ -792,7 +810,9 @@ export const App: React.FC = () => {
             : t.remainingSeconds;
         const nextRem = baseRem + deltaSeconds;
         if (t.isRunning) {
-          scheduleNativeTimer(t.id, t.label, nextRem);
+          if (syncNative) {
+            scheduleNativeTimer(t.id, t.label, nextRem);
+          }
           return {
             ...t,
             totalSeconds: Math.max(t.totalSeconds, nextRem),

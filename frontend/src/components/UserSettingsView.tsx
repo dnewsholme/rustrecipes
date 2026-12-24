@@ -18,7 +18,9 @@ import {
   getNativeBackgroundSyncInfo,
   getNativeBiometricState,
   getNativeBiometricTokenId,
+  getNativeExactAlarmStatus,
   isNativeAndroidBleAvailable,
+  requestNativeExactAlarmPermission,
   setNativeBackgroundSyncInterval,
   setNativeBiometricLock,
   setNativeBiometricToken,
@@ -635,6 +637,34 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 </div>
               </div>
             )}
+            {(() => {
+              const exactStatus = getNativeExactAlarmStatus();
+              if (!exactStatus.supported) return null;
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Exact Timer Alarms</div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                      Ensure cooking timers fire on time even in battery-saving Doze mode.
+                    </div>
+                  </div>
+                  {exactStatus.allowed ? (
+                    <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }}>
+                      Active
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      id="android-exact-alarm-btn"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => requestNativeExactAlarmPermission()}
+                    >
+                      Allow Exact Alarms
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

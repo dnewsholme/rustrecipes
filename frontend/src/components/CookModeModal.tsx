@@ -1,8 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye, Mic, MicOff, Thermometer } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Check, ChevronLeft, ChevronRight, Clock, Play, Eye, Mic, MicOff, Thermometer, Volume2, VolumeX } from 'lucide-react';
 import type { Recipe } from '../types';
 import { extractDurations } from '../utils/durations';
 import { LiveProbePanel } from './LiveProbePanel';
+import {
+  isNativeVoiceAvailable,
+  setNativeVolumeNavEnabled,
+  speakTextNativeOrWeb,
+  startNativeVoiceCommands,
+  stopNativeVoiceCommands,
+  stopSpeechNativeOrWeb,
+  subscribeNativeBridgeEvent,
+} from '../utils/nativeBle';
 
 interface CookModeModalProps {
   recipe: Recipe;
@@ -16,14 +25,20 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [readAloud, setReadAloud] = useState(false);
   const [showProbePanel, setShowProbePanel] = useState(false);
+  const [nativeVoice] = useState(() => isNativeVoiceAvailable());
   const [voiceSupported] = useState(
-    () => typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)
+    () =>
+      isNativeVoiceAvailable() ||
+      (typeof window !== 'undefined' &&
+        !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition))
   );
-
   const steps = recipe.steps.length > 0 ? recipe.steps : [
     { step_number: 1, instruction: recipe.markdown || 'No directions specified.' }
   ];
+  const currentStepRef = useRef(steps[0]);
+  currentStepRef.current = steps[currentStepIdx];
 
   // #3 Auto Wake Lock while Cook Mode is open
   useEffect(() => {
@@ -56,9 +71,62 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [steps.length, onClose]);
 
-  // #5 Hands-free voice control (next step, previous step, start timer N minutes)
+  // Native volume-button step navigation while Cook Mode is open
+  useEffect(() => {
+    setNativeVolumeNavEnabled(true);
+    const unsub = subscribeNativeBridgeEvent((ev) => {
+      if (ev.type === 'volumeKey') {
+        if (ev.direction === 'down') {
+          setCurrentStepIdx((i) => Math.min(steps.length - 1, i + 1));
+        } else {
+          setCurrentStepIdx((i) => Math.max(0, i - 1));
+        }
+      }
+    });
+    return () => {
+      unsub();
+      setNativeVolumeNavEnabled(false);
+    };
+  }, [steps.length]);
+
+  // Read-aloud TTS when advancing steps or toggled on
+  useEffect(() => {
+    if (readAloud) {
+      speakTextNativeOrWeb(steps[currentStepIdx]?.instruction || '');
+    } else {
+      stopSpeechNativeOrWeb();
+    }
+    return () => {
+      stopSpeechNativeOrWeb();
+    };
+  }, [readAloud, currentStepIdx]);
+
+  // #5 Hands-free voice control (native SpeechRecognizer on Android, Web Speech fallback in browser)
   useEffect(() => {
     if (!voiceEnabled || !voiceSupported) return;
+    if (nativeVoice) {
+      const unsub = subscribeNativeBridgeEvent((ev) => {
+        if (ev.type === 'voiceCommand') {
+          if (ev.command === 'next') {
+            setCurrentStepIdx((i) => Math.min(steps.length - 1, i + 1));
+          } else if (ev.command === 'previous') {
+            setCurrentStepIdx((i) => Math.max(0, i - 1));
+          } else if (ev.command === 'repeat') {
+            speakTextNativeOrWeb(currentStepRef.current?.instruction || '');
+          } else if (ev.command === 'timer' && ev.minutes && ev.minutes > 0) {
+            onStartTimer(`${ev.minutes} min`, ev.minutes);
+          }
+        } else if (ev.type === 'voiceState' && !ev.listening) {
+          setVoiceEnabled(false);
+        }
+      });
+      startNativeVoiceCommands();
+      return () => {
+        unsub();
+        stopNativeVoiceCommands();
+      };
+    }
+
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) return;
     const rec = new SpeechRec();
@@ -73,6 +141,8 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
         setCurrentStepIdx((i) => Math.min(steps.length - 1, i + 1));
       } else if (transcript.includes('previous') || transcript.includes('back')) {
         setCurrentStepIdx((i) => Math.max(0, i - 1));
+      } else if (transcript.includes('repeat') || transcript.includes('read')) {
+        speakTextNativeOrWeb(currentStepRef.current?.instruction || '');
       } else {
         const tm = transcript.match(/timer\s+(?:for\s+)?(\d+)\s*(?:min|minute|minutes)?/);
         if (tm) {
@@ -100,7 +170,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
         rec.stop();
       } catch {}
     };
-  }, [voiceEnabled, voiceSupported, steps.length, onStartTimer]);
+  }, [voiceEnabled, voiceSupported, nativeVoice, steps.length, onStartTimer]);
 
   const currentStep = steps[currentStepIdx];
 
@@ -238,13 +308,24 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
               id="cook-mode-voice-btn"
               className={`btn btn-sm ${voiceEnabled ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setVoiceEnabled((v) => !v)}
-              title='Voice commands: "next step", "previous step", "timer 5 minutes"'
+              title='Voice commands: "next step", "previous step", "repeat", "timer 5 minutes"'
               style={{ fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
             >
               {voiceEnabled ? <Mic size={14} /> : <MicOff size={14} />}
               <span>{voiceEnabled ? 'Listening' : 'Voice'}</span>
             </button>
           )}
+          <button
+            type="button"
+            id="cook-mode-tts-btn"
+            className={`btn btn-sm ${readAloud ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setReadAloud((v) => !v)}
+            title="Read current step aloud"
+            style={{ fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
+          >
+            {readAloud ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            <span>{readAloud ? 'Reading' : 'Read'}</span>
+          </button>
         </div>
 
         <button onClick={onClose} className="btn btn-secondary btn-sm" style={{ padding: '0.5rem 1rem' }}>

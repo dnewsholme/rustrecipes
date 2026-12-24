@@ -17,6 +17,7 @@ import {
   Printer,
   Share2,
   AlertTriangle,
+  Wifi,
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -27,7 +28,12 @@ import {
   isNetworkError,
 } from '../utils/offlineSync';
 import { showToast } from './Toast';
-import { printNativeOrBrowser, setNativeVolumeNavEnabled } from '../utils/nativeBle';
+import {
+  canWriteNfcTag,
+  printNativeOrBrowser,
+  setNativeVolumeNavEnabled,
+  writeNfcRecipeTag,
+} from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -677,6 +683,20 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             >
               <Share2 size={16} />
               <span>{creatingShare ? 'Creating...' : shareCopied ? 'Link Copied!' : 'Share'}</span>
+            </button>
+          )}
+
+          {canWriteNfcTag() && (
+            <button
+              type="button"
+              id="write-nfc-tag-btn"
+              onClick={() => writeNfcRecipeTag(recipe.id, recipe.title)}
+              className="btn btn-secondary btn-sm no-print"
+              title="Write an NFC tag that opens this recipe"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+            >
+              <Wifi size={16} />
+              <span>NFC Tag</span>
             </button>
           )}
 

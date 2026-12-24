@@ -48,6 +48,15 @@ export interface NativeBleBridgeApi {
   scheduleTimer?(timerId: string, label: string, durationSeconds: number): void;
   cancelTimer?(timerId: string): void;
   setTimerMuted?(timerId: string, muted: boolean): void;
+  canScheduleExactAlarms?(): boolean;
+  requestExactAlarmPermission?(): void;
+  isNativeVoiceAvailable?(): boolean;
+  startVoiceCommands?(): boolean;
+  stopVoiceCommands?(): void;
+  speakText?(text: string): void;
+  stopSpeaking?(): void;
+  canWriteNfc?(): boolean;
+  writeNfcUri?(uri: string, label: string): void;
   setSystemBarTheme?(bgHex: string, isLight: boolean): void;
   canUseBiometric?(): boolean;
   isBiometricLockEnabled?(): boolean;
@@ -85,6 +94,8 @@ export type NativeBleEvent =
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
   | { type: 'uiAction'; action: 'markPulled' | 'muteAlarm' | string }
   | { type: 'volumeKey'; direction: 'up' | 'down' }
+  | { type: 'voiceCommand'; command: 'next' | 'previous' | 'repeat' | 'timer'; transcript: string; minutes?: number }
+  | { type: 'voiceState'; listening: boolean; error?: string }
   | { type: 'biometricLoginResult'; success: boolean; message?: string; token?: string }
   | { type: 'diag'; level: 'info' | 'warn' | 'error'; op: string; detail: string }
   | NativeSharedFileEvent
@@ -279,6 +290,141 @@ export function setNativeTimerMuted(timerId: string, muted: boolean): void {
   } catch {
     // Older APK
   }
+}
+
+export function getNativeExactAlarmStatus(): { supported: boolean; allowed: boolean } {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.canScheduleExactAlarms) return { supported: false, allowed: true };
+  try {
+    return { supported: true, allowed: Boolean(bridge.canScheduleExactAlarms()) };
+  } catch {
+    return { supported: false, allowed: true };
+  }
+}
+
+export function requestNativeExactAlarmPermission(): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.requestExactAlarmPermission) return;
+  try {
+    bridge.requestExactAlarmPermission();
+  } catch {
+    // Older APK
+  }
+}
+
+export function isNativeVoiceAvailable(): boolean {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.isNativeVoiceAvailable) return false;
+  try {
+    return Boolean(bridge.isNativeVoiceAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export function startNativeVoiceCommands(): boolean {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.startVoiceCommands) return false;
+  try {
+    return Boolean(bridge.startVoiceCommands());
+  } catch {
+    return false;
+  }
+}
+
+export function stopNativeVoiceCommands(): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.stopVoiceCommands) return;
+  try {
+    bridge.stopVoiceCommands();
+  } catch {
+    // Older APK
+  }
+}
+
+export function speakTextNativeOrWeb(text: string): void {
+  const clean = text.trim();
+  if (!clean) return;
+  const bridge = getRawNativeBridge();
+  if (bridge?.speakText) {
+    try {
+      bridge.speakText(clean);
+      return;
+    } catch {
+      // Fallback to Web Speech API
+    }
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(clean);
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // Ignore unavailable synthesis
+    }
+  }
+}
+
+export function stopSpeechNativeOrWeb(): void {
+  const bridge = getRawNativeBridge();
+  if (bridge?.stopSpeaking) {
+    try {
+      bridge.stopSpeaking();
+      return;
+    } catch {
+      // Fallback
+    }
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export function canWriteNfcTag(): boolean {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.canWriteNfc) return false;
+  try {
+    return Boolean(bridge.canWriteNfc());
+  } catch {
+    return false;
+  }
+}
+
+export function writeNfcRecipeTag(slug: string, title: string): boolean {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.writeNfcUri) return false;
+  try {
+    bridge.writeNfcUri(`rustrecipes://recipe/${encodeURIComponent(slug)}`, title);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const nativeEventListeners = new Set<(event: NativeBleEvent) => void>();
+
+export function subscribeNativeBridgeEvent(listener: (event: NativeBleEvent) => void): () => void {
+  nativeEventListeners.add(listener);
+  if (typeof window !== 'undefined') {
+    const existing = window.__rrNativeBleEvent;
+    const wrapped = (ev: NativeBleEvent) => {
+      nativeEventListeners.forEach((fn) => fn(ev));
+      if (existing && existing !== wrapped) {
+        existing(ev);
+      }
+    };
+    if (!(existing as any)?.__rrHasFanout) {
+      (wrapped as any).__rrHasFanout = true;
+      window.__rrNativeBleEvent = wrapped;
+    }
+  }
+  return () => {
+    nativeEventListeners.delete(listener);
+  };
 }
 
 export function getNativeBiometricState(): {
