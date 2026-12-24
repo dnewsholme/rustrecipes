@@ -94,9 +94,13 @@ declare global {
   }
 }
 
-export function getNativeBleBridge(): NativeBleBridgeApi | null {
+export function getRawNativeBridge(): NativeBleBridgeApi | null {
   if (typeof window === 'undefined') return null;
-  const bridge = window.RustRecipesNativeBle;
+  return window.RustRecipesNativeBle ?? null;
+}
+
+export function getNativeBleBridge(): NativeBleBridgeApi | null {
+  const bridge = getRawNativeBridge();
   if (!bridge) return null;
   try {
     return bridge.isAvailable() ? bridge : null;
@@ -207,7 +211,7 @@ export function syncNativeSystemBarTheme(themeId: string): void {
 }
 
 export function printNativeOrBrowser(jobName = 'RustRecipes'): void {
-  const bridge = getNativeBleBridge();
+  const bridge = getRawNativeBridge();
   if (bridge?.printCurrentPage) {
     try {
       bridge.printCurrentPage(jobName);
@@ -222,7 +226,7 @@ export function printNativeOrBrowser(jobName = 'RustRecipes'): void {
 }
 
 export function printNativeHtml(html: string, jobName = 'RustRecipes Report'): boolean {
-  const bridge = getNativeBleBridge();
+  const bridge = getRawNativeBridge();
   if (!bridge?.printHtml) return false;
   try {
     bridge.printHtml(html, jobName);
@@ -233,7 +237,7 @@ export function printNativeHtml(html: string, jobName = 'RustRecipes Report'): b
 }
 
 export function scheduleNativeTimer(timerId: string, label: string, durationSeconds: number): boolean {
-  const bridge = getNativeBleBridge();
+  const bridge = getRawNativeBridge();
   if (!bridge?.scheduleTimer) return false;
   try {
     bridge.scheduleTimer(timerId, label, Math.max(1, Math.round(durationSeconds)));
@@ -244,7 +248,7 @@ export function scheduleNativeTimer(timerId: string, label: string, durationSeco
 }
 
 export function cancelNativeTimer(timerId: string): void {
-  const bridge = getNativeBleBridge();
+  const bridge = getRawNativeBridge();
   if (!bridge?.cancelTimer) return;
   try {
     bridge.cancelTimer(timerId);

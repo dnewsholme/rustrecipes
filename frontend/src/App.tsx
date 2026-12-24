@@ -292,8 +292,50 @@ export const App: React.FC = () => {
     }
   }, [auth.user?.id]);
 
-  // Timers
-  const [timers, setTimers] = useState<ActiveTimer[]>([]);
+  // Timers (persisted across page reloads with endAtMs timestamp)
+  const TIMERS_STORAGE_KEY = 'rustrecipes_active_timers_v1';
+  const [timers, setTimers] = useState<Array<ActiveTimer & { endAtMs?: number | null }>>(() => {
+    try {
+      const raw = localStorage.getItem(TIMERS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const now = Date.now();
+      return parsed
+        .filter((t) => t && typeof t.id === 'string' && typeof t.label === 'string')
+        .map((t) => {
+          const isRunning = Boolean(t.isRunning);
+          const endAtMs = typeof t.endAtMs === 'number' ? t.endAtMs : null;
+          const remainingSeconds =
+            isRunning && endAtMs != null
+              ? Math.max(0, Math.ceil((endAtMs - now) / 1000))
+              : Math.max(0, Number(t.remainingSeconds) || 0);
+          return {
+            id: t.id,
+            label: t.label,
+            totalSeconds: Math.max(1, Number(t.totalSeconds) || remainingSeconds || 1),
+            remainingSeconds,
+            isRunning: isRunning && remainingSeconds > 0,
+            endAtMs: isRunning && remainingSeconds > 0 ? endAtMs : null,
+          };
+        })
+        .filter((t) => t.remainingSeconds > 0);
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (timers.length === 0) {
+        localStorage.removeItem(TIMERS_STORAGE_KEY);
+      } else {
+        localStorage.setItem(TIMERS_STORAGE_KEY, JSON.stringify(timers));
+      }
+    } catch {
+      // ignore quota errors
+    }
+  }, [timers]);
 
   // Apply theme to document and sync Android system bars when running in native shell
   useEffect(() => {
@@ -650,14 +692,18 @@ export const App: React.FC = () => {
     updateAppBadge(activeTimers > 0 ? activeTimers : shoppingListCount);
   }, [timers, shoppingListCount]);
 
-  // Timers countdown ticker
+  // Timers countdown ticker (anchored to endAtMs so reloads/throttling stay accurate)
   useEffect(() => {
     const interval = setInterval(() => {
+      const now = Date.now();
       setTimers((prev) =>
         prev.map((t) => {
           if (!t.isRunning || t.remainingSeconds <= 0) return t;
-          const next = t.remainingSeconds - 1;
-          if (next === 0) {
+          const next =
+            t.endAtMs != null
+              ? Math.max(0, Math.ceil((t.endAtMs - now) / 1000))
+              : t.remainingSeconds - 1;
+          if (next === 0 && t.remainingSeconds > 0) {
             showTimerNotification(t.label);
             if (!isNativeAndroidBleAvailable()) {
               triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
@@ -672,6 +718,7 @@ export const App: React.FC = () => {
               osc.start();
               osc.stop(ctx.currentTime + 0.8);
             } catch {}
+            return { ...t, remainingSeconds: 0, isRunning: false, endAtMs: null };
           }
           return { ...t, remainingSeconds: next };
         })
@@ -684,12 +731,13 @@ export const App: React.FC = () => {
     requestTimerNotificationPermission();
     const secs = Math.max(1, Math.round(minutes * 60));
     const timerId = Math.random().toString(36).substring(7);
-    const newTimer: ActiveTimer = {
+    const newTimer: ActiveTimer & { endAtMs?: number | null } = {
       id: timerId,
       label,
       totalSeconds: secs,
       remainingSeconds: secs,
       isRunning: true,
+      endAtMs: Date.now() + secs * 1000,
     };
     scheduleNativeTimer(timerId, label, secs);
     setTimers((prev) => [...prev, newTimer]);
@@ -702,10 +750,11 @@ export const App: React.FC = () => {
         const nextRunning = !t.isRunning;
         if (nextRunning && t.remainingSeconds > 0) {
           scheduleNativeTimer(t.id, t.label, t.remainingSeconds);
+          return { ...t, isRunning: true, endAtMs: Date.now() + t.remainingSeconds * 1000 };
         } else {
           cancelNativeTimer(t.id);
+          return { ...t, isRunning: false, endAtMs: null };
         }
-        return { ...t, isRunning: nextRunning };
       })
     );
   };
@@ -713,7 +762,9 @@ export const App: React.FC = () => {
   const handleResetTimer = (id: string) => {
     cancelNativeTimer(id);
     setTimers((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, remainingSeconds: t.totalSeconds, isRunning: false } : t))
+      prev.map((t) =>
+        t.id === id ? { ...t, remainingSeconds: t.totalSeconds, isRunning: false, endAtMs: null } : t
+      )
     );
   };
 
