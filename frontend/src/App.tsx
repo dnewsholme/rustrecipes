@@ -35,6 +35,8 @@ import {
   consumeNativeBackgroundSyncSnapshot,
   printNativeOrBrowser,
   syncNativeSystemBarTheme,
+  triggerNativeCookAlarm,
+  triggerNativeHaptic,
 } from './utils/nativeBle';
 
 const RecipeDetail = lazy(() =>
@@ -654,6 +656,8 @@ export const App: React.FC = () => {
           const next = t.remainingSeconds - 1;
           if (next === 0) {
             showTimerNotification(t.label);
+            triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
+            triggerNativeHaptic(250);
             try {
               const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
               const osc = ctx.createOscillator();
