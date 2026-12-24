@@ -47,7 +47,9 @@ import {
 import { requestTimerNotificationPermission, showTimerNotification } from '../utils/pwa';
 import {
   connectNativeBleProbe,
+  getNativeBleBridge,
   isNativeAndroidBleAvailable,
+  startNativeMeatNetScan,
   stopNativeLiveCook,
   updateNativeLiveCook,
 } from '../utils/nativeBle';
@@ -1616,8 +1618,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const handleStartLeScan = async () => {
     setError(null);
+    const nativeScan = isNativeAndroidBleAvailable();
     const nav = navigator as any;
-    if (!bleSupported || typeof nav.bluetooth?.requestLEScan !== 'function') {
+    if (!nativeScan && (!bleSupported || typeof nav.bluetooth?.requestLEScan !== 'function')) {
       setError(
         'Nearby MeatNet Scanner requires Chrome with chrome://flags/#enable-experimental-web-platform-features enabled (or use the Bluetooth / Passive buttons).'
       );
@@ -1627,20 +1630,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setScannedDevices([]);
     setSelectedScanKey(null);
     setScanListExpanded(true);
-    setStatus('Scanning nearby MeatNet devices…');
+    setStatus(nativeScan ? 'Scanning nearby MeatNet devices (native BLE)…' : 'Scanning nearby MeatNet devices…');
     try {
-      const scan = await nav.bluetooth.requestLEScan({
-        filters: [{ manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] }],
-        keepRepeatedDevices: true,
-      });
-      scanStopRef.current = scan;
-      setScanning(true);
-
-      const onAdv = (event: any) => {
-        const payload: DataView | undefined = event.manufacturerData?.get(COMBUSTION_COMPANY_ID);
-        if (!payload) return;
+      const onAdvPayload = (payload: DataView, deviceId: string, deviceName: string | null, rawRssi: number | null) => {
         const info = identifyCombustionDevice(payload);
-        const key = info.serial || event.device?.id || event.device?.name || 'unknown';
+        const key = info.serial || deviceId || deviceName || 'unknown';
         const decoded =
           info.type === 'probe' || info.type === 'repeater'
             ? decodeCombustionStatusPayload(
@@ -1649,15 +1643,12 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 true
               )
             : null;
-        const rawRssi = typeof event.rssi === 'number' ? event.rssi : null;
         if (rawRssi != null && (!selectedScanKeyRef.current || selectedScanKeyRef.current === key)) {
           setLastRssi(rawRssi);
         }
 
         setScannedDevices((prev) => {
           const existing = prev.find((d) => d.key === key);
-          // Sticky device type: don't let repeated MeatNet status frames (e.g. 0x05) or unknown packets
-          // overwrite an already-identified Probe/Display/Booster.
           let type = existing?.type ?? info.type;
           let typeLabel = existing?.typeLabel ?? info.label;
           if (!existing || existing.type === 'unknown') {
@@ -1668,7 +1659,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             typeLabel = 'Probe';
           }
 
-          // Smooth RSSI to prevent rapid flickering between signal labels
           const rssi =
             rawRssi == null
               ? existing?.rssi ?? null
@@ -1678,7 +1668,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
           const updated: ScannedMeatNetDevice = {
             key,
-            name: existing?.name || event.device?.name || typeLabel,
+            name: existing?.name || deviceName || typeLabel,
             type,
             typeLabel,
             serial: existing?.serial || info.serial,
@@ -1690,7 +1680,6 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           const rest = prev.filter((d) => d.key !== key);
           const next = [...rest, updated];
 
-          // Stable ordering: Probes first, then Display, Booster, Grill Gauge, Repeater, Engine, unknown
           const typeRank = (t: ScannedMeatNetDevice['type']) =>
             t === 'probe'
               ? 0
@@ -1719,6 +1708,31 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }
       };
 
+      if (nativeScan) {
+        const nativeScanHandle = startNativeMeatNetScan({
+          onAdvertisement: (adv) => onAdvPayload(adv.payload, adv.deviceId, adv.name, adv.rssi),
+          onError: (msg) => {
+            setError(msg);
+            setScanning(false);
+          },
+        });
+        scanStopRef.current = nativeScanHandle;
+        setScanning(true);
+        return;
+      }
+
+      const scan = await nav.bluetooth.requestLEScan({
+        filters: [{ manufacturerData: [{ companyIdentifier: COMBUSTION_COMPANY_ID }] }],
+        keepRepeatedDevices: true,
+      });
+      scanStopRef.current = scan;
+      setScanning(true);
+      const onAdv = (event: any) => {
+        const payload: DataView | undefined = event.manufacturerData?.get(COMBUSTION_COMPANY_ID);
+        if (!payload) return;
+        const rawRssi = typeof event.rssi === 'number' ? event.rssi : null;
+        onAdvPayload(payload, event.device?.id || '', event.device?.name || null, rawRssi);
+      };
       scanListenerRef.current = onAdv;
       nav.bluetooth.addEventListener('advertisementreceived', onAdv);
     } catch (err: any) {
@@ -3146,7 +3160,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 >
                   <Bluetooth size={13} /> Connect via Bluetooth (GATT)
                 </button>
-                {!isAndroid && (
+                {(!isAndroid || isNativeAndroidBleAvailable()) && (
                   <button
                     type="button"
                     id="probe-scan-nearby-btn"
@@ -3216,6 +3230,49 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 )}
               </div>
             )}
+
+            {isNativeAndroidBleAvailable() && (() => {
+              const bridge = getNativeBleBridge();
+              return (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.45rem',
+                    padding: '0.5rem 0.65rem',
+                    borderRadius: 8,
+                    background: 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.28)',
+                    fontSize: '0.76rem',
+                  }}
+                >
+                  <span>
+                    <strong>Native Android BLE active</strong>
+                    {bridge ? ` · v${bridge.getVersionName()}` : ''}
+                  </span>
+                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: '0.7rem', minHeight: 28, padding: '0 0.5rem' }}
+                      onClick={() => bridge?.changeServerUrl()}
+                    >
+                      Server URL
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: '0.7rem', minHeight: 28, padding: '0 0.5rem' }}
+                      onClick={() => bridge?.checkForUpdate()}
+                    >
+                      Check Update
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             <label
               style={{

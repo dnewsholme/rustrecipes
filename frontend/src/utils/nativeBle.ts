@@ -224,3 +224,61 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     }
   };
 }
+
+export interface NativeScanAdvertisement {
+  deviceId: string;
+  name: string | null;
+  rssi: number;
+  payload: DataView;
+}
+
+/**
+ * Runs an unfiltered native Android BluetoothLeScanner scan for MeatNet advertisements
+ * (Probe, Display, Booster, etc.) and delivers decoded manufacturerData DataViews.
+ */
+export function startNativeMeatNetScan(opts: {
+  onAdvertisement: (adv: NativeScanAdvertisement) => void;
+  onError: (msg: string) => void;
+}): { stop: () => void } {
+  const bridge = getNativeBleBridge();
+  if (!bridge) {
+    opts.onError('Native Android BLE bridge is unavailable.');
+    return { stop: () => {} };
+  }
+  bridge.ensurePermissions();
+  let stopped = false;
+
+  window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
+    if (stopped) return;
+    if (ev.type === 'error') {
+      opts.onError(ev.message);
+      return;
+    }
+    if (ev.type === 'scanResult') {
+      const mfgB64 = ev.manufacturerData?.[String(COMBUSTION_COMPANY_ID)];
+      if (!mfgB64) return;
+      opts.onAdvertisement({
+        deviceId: ev.deviceId,
+        name: ev.name,
+        rssi: ev.rssi,
+        payload: base64ToDataView(mfgB64),
+      });
+    }
+  };
+
+  bridge.startScan(undefined);
+
+  return {
+    stop: () => {
+      stopped = true;
+      try {
+        bridge.stopScan();
+      } catch {
+        // Ignore
+      }
+      if (window.__rrNativeBleEvent) {
+        delete window.__rrNativeBleEvent;
+      }
+    },
+  };
+}
