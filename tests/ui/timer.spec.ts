@@ -88,4 +88,38 @@ test.describe('Cooking Timer', () => {
     await expect(page.locator('#timer-display')).not.toHaveText('00:00:00');
     await expect(page.locator('#timer-start-btn')).toHaveText('Pause');
   });
+
+  test('floating timer pill syncs with header timer and expands controls on click', async ({ page }) => {
+    const isMobile = await page.evaluate(() => window.innerWidth <= 900);
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#timer-toggle-btn');
+    } else {
+      await page.click('#sidebar-timer-btn');
+    }
+    await page.fill('#timer-m', '2');
+    await page.click('#timer-start-btn');
+
+    // Floating pill should appear for header-started timer
+    const pill = page.locator('.timer-pill').first();
+    await expect(pill).toBeVisible();
+    await expect(pill).toContainText('02:0');
+
+    // Clicking the pill opens Pause / Mute / Cancel controls
+    await pill.click();
+    const popover = page.locator('.timer-popover');
+    await expect(popover).toBeVisible();
+    await expect(popover.getByRole('button', { name: 'Pause' })).toBeVisible();
+    await expect(popover.getByRole('button', { name: 'Mute' })).toBeVisible();
+    await expect(popover.getByRole('button', { name: 'Cancel' })).toBeVisible();
+
+    // Clicking Mute toggles to Unmute
+    await popover.getByRole('button', { name: 'Mute' }).click();
+    await expect(popover.getByRole('button', { name: 'Unmute' })).toBeVisible();
+
+    // Clicking Cancel removes the timer from both the pill and header timer
+    await popover.getByRole('button', { name: 'Cancel' }).click();
+    await expect(pill).toHaveCount(0);
+    await expect(page.locator('#timer-display')).toHaveText('00:00:00');
+  });
 });

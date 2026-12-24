@@ -35,8 +35,10 @@ import {
   cancelNativeTimer,
   consumeNativeBackgroundSyncSnapshot,
   isNativeAndroidBleAvailable,
+  muteNativeCookAlarm,
   printNativeOrBrowser,
   scheduleNativeTimer,
+  setNativeTimerMuted,
   syncNativeSystemBarTheme,
   triggerNativeCookAlarm,
   triggerNativeHaptic,
@@ -316,6 +318,7 @@ export const App: React.FC = () => {
             totalSeconds: Math.max(1, Number(t.totalSeconds) || remainingSeconds || 1),
             remainingSeconds,
             isRunning: isRunning && remainingSeconds > 0,
+            muted: Boolean(t.muted),
             endAtMs: isRunning && remainingSeconds > 0 ? endAtMs : null,
           };
         })
@@ -704,7 +707,7 @@ export const App: React.FC = () => {
 
   // Timers countdown ticker (anchored to endAtMs so reloads/throttling stay accurate)
   useEffect(() => {
-    const interval = setInterval(() => {
+    const tick = () => {
       const now = Date.now();
       setTimers((prev) =>
         prev.map((t) => {
@@ -714,43 +717,120 @@ export const App: React.FC = () => {
               ? Math.max(0, Math.ceil((t.endAtMs - now) / 1000))
               : t.remainingSeconds - 1;
           if (next === 0 && t.remainingSeconds > 0) {
-            showTimerNotification(t.label);
-            if (!isNativeAndroidBleAvailable()) {
-              triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
+            if (!t.muted) {
+              showTimerNotification(t.label);
+              if (!isNativeAndroidBleAvailable()) {
+                triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
+              }
+              triggerNativeHaptic(250);
+              if (localStorage.getItem('timer_sound_enabled') !== 'false') {
+                try {
+                  const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+                  const osc = ctx.createOscillator();
+                  osc.type = 'sine';
+                  osc.frequency.setValueAtTime(800, ctx.currentTime);
+                  osc.connect(ctx.destination);
+                  osc.start();
+                  osc.stop(ctx.currentTime + 0.8);
+                } catch {}
+              }
             }
-            triggerNativeHaptic(250);
-            try {
-              const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-              const osc = ctx.createOscillator();
-              osc.type = 'sine';
-              osc.frequency.setValueAtTime(800, ctx.currentTime);
-              osc.connect(ctx.destination);
-              osc.start();
-              osc.stop(ctx.currentTime + 0.8);
-            } catch {}
             return { ...t, remainingSeconds: 0, isRunning: false, endAtMs: null };
           }
           return { ...t, remainingSeconds: next };
         })
       );
-    }, 1000);
-    return () => clearInterval(interval);
+    };
+    const interval = setInterval(tick, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    const onNativeCancel = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) {
+        setTimers((prev) => prev.filter((t) => t.id !== id));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('rr-timer-cancel', onNativeCancel);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('rr-timer-cancel', onNativeCancel);
+    };
   }, []);
 
-  const handleStartTimer = (label: string, minutes: number) => {
+  const handleStartTimerSeconds = (label: string, seconds: number) => {
+    const secs = Math.max(1, Math.round(seconds));
     requestTimerNotificationPermission();
-    const secs = Math.max(1, Math.round(minutes * 60));
     const timerId = Math.random().toString(36).substring(7);
-    const newTimer: ActiveTimer & { endAtMs?: number | null } = {
+    const newTimer: ActiveTimer = {
       id: timerId,
       label,
       totalSeconds: secs,
       remainingSeconds: secs,
       isRunning: true,
+      muted: false,
       endAtMs: Date.now() + secs * 1000,
     };
     scheduleNativeTimer(timerId, label, secs);
     setTimers((prev) => [...prev, newTimer]);
+  };
+
+  const handleStartTimer = (label: string, minutes: number) => {
+    handleStartTimerSeconds(label, Math.max(1, Math.round(minutes * 60)));
+  };
+
+  const handleAddTimerSeconds = (id: string, deltaSeconds: number) => {
+    if (deltaSeconds <= 0) return;
+    setTimers((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const baseRem =
+          t.isRunning && t.endAtMs != null
+            ? Math.max(0, Math.ceil((t.endAtMs - Date.now()) / 1000))
+            : t.remainingSeconds;
+        const nextRem = baseRem + deltaSeconds;
+        if (t.isRunning) {
+          scheduleNativeTimer(t.id, t.label, nextRem);
+          return {
+            ...t,
+            totalSeconds: Math.max(t.totalSeconds, nextRem),
+            remainingSeconds: nextRem,
+            endAtMs: Date.now() + nextRem * 1000,
+          };
+        }
+        return {
+          ...t,
+          totalSeconds: Math.max(t.totalSeconds, nextRem),
+          remainingSeconds: nextRem,
+        };
+      })
+    );
+  };
+
+  const handleToggleMuteTimer = (id: string) => {
+    setTimers((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const nextMuted = !t.muted;
+        setNativeTimerMuted(id, nextMuted);
+        if (nextMuted && t.remainingSeconds === 0) {
+          muteNativeCookAlarm();
+        }
+        return { ...t, muted: nextMuted };
+      })
+    );
+  };
+
+  const handleStopAllTimerAlarms = () => {
+    muteNativeCookAlarm();
+    setTimers((prev) => {
+      prev.forEach((t) => {
+        if (t.remainingSeconds === 0) cancelNativeTimer(t.id);
+      });
+      return prev.filter((t) => t.remainingSeconds > 0);
+    });
   };
 
   const handleToggleTimer = (id: string) => {
@@ -1041,6 +1121,12 @@ export const App: React.FC = () => {
         setTheme={setTheme}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
+        timers={timers}
+        onStartTimerSeconds={handleStartTimerSeconds}
+        onToggleTimer={handleToggleTimer}
+        onAddTimerSeconds={handleAddTimerSeconds}
+        onRemoveTimer={handleRemoveTimer}
+        onStopTimerAlarms={handleStopAllTimerAlarms}
       />
 
       <main className="main-content">
@@ -1819,6 +1905,7 @@ export const App: React.FC = () => {
         onToggleTimer={handleToggleTimer}
         onResetTimer={handleResetTimer}
         onRemoveTimer={handleRemoveTimer}
+        onToggleMuteTimer={handleToggleMuteTimer}
       />
 
       {/* Floating Bottom Shopping List / Meal Plan Bar */}

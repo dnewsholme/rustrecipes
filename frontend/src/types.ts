@@ -349,6 +349,8 @@ export interface ActiveTimer {
   totalSeconds: number;
   remainingSeconds: number;
   isRunning: boolean;
+  muted?: boolean;
+  endAtMs?: number | null;
 }
 
 export interface UserApiToken {

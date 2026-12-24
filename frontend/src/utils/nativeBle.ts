@@ -47,6 +47,7 @@ export interface NativeBleBridgeApi {
   printHtml?(html: string, jobName: string): void;
   scheduleTimer?(timerId: string, label: string, durationSeconds: number): void;
   cancelTimer?(timerId: string): void;
+  setTimerMuted?(timerId: string, muted: boolean): void;
   setSystemBarTheme?(bgHex: string, isLight: boolean): void;
   canUseBiometric?(): boolean;
   isBiometricLockEnabled?(): boolean;
@@ -265,6 +266,16 @@ export function cancelNativeTimer(timerId: string): void {
   if (!bridge?.cancelTimer) return;
   try {
     bridge.cancelTimer(timerId);
+  } catch {
+    // Older APK
+  }
+}
+
+export function setNativeTimerMuted(timerId: string, muted: boolean): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.setTimerMuted) return;
+  try {
+    bridge.setTimerMuted(timerId, muted);
   } catch {
     // Older APK
   }
