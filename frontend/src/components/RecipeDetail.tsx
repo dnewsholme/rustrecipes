@@ -27,7 +27,7 @@ import {
   isNetworkError,
 } from '../utils/offlineSync';
 import { showToast } from './Toast';
-import { setNativeVolumeNavEnabled } from '../utils/nativeBle';
+import { printNativeOrBrowser, setNativeVolumeNavEnabled } from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -625,7 +625,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => printNativeOrBrowser(recipe.title || 'RustRecipes Recipe')}
             className="btn btn-secondary btn-sm no-print"
             title="Print recipe"
             style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}

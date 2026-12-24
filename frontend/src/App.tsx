@@ -19,14 +19,23 @@ import {
   OFFLINE_SYNC_EVENT,
   cacheMealPlan,
   cacheRecipesList,
+  clearSyncQueue,
+  describeSyncAction,
   enqueueSyncAction,
   flushOfflineSyncQueue,
   getCachedMealPlan,
   getCachedRecipesList,
   getPendingSyncCount,
+  getPendingSyncQueue,
   isNetworkError,
   removeCachedRecipe,
+  removeSyncAction,
 } from './utils/offlineSync';
+import {
+  consumeNativeBackgroundSyncSnapshot,
+  printNativeOrBrowser,
+  syncNativeSystemBarTheme,
+} from './utils/nativeBle';
 
 const RecipeDetail = lazy(() =>
   import('./components/RecipeDetail').then((m) => ({ default: m.RecipeDetail }))
@@ -116,6 +125,7 @@ export const App: React.FC = () => {
   );
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingSyncCount());
   const [syncingOffline, setSyncingOffline] = useState<boolean>(false);
+  const [syncInspectorOpen, setSyncInspectorOpen] = useState<boolean>(false);
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('recent_recipes') || '[]');
@@ -280,10 +290,11 @@ export const App: React.FC = () => {
   // Timers
   const [timers, setTimers] = useState<ActiveTimer[]>([]);
 
-  // Apply theme to document
+  // Apply theme to document and sync Android system bars when running in native shell
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('theme', theme);
+    syncNativeSystemBarTheme(theme);
   }, [theme]);
 
   // Apply custom site title & accent color when configured in Admin Settings
@@ -554,9 +565,45 @@ export const App: React.FC = () => {
       const count = (e as CustomEvent<{ count?: number }>).detail?.count;
       setPendingSyncCount(typeof count === 'number' ? count : getPendingSyncCount());
     };
+    const ingestBgSync = () => {
+      const snap = consumeNativeBackgroundSyncSnapshot();
+      if (!snap) return;
+      try {
+        if (snap.recipesJson) {
+          const parsed = JSON.parse(snap.recipesJson);
+          if (Array.isArray(parsed?.recipes)) {
+            cacheRecipesList(parsed.recipes, typeof parsed.total === 'number' ? parsed.total : parsed.recipes.length);
+            if (!navigator.onLine) {
+              setRecipes(parsed.recipes);
+              setTotalRecipeCount(typeof parsed.total === 'number' ? parsed.total : parsed.recipes.length);
+            }
+          }
+        }
+        if (snap.mealPlanJson) {
+          const parsed = JSON.parse(snap.mealPlanJson);
+          const meals = parsed?.meals || (Array.isArray(parsed) ? parsed : null);
+          if (Array.isArray(meals)) {
+            cacheMealPlan(meals);
+            if (!navigator.onLine) {
+              setMealPlanCount(meals.length);
+              setMealPlanIds(new Set(meals.map((m: any) => m.recipe_id)));
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed snapshot
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        ingestBgSync();
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener(OFFLINE_SYNC_EVENT, onSyncChanged);
+    document.addEventListener('visibilitychange', onVisibility);
+    ingestBgSync();
     if (navigator.onLine) {
       runOfflineSync(true);
     }
@@ -587,6 +634,7 @@ export const App: React.FC = () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener(OFFLINE_SYNC_EVENT, onSyncChanged);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pwa-update-available', onUpdate);
     };
   }, []);
@@ -937,16 +985,29 @@ export const App: React.FC = () => {
                 ? `Offline mode — showing cached recipes & meal plan${pendingSyncCount > 0 ? ` (${pendingSyncCount} pending sync)` : ''}`
                 : `${pendingSyncCount} offline change${pendingSyncCount === 1 ? '' : 's'} waiting to sync`}
             </span>
-            {!isOffline && pendingSyncCount > 0 && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ padding: '0.2rem 0.6rem', fontSize: '0.78rem' }}
-                disabled={syncingOffline}
-                onClick={() => runOfflineSync(false)}
-              >
-                {syncingOffline ? 'Syncing...' : 'Sync now'}
-              </button>
+            {pendingSyncCount > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <button
+                  type="button"
+                  id="offline-sync-review-btn"
+                  className="btn btn-secondary btn-sm"
+                  style={{ padding: '0.2rem 0.6rem', fontSize: '0.78rem' }}
+                  onClick={() => setSyncInspectorOpen(true)}
+                >
+                  Review
+                </button>
+                {!isOffline && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ padding: '0.2rem 0.6rem', fontSize: '0.78rem' }}
+                    disabled={syncingOffline}
+                    onClick={() => runOfflineSync(false)}
+                  >
+                    {syncingOffline ? 'Syncing...' : 'Sync now'}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1446,7 +1507,7 @@ export const App: React.FC = () => {
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigateTo('recipes')}>
                 Back to Recipes
               </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => printNativeOrBrowser('RustRecipes Shopping List')}>
                 Print
               </button>
             </div>
@@ -1912,6 +1973,113 @@ export const App: React.FC = () => {
           {toast.msg}
         </div>
       )}
+      {/* Offline Sync Queue Inspector Modal */}
+      {syncInspectorOpen && (
+        <div
+          id="offline-sync-inspector-modal"
+          className="no-print"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 10000,
+            background: 'rgba(0,0,0,0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+          onClick={() => setSyncInspectorOpen(false)}
+        >
+          <div
+            className="card"
+            style={{ width: '100%', maxWidth: 460, maxHeight: '80vh', overflowY: 'auto', padding: '1.25rem' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
+                Offline Sync Queue ({pendingSyncCount})
+              </h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSyncInspectorOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            {(() => {
+              const items = getPendingSyncQueue();
+              if (items.length === 0) {
+                return (
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', margin: '0.5rem 0' }}>
+                    No pending offline changes.
+                  </p>
+                );
+              }
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  {items.map((item) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.5rem',
+                        padding: '0.55rem 0.7rem',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border)',
+                        fontSize: '0.82rem',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                          {describeSyncAction(item)}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          {new Date(item.ts).toLocaleString()}
+                          {item.retries > 0 ? ` · Retries: ${item.retries}/3` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--danger)', padding: '0.2rem 0.45rem', fontSize: '0.75rem' }}
+                        onClick={() => removeSyncAction(item.id)}
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  ))}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.65rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => {
+                        if (confirm('Discard all pending offline changes?')) {
+                          clearSyncQueue();
+                          setSyncInspectorOpen(false);
+                        }
+                      }}
+                    >
+                      Discard All
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={isOffline || syncingOffline}
+                      onClick={() => {
+                        setSyncInspectorOpen(false);
+                        runOfflineSync(false);
+                      }}
+                    >
+                      {syncingOffline ? 'Syncing...' : 'Retry All'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
       <ToastContainer />
     </div>
   );

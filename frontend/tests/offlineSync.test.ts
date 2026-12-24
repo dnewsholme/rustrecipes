@@ -46,6 +46,7 @@ const {
   cacheRecipeDetail,
   cacheRecipesList,
   clearSyncQueue,
+  describeSyncAction,
   enqueueSyncAction,
   flushOfflineSyncQueue,
   getCachedMealPlan,
@@ -55,6 +56,7 @@ const {
   getPendingSyncQueue,
   isNetworkError,
   removeCachedRecipe,
+  removeSyncAction,
 } = await import('../src/utils/offlineSync.ts');
 
 function makeExecutor(overrides: Record<string, (...args: any[]) => Promise<any>> = {}) {
@@ -198,4 +200,22 @@ test('drops permanently failing action after max retries and detects network err
   assert.deepEqual(third, { synced: 0, failed: 1, remaining: 0 });
   clearSyncQueue();
   assert.equal(getPendingSyncCount(), 0);
+});
+
+test('describes and removes individual sync queue items', () => {
+  const a1 = enqueueSyncAction({
+    type: 'recipe_create',
+    tempId: 'tmp-1',
+    input: { title: 'Focaccia', tags: [], ingredients: [], markdown: '' },
+  });
+  const a2 = enqueueSyncAction({
+    type: 'meal_plan_assign',
+    recipeId: 'r1',
+    dayOfWeek: 'Sunday',
+  });
+  assert.equal(describeSyncAction(a1), 'Create recipe: Focaccia');
+  assert.equal(describeSyncAction(a2), 'Assign meal to Sunday (r1)');
+  removeSyncAction(a1.id);
+  assert.equal(getPendingSyncCount(), 1);
+  assert.equal(getPendingSyncQueue()[0].id, a2.id);
 });

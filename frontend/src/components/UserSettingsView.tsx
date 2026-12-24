@@ -14,7 +14,14 @@ import {
   type ToggleableSection,
 } from '../utils/sections';
 import { checkPwaManifestHealth, type PwaManifestHealth } from '../utils/pwa';
-import { isNativeAndroidBleAvailable } from '../utils/nativeBle';
+import {
+  getNativeBackgroundSyncInfo,
+  getNativeBiometricState,
+  isNativeAndroidBleAvailable,
+  setNativeBackgroundSyncInterval,
+  setNativeBiometricLock,
+  triggerNativeBackgroundSync,
+} from '../utils/nativeBle';
 import {
   ArrowLeft,
   Moon,
@@ -69,6 +76,8 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     return localStorage.getItem('manualWakeLock') === 'true';
   });
   const [manifestHealth, setManifestHealth] = useState<PwaManifestHealth | null>(null);
+  const [biometricState, setBiometricState] = useState(() => getNativeBiometricState());
+  const [bgSyncInfo, setBgSyncInfo] = useState(() => getNativeBackgroundSyncInfo());
 
   useEffect(() => {
     if (isNativeAndroidBleAvailable()) return;
@@ -564,6 +573,89 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             >
               <Download size={15} /> Install App
             </button>
+          </div>
+        )}
+
+        {isNativeAndroidBleAvailable() && (
+          <div
+            id="android-native-settings"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.65rem',
+              padding: '0.75rem 0.9rem',
+              borderRadius: 10,
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Android App</div>
+            {biometricState.supported && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Biometric App Lock</div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                    Require fingerprint, face, or device PIN when reopening the app.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="android-biometric-toggle"
+                  className={`btn btn-sm ${biometricState.enabled ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    const next = !biometricState.enabled;
+                    if (setNativeBiometricLock(next)) {
+                      setBiometricState({ ...biometricState, enabled: next });
+                    }
+                  }}
+                >
+                  {biometricState.enabled ? 'On' : 'Off'}
+                </button>
+              </div>
+            )}
+            {bgSyncInfo && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Background Sync</div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                    Refresh cached recipes &amp; meal plan automatically.
+                    {bgSyncInfo.lastSyncedAt > 0
+                      ? ` Last: ${new Date(bgSyncInfo.lastSyncedAt).toLocaleString()}`
+                      : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <select
+                    id="android-bg-sync-interval"
+                    className="input"
+                    style={{ width: 'auto', padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
+                    value={bgSyncInfo.intervalHours}
+                    onChange={(e) => {
+                      const hrs = Number(e.target.value);
+                      setNativeBackgroundSyncInterval(hrs);
+                      setBgSyncInfo({ ...bgSyncInfo, intervalHours: hrs });
+                    }}
+                  >
+                    <option value={0}>Off</option>
+                    <option value={1}>Every 1h</option>
+                    <option value={3}>Every 3h</option>
+                    <option value={6}>Every 6h</option>
+                    <option value={12}>Every 12h</option>
+                  </select>
+                  <button
+                    type="button"
+                    id="android-bg-sync-now"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      triggerNativeBackgroundSync();
+                      setTimeout(() => setBgSyncInfo(getNativeBackgroundSyncInfo()), 1000);
+                    }}
+                  >
+                    Sync now
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

@@ -42,6 +42,16 @@ export interface NativeBleBridgeApi {
   triggerCookAlarm?(title: string, message: string): void;
   vibrate?(durationMs: number): void;
   setVolumeNavEnabled?(enabled: boolean): void;
+  printCurrentPage?(jobName: string): void;
+  setSystemBarTheme?(bgHex: string, isLight: boolean): void;
+  canUseBiometric?(): boolean;
+  isBiometricLockEnabled?(): boolean;
+  setBiometricLockEnabled?(enabled: boolean): boolean;
+  getBackgroundSyncIntervalHours?(): number;
+  setBackgroundSyncIntervalHours?(hours: number): void;
+  getLastBackgroundSyncAt?(): number;
+  triggerBackgroundSyncNow?(): void;
+  consumeBackgroundSyncSnapshot?(): string;
 }
 
 export type NativeSharedFileEvent = {
@@ -167,6 +177,116 @@ export function setNativeVolumeNavEnabled(enabled: boolean): void {
     bridge.setVolumeNavEnabled(enabled);
   } catch {
     // Older APK
+  }
+}
+
+const THEME_BAR_COLORS: Record<string, { hex: string; isLight: boolean }> = {
+  dark: { hex: '#0f1115', isLight: false },
+  light: { hex: '#f8fafc', isLight: true },
+  botanical: { hex: '#f4f1ea', isLight: true },
+  nord: { hex: '#2e3440', isLight: false },
+  midnight: { hex: '#000000', isLight: false },
+  espresso: { hex: '#17120e', isLight: false },
+};
+
+export function syncNativeSystemBarTheme(themeId: string): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.setSystemBarTheme) return;
+  const spec = THEME_BAR_COLORS[themeId] || THEME_BAR_COLORS.dark;
+  try {
+    bridge.setSystemBarTheme(spec.hex, spec.isLight);
+  } catch {
+    // Older APK
+  }
+}
+
+export function printNativeOrBrowser(jobName = 'RustRecipes'): void {
+  const bridge = getNativeBleBridge();
+  if (bridge?.printCurrentPage) {
+    try {
+      bridge.printCurrentPage(jobName);
+      return;
+    } catch {
+      // Fallback
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+    window.print();
+  }
+}
+
+export function getNativeBiometricState(): { supported: boolean; enabled: boolean } {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.canUseBiometric || !bridge?.isBiometricLockEnabled) {
+    return { supported: false, enabled: false };
+  }
+  try {
+    return {
+      supported: Boolean(bridge.canUseBiometric()),
+      enabled: Boolean(bridge.isBiometricLockEnabled()),
+    };
+  } catch {
+    return { supported: false, enabled: false };
+  }
+}
+
+export function setNativeBiometricLock(enabled: boolean): boolean {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.setBiometricLockEnabled) return false;
+  try {
+    return Boolean(bridge.setBiometricLockEnabled(enabled));
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeBackgroundSyncInfo(): { intervalHours: number; lastSyncedAt: number } | null {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.getBackgroundSyncIntervalHours) return null;
+  try {
+    return {
+      intervalHours: bridge.getBackgroundSyncIntervalHours(),
+      lastSyncedAt: bridge.getLastBackgroundSyncAt?.() || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeBackgroundSyncInterval(hours: number): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.setBackgroundSyncIntervalHours) return;
+  try {
+    bridge.setBackgroundSyncIntervalHours(hours);
+  } catch {
+    // Older APK
+  }
+}
+
+export function triggerNativeBackgroundSync(): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.triggerBackgroundSyncNow) return;
+  try {
+    bridge.triggerBackgroundSyncNow();
+  } catch {
+    // Older APK
+  }
+}
+
+export function consumeNativeBackgroundSyncSnapshot(): {
+  updatedAt: number;
+  recipesJson?: string;
+  mealPlanJson?: string;
+} | null {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.consumeBackgroundSyncSnapshot) return null;
+  try {
+    const raw = bridge.consumeBackgroundSyncSnapshot();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
   }
 }
 

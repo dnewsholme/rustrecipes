@@ -268,6 +268,36 @@ export function clearSyncQueue(): void {
   saveSyncQueue([]);
 }
 
+export function removeSyncAction(id: string): void {
+  const next = getPendingSyncQueue().filter((a) => a.id !== id);
+  saveSyncQueue(next);
+}
+
+export function describeSyncAction(action: OfflineSyncAction): string {
+  switch (action.type) {
+    case 'recipe_create':
+      return `Create recipe: ${action.input.title || 'Untitled'}`;
+    case 'recipe_update':
+      return `Update recipe: ${action.input.title || action.recipeId}`;
+    case 'recipe_delete':
+      return `Delete recipe (${action.recipeId})`;
+    case 'recipe_favorite':
+      return `Toggle favorite (${action.recipeId})`;
+    case 'recipe_notes':
+      return `Save notes (${action.recipeId})`;
+    case 'meal_plan_add':
+      return `Add ${action.recipeIds.length} meal${action.recipeIds.length === 1 ? '' : 's'} to plan`;
+    case 'meal_plan_toggle':
+      return `Toggle meal done (${action.recipeId})`;
+    case 'meal_plan_assign':
+      return `Assign meal to ${action.dayOfWeek || 'Unassigned'} (${action.recipeId})`;
+    case 'meal_plan_remove':
+      return `Remove meal from plan (${action.recipeId})`;
+    case 'meal_plan_clear':
+      return 'Clear meal plan';
+  }
+}
+
 export function enqueueSyncAction(actionInput: OfflineSyncActionInput): OfflineSyncAction {
   const action = {
     ...actionInput,
