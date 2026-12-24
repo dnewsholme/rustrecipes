@@ -4,6 +4,7 @@ import type { Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveMediaUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
 import { showToast } from './Toast';
+import { base64ToFile, consumePendingSharedFile } from '../utils/nativeBle';
 
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -241,6 +242,21 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
       localStorage.setItem('temp_unit', unit);
     } catch {}
   };
+
+  useEffect(() => {
+    const shared = consumePendingSharedFile();
+    if (!shared || shared.kind !== 'csv' || !fileInputRef.current) return;
+    try {
+      const file = base64ToFile(shared.dataBase64, 'shared-combustion.csv', shared.mimeType || 'text/csv');
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      fileInputRef.current.files = dt.files;
+      fileInputRef.current.dispatchEvent(new Event('change', { bubbles: true }));
+      showToast('Loaded shared Combustion CSV');
+    } catch {
+      // Ignore malformed shared file
+    }
+  }, []);
 
   const handleAssociateCook = async (entry: RecentCookLogEntry) => {
     const destRecipeId = reassignTargets[entry.id];

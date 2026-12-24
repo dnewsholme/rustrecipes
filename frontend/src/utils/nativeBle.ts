@@ -4,6 +4,7 @@ import {
   COMBUSTION_SERVICE_UUID,
   COMBUSTION_UART_RX_CHAR_UUID,
   COMBUSTION_UART_SERVICE_UUID,
+  COMBUSTION_UART_TX_CHAR_UUID,
   decodeCombustionStatusPayload,
   type LiveProbeSample,
 } from './combustionBle';
@@ -39,7 +40,16 @@ export interface NativeBleBridgeApi {
   setKeepScreenOn?(enabled: boolean): void;
   requestBatteryOptimizationExemption?(): void;
   triggerCookAlarm?(title: string, message: string): void;
+  vibrate?(durationMs: number): void;
+  setVolumeNavEnabled?(enabled: boolean): void;
 }
+
+export type NativeSharedFileEvent = {
+  type: 'sharedFile';
+  kind: 'csv' | 'image';
+  mimeType: string;
+  dataBase64: string;
+};
 
 export type NativeBleEvent =
   | {
@@ -55,13 +65,16 @@ export type NativeBleEvent =
   | { type: 'read' | 'notification'; serviceUuid: string; charUuid: string; status: number; value: string }
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
   | { type: 'uiAction'; action: 'markPulled' | 'muteAlarm' | string }
-  | { type: 'sharedFile'; kind: 'csv' | 'image'; mimeType: string; dataBase64: string }
+  | { type: 'volumeKey'; direction: 'up' | 'down' }
+  | { type: 'diag'; level: 'info' | 'warn' | 'error'; op: string; detail: string }
+  | NativeSharedFileEvent
   | { type: 'error'; message: string };
 
 declare global {
   interface Window {
     RustRecipesNativeBle?: NativeBleBridgeApi;
     __rrNativeBleEvent?: (event: NativeBleEvent) => void;
+    __rrPendingSharedFile?: NativeSharedFileEvent;
   }
 }
 
@@ -130,6 +143,51 @@ export function triggerNativeCookAlarm(title: string, message: string): void {
   }
 }
 
+export function triggerNativeHaptic(durationMs = 25): void {
+  const bridge = getNativeBleBridge();
+  if (bridge?.vibrate) {
+    try {
+      bridge.vibrate(durationMs);
+      return;
+    } catch {
+      // Fall back to navigator.vibrate
+    }
+  }
+  try {
+    navigator.vibrate?.(durationMs);
+  } catch {
+    // Unsupported
+  }
+}
+
+export function setNativeVolumeNavEnabled(enabled: boolean): void {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.setVolumeNavEnabled) return;
+  try {
+    bridge.setVolumeNavEnabled(enabled);
+  } catch {
+    // Older APK
+  }
+}
+
+export function consumePendingSharedFile(): NativeSharedFileEvent | null {
+  if (typeof window === 'undefined') return null;
+  const pending = window.__rrPendingSharedFile ?? null;
+  if (pending) {
+    delete window.__rrPendingSharedFile;
+  }
+  return pending;
+}
+
+export function base64ToFile(b64: string, filename: string, mimeType: string): File {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new File([bytes], filename, { type: mimeType });
+}
+
 export function sendNativeUartCommand(frame: Uint8Array, withResponse = true): boolean {
   const bridge = getNativeBleBridge();
   if (!bridge) return false;
@@ -170,6 +228,8 @@ export interface ConnectNativeBleOptions {
   onDisconnected: () => void;
   onError: (msg: string) => void;
   onUiAction?: (action: string) => void;
+  onUartTx?: (value: DataView) => void;
+  onDiag?: (level: 'info' | 'warn' | 'error', op: string, detail: string) => void;
 }
 
 /**
@@ -231,6 +291,8 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
         COMBUSTION_SERVICE_UUID,
         COMBUSTION_PROBE_STATUS_CHAR_UUID
       );
+      // Also subscribe to UART TX (6e400003) for historic log sync & command ACKs
+      bridge.startNotifications(COMBUSTION_UART_SERVICE_UUID, COMBUSTION_UART_TX_CHAR_UUID);
       bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
       opts.onConnected(deviceName, 'gatt');
       opts.onStatus(
@@ -241,8 +303,13 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       return;
     }
     if (ev.type === 'read' || ev.type === 'notification') {
-      if (ev.charUuid.toLowerCase() !== COMBUSTION_PROBE_STATUS_CHAR_UUID.toLowerCase()) return;
       if (!ev.value) return;
+      const charUuid = ev.charUuid.toLowerCase();
+      if (charUuid === COMBUSTION_UART_TX_CHAR_UUID.toLowerCase()) {
+        opts.onUartTx?.(base64ToDataView(ev.value));
+        return;
+      }
+      if (charUuid !== COMBUSTION_PROBE_STATUS_CHAR_UUID.toLowerCase()) return;
       const view = base64ToDataView(ev.value);
       const decoded = decodeCombustionStatusPayload(view, deviceName, false);
       if (decoded) {
@@ -258,6 +325,10 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     }
     if (ev.type === 'uiAction') {
       opts.onUiAction?.(ev.action);
+      return;
+    }
+    if (ev.type === 'diag') {
+      opts.onDiag?.(ev.level, ev.op, ev.detail);
     }
   };
 

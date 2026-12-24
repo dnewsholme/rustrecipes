@@ -55,6 +55,7 @@ import {
   startNativeMeatNetScan,
   stopNativeLiveCook,
   triggerNativeCookAlarm,
+  triggerNativeHaptic,
   updateNativeLiveCook,
 } from '../utils/nativeBle';
 import { extractCombustionMetricsFromCsv } from './CombustionChart';
@@ -289,6 +290,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       const alertText = `Probe reached ${formatTemp(latest.coreC, tempUnit)}`;
       showTimerNotification(alertText);
       triggerNativeCookAlarm('Target Temp Reached', alertText);
+      triggerNativeHaptic(200);
       try {
         const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
         const osc = ctx.createOscillator();
@@ -1190,11 +1192,19 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           setStatus(mode === 'gatt' ? `Connected (native GATT): ${name}` : `Receiving (native BLE): ${name}`);
           setError(null);
           setNativeKeepScreenOn(true);
+          triggerNativeHaptic(35);
         },
         onUiAction: (action) => {
           if (action === 'markPulled') {
             setRestStartedAt((prev) => prev ?? Date.now());
+            triggerNativeHaptic(30);
           }
+        },
+        onUartTx: (view) => {
+          pushBleDiag('info', 'native-uart-tx', `${view.byteLength}B ${bytesToHex(view).slice(0, 32)}`);
+        },
+        onDiag: (level, op, detail) => {
+          pushBleDiag(level, op, detail);
         },
         onDisconnected: () => {
           setGattState('disconnected');

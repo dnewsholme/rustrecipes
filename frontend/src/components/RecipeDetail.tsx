@@ -21,6 +21,7 @@ import {
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
 import { showToast } from './Toast';
+import { setNativeVolumeNavEnabled } from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -116,6 +117,12 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
 
   // Cook mode
   const [cookModeOpen, setCookModeOpen] = useState(false);
+
+  // Enable hardware volume-button step navigation while Cook Mode is active inside the Android app
+  useEffect(() => {
+    setNativeVolumeNavEnabled(cookModeOpen);
+    return () => setNativeVolumeNavEnabled(false);
+  }, [cookModeOpen]);
   const [showLiveProbe, setShowLiveProbe] = useState(false);
   const [expandedCookChartId, setExpandedCookChartId] = useState<string | null>(null);
   const [checkedIngredients, setCheckedIngredients] = useState<Set<number>>(new Set());
