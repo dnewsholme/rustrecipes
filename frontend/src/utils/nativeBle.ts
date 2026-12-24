@@ -50,6 +50,8 @@ export interface NativeBleBridgeApi {
   canUseBiometric?(): boolean;
   isBiometricLockEnabled?(): boolean;
   setBiometricLockEnabled?(enabled: boolean): boolean;
+  hasSavedBiometricLogin?(): boolean;
+  promptBiometricLogin?(): void;
   getBackgroundSyncIntervalHours?(): number;
   setBackgroundSyncIntervalHours?(hours: number): void;
   getLastBackgroundSyncAt?(): number;
@@ -79,6 +81,7 @@ export type NativeBleEvent =
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
   | { type: 'uiAction'; action: 'markPulled' | 'muteAlarm' | string }
   | { type: 'volumeKey'; direction: 'up' | 'down' }
+  | { type: 'biometricLoginResult'; success: boolean; message?: string }
   | { type: 'diag'; level: 'info' | 'warn' | 'error'; op: string; detail: string }
   | NativeSharedFileEvent
   | { type: 'error'; message: string };
@@ -250,19 +253,48 @@ export function cancelNativeTimer(timerId: string): void {
   }
 }
 
-export function getNativeBiometricState(): { supported: boolean; enabled: boolean } {
+export function getNativeBiometricState(): {
+  supported: boolean;
+  enabled: boolean;
+  hasSavedLogin: boolean;
+} {
   const bridge = getNativeBleBridge();
   if (!bridge?.canUseBiometric || !bridge?.isBiometricLockEnabled) {
-    return { supported: false, enabled: false };
+    return { supported: false, enabled: false, hasSavedLogin: false };
   }
   try {
     return {
       supported: Boolean(bridge.canUseBiometric()),
       enabled: Boolean(bridge.isBiometricLockEnabled()),
+      hasSavedLogin: Boolean(bridge.hasSavedBiometricLogin?.()),
     };
   } catch {
-    return { supported: false, enabled: false };
+    return { supported: false, enabled: false, hasSavedLogin: false };
   }
+}
+
+export function promptNativeBiometricLogin(): Promise<{ success: boolean; message?: string }> {
+  const bridge = getNativeBleBridge();
+  if (!bridge?.promptBiometricLogin) {
+    return Promise.resolve({ success: false, message: 'Biometric sign-in is unavailable in this app version.' });
+  }
+  return new Promise((resolve) => {
+    const prev = window.__rrNativeBleEvent;
+    window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
+      if (ev.type === 'biometricLoginResult') {
+        window.__rrNativeBleEvent = prev;
+        resolve({ success: ev.success, message: ev.message });
+        return;
+      }
+      prev?.(ev);
+    };
+    try {
+      bridge.promptBiometricLogin?.();
+    } catch {
+      window.__rrNativeBleEvent = prev;
+      resolve({ success: false, message: 'Failed to launch biometric prompt.' });
+    }
+  });
 }
 
 export function setNativeBiometricLock(enabled: boolean): boolean {

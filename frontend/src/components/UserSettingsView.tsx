@@ -593,9 +593,9 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             {biometricState.supported && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
                 <div>
-                  <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Biometric App Lock</div>
+                  <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Biometric Sign-In</div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                    Require fingerprint, face, or device PIN when reopening the app.
+                    Save your current session so you can sign in with fingerprint, face, or device PIN from the login screen.
                   </div>
                 </div>
                 <button

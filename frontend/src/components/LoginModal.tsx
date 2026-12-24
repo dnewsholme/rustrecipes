@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Key, LogIn, UserPlus } from 'lucide-react';
+import { X, Key, LogIn, UserPlus, Fingerprint } from 'lucide-react';
 import { decodeRequestOptions, serializeAssertion } from '../webauthn';
 import type { AuthState } from '../types';
 import { api, getAppBase } from '../api';
+import { getNativeBiometricState, promptNativeBiometricLogin } from '../utils/nativeBle';
 
 interface LoginModalProps {
   auth: AuthState;
@@ -27,6 +28,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
     return err ? err : null;
   });
   const [config, setConfig] = useState(auth.config);
+  const [hasBiometricLogin] = useState(() => getNativeBiometricState().hasSavedLogin);
 
   useEffect(() => {
     setTab(initialTab);
@@ -108,6 +110,31 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
       }
     } catch (err: any) {
       setError(err.message || 'Authentication failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleBiometricLogin = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await promptNativeBiometricLogin();
+      if (!res.success) {
+        if (res.message) setError(res.message);
+        return;
+      }
+      const authData = await api.getAuth();
+      if (authData.user) {
+        onLoginSuccess(authData.user);
+        onClose();
+        const base = getAppBase();
+        window.history.pushState(null, '', base ? `${base}/` : '/');
+      } else {
+        setError('Saved session has expired. Please sign in normally once to refresh Biometric Sign-In.');
+      }
+    } catch (err: any) {
+      setError(err.message || 'Biometric sign-in failed');
     } finally {
       setLoading(false);
     }
@@ -198,6 +225,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
             }}
           >
             {error}
+          </div>
+        )}
+
+        {/* Native Android Biometric Sign-In Button */}
+        {tab === 'login' && hasBiometricLogin && !ssoMfaPending && (
+          <div style={{ marginBottom: '0.85rem' }}>
+            <button
+              id="biometric-login-btn"
+              type="button"
+              onClick={handleBiometricLogin}
+              disabled={loading}
+              className="btn btn-primary"
+              style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem' }}
+            >
+              <Fingerprint size={18} />
+              <span>Sign in with Biometrics</span>
+            </button>
           </div>
         )}
 
