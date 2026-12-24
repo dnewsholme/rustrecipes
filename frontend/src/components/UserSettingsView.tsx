@@ -590,29 +590,6 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             }}
           >
             <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Android App</div>
-            {biometricState.supported && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Biometric Sign-In</div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                    Save your current session so you can sign in with fingerprint, face, or device PIN from the login screen.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  id="android-biometric-toggle"
-                  className={`btn btn-sm ${biometricState.enabled ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => {
-                    const next = !biometricState.enabled;
-                    if (setNativeBiometricLock(next)) {
-                      setBiometricState({ ...biometricState, enabled: next });
-                    }
-                  }}
-                >
-                  {biometricState.enabled ? 'On' : 'Off'}
-                </button>
-              </div>
-            )}
             {bgSyncInfo && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <div>
@@ -1496,6 +1473,30 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               <KeyRound size={14} /> Manage Passkeys
             </button>
           </div>
+
+          {isNativeAndroidBleAvailable() && biometricState.supported && (
+            <div style={rowStyle} id="android-biometric-settings-row">
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '0.94rem' }}>Biometric Sign-In</div>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                  Save your current session on this Android device so you can sign in with fingerprint, face, or device PIN from the login screen.
+                </div>
+              </div>
+              <button
+                type="button"
+                id="android-biometric-toggle"
+                className={`btn btn-sm ${biometricState.enabled ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  const next = !biometricState.enabled;
+                  if (setNativeBiometricLock(next)) {
+                    setBiometricState({ ...biometricState, enabled: next });
+                  }
+                }}
+              >
+                {biometricState.enabled ? 'On' : 'Off'}
+              </button>
+            </div>
+          )}
 
           {/* Two-Factor Authentication (TOTP MFA) */}
           <div id="mfa-settings-section" style={{ borderTop: '1px solid var(--border)', paddingTop: '0.85rem', display: 'grid', gap: '0.75rem' }}>
