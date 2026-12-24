@@ -127,6 +127,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   })();
 
+  const [timerInputM, setTimerInputM] = useState('');
   const [timerInputS, setTimerInputS] = useState('');
   const [timerRemaining, setTimerRemaining] = useState(initialHeaderTimer.remaining);
   const [timerRunning, setTimerRunning] = useState(initialHeaderTimer.running);
@@ -392,6 +393,25 @@ export const Header: React.FC<HeaderProps> = ({
     muteNativeCookAlarm();
   };
 
+  const handleTimerAddSeconds = (deltaSecs: number) => {
+    if (deltaSecs <= 0) return;
+    if (timerRemaining === 0 && !timerRunning) {
+      startHeaderTimerWithSeconds(deltaSecs);
+      return;
+    }
+    const baseRem =
+      timerRunning && timerEndAtMs != null
+        ? Math.max(0, Math.ceil((timerEndAtMs - Date.now()) / 1000))
+        : timerRemaining;
+    const nextRem = baseRem + deltaSecs;
+    setTimerAlarm(false);
+    setTimerRemaining(nextRem);
+    if (timerRunning) {
+      setTimerEndAtMs(Date.now() + nextRem * 1000);
+      scheduleNativeTimer(HEADER_TIMER_NATIVE_ID, 'Cooking Timer', nextRem);
+    }
+  };
+
   const handleTimerStartPause = () => {
     if (timerAlarm) {
       stopHeaderTimerAlarm();
@@ -408,9 +428,11 @@ export const Header: React.FC<HeaderProps> = ({
       cancelNativeTimer(HEADER_TIMER_NATIVE_ID);
     } else {
       if (timerRemaining === 0) {
+        const mins = parseInt(timerInputM, 10) || 0;
         const secs = parseInt(timerInputS, 10) || 0;
-        if (secs > 0) {
-          startHeaderTimerWithSeconds(secs);
+        const total = Math.max(0, mins * 60 + secs);
+        if (total > 0) {
+          startHeaderTimerWithSeconds(total);
         }
       } else {
         startHeaderTimerWithSeconds(timerRemaining);
@@ -868,7 +890,8 @@ export const Header: React.FC<HeaderProps> = ({
                         : { bottom: '1.25rem', left: '264px' }
                       : { top: '4.25rem', right: '1rem' }),
                     minWidth: '260px',
-                    padding: '1.25rem',
+                    width: 'min(320px, calc(100vw - 2rem))',
+                    padding: '1.15rem',
                     borderRadius: 'var(--radius-md)',
                     boxShadow: 'var(--shadow-lg)',
                     zIndex: 1001,
@@ -876,43 +899,103 @@ export const Header: React.FC<HeaderProps> = ({
                     border: '1px solid var(--border)',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                    <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>Cooking Timer</span>
-                    <button onClick={() => setTimerOpen(false)} className="btn btn-ghost btn-sm" style={{ padding: '0.2rem' }}>
-                      <X size={15} />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
+                    <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>Cooking Timer</span>
+                    <button onClick={() => setTimerOpen(false)} className="btn btn-ghost btn-sm" style={{ padding: '0.25rem' }}>
+                      <X size={16} />
                     </button>
                   </div>
 
                   <div
                     id="timer-display"
                     style={{
-                      fontSize: '1.75rem',
+                      fontSize: '2rem',
                       fontWeight: 800,
                       textAlign: 'center',
                       fontFamily: 'monospace',
-                      marginBottom: '1rem',
+                      marginBottom: '0.75rem',
                       color: timerAlarm ? 'var(--danger)' : 'var(--text-primary)',
                     }}
                   >
                     {formatTimerDisplay(timerRemaining)}
                   </div>
 
-                  <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                  {/* Quick tap presets (start immediately when idle, or add time while running/paused) */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, 1fr)',
+                      gap: '0.4rem',
+                      marginBottom: '0.75rem',
+                    }}
+                  >
+                    {timerRemaining === 0 && !timerRunning ? (
+                      [
+                        { label: '1m', secs: 60 },
+                        { label: '3m', secs: 180 },
+                        { label: '5m', secs: 300 },
+                        { label: '10m', secs: 600 },
+                        { label: '15m', secs: 900 },
+                        { label: '30m', secs: 1800 },
+                      ].map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => handleStartSuggestion(p.secs)}
+                          className="btn btn-secondary btn-sm"
+                          style={{ minHeight: 38, fontWeight: 600, justifyContent: 'center' }}
+                        >
+                          {p.label}
+                        </button>
+                      ))
+                    ) : (
+                      [
+                        { label: '+30s', secs: 30 },
+                        { label: '+1m', secs: 60 },
+                        { label: '+5m', secs: 300 },
+                      ].map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => handleTimerAddSeconds(p.secs)}
+                          className="btn btn-secondary btn-sm"
+                          style={{ minHeight: 38, fontWeight: 600, justifyContent: 'center' }}
+                        >
+                          {p.label}
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.75rem', alignItems: 'center' }}>
+                    <input
+                      id="timer-m"
+                      type="number"
+                      inputMode="numeric"
+                      min="0"
+                      placeholder="Min"
+                      value={timerInputM}
+                      onChange={(e) => setTimerInputM(e.target.value)}
+                      className="input"
+                      style={{ flex: 1, minWidth: 0, padding: '0.5rem 0.45rem', fontSize: '0.9rem', textAlign: 'center' }}
+                    />
+                    <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>:</span>
                     <input
                       id="timer-s"
                       type="number"
+                      inputMode="numeric"
                       min="0"
-                      placeholder="Secs"
+                      placeholder="Sec"
                       value={timerInputS}
                       onChange={(e) => setTimerInputS(e.target.value)}
                       className="input"
-                      style={{ flex: 1, padding: '0.4rem', fontSize: '0.85rem' }}
+                      style={{ flex: 1, minWidth: 0, padding: '0.5rem 0.45rem', fontSize: '0.9rem', textAlign: 'center' }}
                     />
                     <button
                       id="timer-start-btn"
                       onClick={handleTimerStartPause}
                       className="btn btn-primary btn-sm"
-                      style={{ padding: '0.4rem 0.8rem' }}
+                      style={{ padding: '0.5rem 0.85rem', minHeight: 38 }}
                     >
                       {timerAlarm ? 'Stop Alarm' : timerRunning ? 'Pause' : 'Start'}
                     </button>
@@ -922,7 +1005,7 @@ export const Header: React.FC<HeaderProps> = ({
                         type="button"
                         onClick={handleTimerReset}
                         className="btn btn-secondary btn-sm"
-                        style={{ padding: '0.4rem 0.6rem' }}
+                        style={{ padding: '0.5rem 0.65rem', minHeight: 38 }}
                       >
                         Reset
                       </button>
