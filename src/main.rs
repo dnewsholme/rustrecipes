@@ -1515,7 +1515,7 @@ fn finish_sso_login_or_mfa(
         format!("sess_{}", uuid::Uuid::new_v4())
     };
     storage::create_user_session(&session_value, &user.id, provider, "", "");
-    let cookie = Cookie::build(("admin_session", session_value))
+    let cookie = Cookie::build(("admin_session", session_value.clone()))
         .path(cookie_path)
         .http_only(true)
         .secure(is_cookie_secure())
@@ -1526,27 +1526,67 @@ fn finish_sso_login_or_mfa(
     let jar = jar.remove(Cookie::build("rr_mobile_auth").path(cookie_path).build());
     let updated_jar = jar.add(cookie);
     if is_mobile_auth {
-        let probe_resp = (updated_jar.clone(), ()).into_response();
-        let set_cookie = probe_resp
-            .headers()
-            .get_all(axum::http::header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .find(|s| s.starts_with("admin_session="))
-            .unwrap_or("")
-            .to_string();
-        if !set_cookie.is_empty() {
-            let encoded: String =
-                url::form_urlencoded::byte_serialize(set_cookie.as_bytes()).collect();
-            return (
-                updated_jar,
-                Redirect::to(&format!("rustrecipes://auth/callback?set_cookie={encoded}")),
-            )
-                .into_response();
+        let code = format!("m_{}", uuid::Uuid::new_v4().simple());
+        if let Ok(mut map) = mobile_handoff_store().lock() {
+            map.insert(code.clone(), session_value.clone());
         }
+        return Redirect::to(&format!("rustrecipes://auth/callback?code={code}")).into_response();
     }
     let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
     let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
+    (updated_jar, Redirect::to(&target)).into_response()
+}
+
+fn mobile_handoff_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static STORE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[derive(Deserialize)]
+struct MobileExchangeQuery {
+    code: Option<String>,
+}
+
+async fn login_mobile_exchange(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Query(query): Query<MobileExchangeQuery>,
+) -> impl IntoResponse {
+    let target = format!("{}/", state.app_base);
+    let Some(code) = query
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Redirect::to(&target).into_response();
+    };
+    let Some(session_value) = mobile_handoff_store()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(code))
+    else {
+        warn!("Mobile auth exchange code missing or expired");
+        return Redirect::to(&target).into_response();
+    };
+    if session_value.is_empty() {
+        return Redirect::to(&target).into_response();
+    }
+    let cookie_path = if state.app_base.is_empty() {
+        "/"
+    } else {
+        state.app_base
+    };
+    let cookie = Cookie::build(("admin_session", session_value.clone()))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::days(30))
+        .build();
+    let updated_jar = jar.add(cookie);
+    info!("Mobile auth exchange succeeded; setting session cookie via HTTP");
     (updated_jar, Redirect::to(&target)).into_response()
 }
 
@@ -2684,6 +2724,7 @@ async fn main() {
         .route("/login/google", get(login_google))
         .route("/login/google/callback", get(login_google_callback))
         .route("/login/oidc", get(login_oidc))
+        .route("/login/mobile-exchange", get(login_mobile_exchange))
         .route("/login/oidc/callback", get(login_oidc_callback))
         .route("/logout/oidc/backchannel", post(logout_oidc_backchannel))
         .route("/oidc/backchannel-logout", post(logout_oidc_backchannel))
@@ -3031,6 +3072,7 @@ mod oauth_tests {
             .route("/login/google", get(login_google))
             .route("/login/google/callback", get(login_google_callback))
             .route("/login/oidc", get(login_oidc))
+            .route("/login/mobile-exchange", get(login_mobile_exchange))
             .route("/login/oidc/callback", get(login_oidc_callback))
             .route("/logout/oidc/backchannel", post(logout_oidc_backchannel))
             .route("/oidc/backchannel-logout", post(logout_oidc_backchannel))
