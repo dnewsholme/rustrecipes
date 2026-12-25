@@ -72,6 +72,9 @@ export interface NativeBleBridgeApi {
   consumeBackgroundSyncSnapshot?(): string;
   shareText?(title: string, text: string, url: string): void;
   updateDynamicShortcuts?(shortcutsJson: string): void;
+  setPullToRefreshEnabled?(enabled: boolean): void;
+  getAppHealthJson?(): string;
+  openAppHealthAction?(action: string): void;
 }
 
 export type NativeSharedFileEvent = {
@@ -413,6 +416,137 @@ export function writeNfcRecipeTag(slug: string, title: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+// Smart native pull-to-refresh controller (ref-counted locks so modals/Cook Mode/nested scroll never fight)
+let pullToRefreshBaseEnabled = true;
+let pullToRefreshLockCount = 0;
+
+function syncNativePullToRefresh(): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.setPullToRefreshEnabled) return;
+  try {
+    bridge.setPullToRefreshEnabled(pullToRefreshBaseEnabled && pullToRefreshLockCount === 0);
+  } catch {
+    // Older APK
+  }
+}
+
+export function setNativePullToRefreshBase(enabled: boolean): void {
+  pullToRefreshBaseEnabled = enabled;
+  syncNativePullToRefresh();
+}
+
+export function lockNativePullToRefresh(): () => void {
+  pullToRefreshLockCount += 1;
+  syncNativePullToRefresh();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    pullToRefreshLockCount = Math.max(0, pullToRefreshLockCount - 1);
+    syncNativePullToRefresh();
+  };
+}
+
+function shouldBlockPullToRefreshForTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (
+    target.closest(
+      '[role="dialog"], .modal-overlay, .modal-backdrop, .cook-mode-modal, input, textarea, select, canvas, [data-no-pull-refresh]'
+    )
+  ) {
+    return true;
+  }
+  let el: HTMLElement | null = target as HTMLElement;
+  while (el && el !== document.body && el !== document.documentElement) {
+    const style = window.getComputedStyle(el);
+    const overflowY = style.overflowY;
+    const overflowX = style.overflowX;
+    if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollTop > 0) {
+      return true;
+    }
+    if (
+      (overflowX === 'auto' || overflowX === 'scroll') &&
+      el.scrollWidth > el.clientWidth + 4
+    ) {
+      return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
+export function installNativePullToRefreshTouchGuard(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let gestureUnlock: (() => void) | null = null;
+  const releaseGesture = () => {
+    if (gestureUnlock) {
+      gestureUnlock();
+      gestureUnlock = null;
+    }
+  };
+  const onTouchStart = (e: TouchEvent) => {
+    releaseGesture();
+    if (!getRawNativeBridge()?.setPullToRefreshEnabled) return;
+    if (shouldBlockPullToRefreshForTarget(e.target)) {
+      gestureUnlock = lockNativePullToRefresh();
+    }
+  };
+  window.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+  window.addEventListener('touchend', releaseGesture, { passive: true, capture: true });
+  window.addEventListener('touchcancel', releaseGesture, { passive: true, capture: true });
+  return () => {
+    releaseGesture();
+    window.removeEventListener('touchstart', onTouchStart, true);
+    window.removeEventListener('touchend', releaseGesture, true);
+    window.removeEventListener('touchcancel', releaseGesture, true);
+  };
+}
+
+export interface NativeAppHealthCheck {
+  id: string;
+  label: string;
+  status: 'ok' | 'warn' | 'off' | 'unsupported';
+  detail: string;
+  action?: string;
+  actionLabel?: string;
+}
+
+export interface NativeAppHealthReport {
+  appVersion: string;
+  versionCode: number;
+  androidSdk: number;
+  serverHost: string;
+  online: boolean;
+  lastSyncAt: number;
+  summaryStatus: 'ok' | 'warn';
+  issueCount: number;
+  checks: NativeAppHealthCheck[];
+}
+
+export function getNativeAppHealth(): NativeAppHealthReport | null {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.getAppHealthJson) return null;
+  try {
+    const raw = bridge.getAppHealthJson();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.checks)) return null;
+    return parsed as NativeAppHealthReport;
+  } catch {
+    return null;
+  }
+}
+
+export function openNativeAppHealthAction(action: string): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.openAppHealthAction || !action.trim()) return;
+  try {
+    bridge.openAppHealthAction(action.trim());
+  } catch {
+    // Older APK
   }
 }
 

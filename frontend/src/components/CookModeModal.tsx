@@ -5,6 +5,7 @@ import { extractDurations } from '../utils/durations';
 import { LiveProbePanel } from './LiveProbePanel';
 import {
   isNativeVoiceAvailable,
+  lockNativePullToRefresh,
   setNativeVolumeNavEnabled,
   speakTextNativeOrWeb,
   startNativeVoiceCommands,
@@ -74,8 +75,9 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [steps.length, onClose]);
 
-  // Native volume-button step navigation while Cook Mode is open
+  // Native volume-button step navigation + disable pull-to-refresh while Cook Mode is open
   useEffect(() => {
+    const unlockPullToRefresh = lockNativePullToRefresh();
     setNativeVolumeNavEnabled(true);
     const unsub = subscribeNativeBridgeEvent((ev) => {
       if (ev.type === 'volumeKey') {
@@ -89,6 +91,7 @@ export const CookModeModal: React.FC<CookModeModalProps> = ({ recipe, scale = 1,
     return () => {
       unsub();
       setNativeVolumeNavEnabled(false);
+      unlockPullToRefresh();
     };
   }, [steps.length]);
 

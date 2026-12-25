@@ -105,4 +105,107 @@ test.describe('Scheduled Job Logs, Nutrition Fields, and Allergen Warnings', () 
     await page.click('#save-allergens-btn');
     await expect(page.getByText('Allergens saved.')).toBeVisible();
   });
+
+  test('Android App Health panel & smart pull-to-refresh bridge', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as any;
+      w.__ptrHistory = [];
+      w.__healthActions = [];
+      w.__healthFixed = false;
+      w.RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '0.1.99',
+        getVersionCode: () => 99,
+        setPullToRefreshEnabled: (enabled: boolean) => {
+          w.__ptrHistory.push(Boolean(enabled));
+        },
+        getAppHealthJson: () =>
+          JSON.stringify({
+            appVersion: '0.1.99',
+            versionCode: 99,
+            androidSdk: 35,
+            serverHost: 'recipes.example.com',
+            online: true,
+            lastSyncAt: 0,
+            summaryStatus: w.__healthFixed ? 'ok' : 'warn',
+            issueCount: w.__healthFixed ? 0 : 1,
+            checks: [
+              {
+                id: 'notifications',
+                label: 'Notifications',
+                status: 'ok',
+                detail: 'Allowed for timers and live probe tracking.',
+              },
+              {
+                id: 'battery',
+                label: 'Battery Optimization',
+                status: w.__healthFixed ? 'ok' : 'warn',
+                detail: w.__healthFixed
+                  ? 'Unrestricted — long probe cooks stay reliable.'
+                  : 'Optimized — Android may throttle background sync.',
+                action: 'battery',
+                actionLabel: 'Allow Unrestricted',
+              },
+            ],
+          }),
+        openAppHealthAction: (action: string) => {
+          w.__healthActions.push(action);
+          if (action === 'battery') {
+            w.__healthFixed = true;
+          }
+        },
+      };
+    });
+
+    await login(page);
+    await page.goto('/');
+    await expect(page.locator('.recipe-card').first()).toBeVisible({ timeout: 10000 });
+
+    // On recipe browse view, pull-to-refresh should be enabled
+    const ptrOnHome = await page.evaluate(() => {
+      const h: boolean[] = (window as any).__ptrHistory || [];
+      return h[h.length - 1];
+    });
+    expect(ptrOnHome).toBe(true);
+
+    // Opening Cook Mode should lock pull-to-refresh off, closing restores it
+    await page.locator('.recipe-card h3').first().click();
+    await page.waitForURL(/\/recipe\//, { timeout: 10000 });
+    await page.locator('#start-cook-mode-btn').click();
+    await expect.poll(async () => {
+      return page.evaluate(() => {
+        const h: boolean[] = (window as any).__ptrHistory || [];
+        return h[h.length - 1];
+      });
+    }).toBe(false);
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => {
+      return page.evaluate(() => {
+        const h: boolean[] = (window as any).__ptrHistory || [];
+        return h[h.length - 1];
+      });
+    }).toBe(true);
+
+    // Settings view disables pull-to-refresh and shows App Health & Permissions card
+    await page.goto('/settings');
+    await expect(page.locator('#android-app-health')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#android-health-summary-badge')).toContainText('1 item needs attention');
+    await expect(page.locator('#android-health-row-notifications')).toContainText('OK');
+    await expect(page.locator('#android-health-row-battery')).toContainText('Action needed');
+
+    const ptrOnSettings = await page.evaluate(() => {
+      const h: boolean[] = (window as any).__ptrHistory || [];
+      return h[h.length - 1];
+    });
+    expect(ptrOnSettings).toBe(false);
+
+    // One-tap fix calls openAppHealthAction and Refresh updates the summary badge to All Good
+    await page.locator('#android-health-action-battery').click();
+    const actions = await page.evaluate(() => (window as any).__healthActions);
+    expect(actions).toEqual(['battery']);
+
+    await page.locator('#android-health-refresh-btn').click();
+    await expect(page.locator('#android-health-summary-badge')).toContainText('All Good');
+    await expect(page.locator('#android-health-row-battery')).toContainText('OK');
+  });
 });

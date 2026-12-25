@@ -39,9 +39,11 @@ import {
   consumeNativeBackgroundSyncSnapshot,
   consumePendingSharedFile,
   hasNativeTimerSupport,
+  installNativePullToRefreshTouchGuard,
   muteNativeCookAlarm,
   printNativeOrBrowser,
   scheduleNativeTimer,
+  setNativePullToRefreshBase,
   setNativeTimerMuted,
   subscribeNativeBridgeEvent,
   syncNativeDynamicShortcuts,
@@ -362,6 +364,22 @@ export const App: React.FC = () => {
     localStorage.setItem('theme', theme);
     syncNativeSystemBarTheme(theme);
   }, [theme]);
+
+  // Smart Android pull-to-refresh: enable on browse views, disable on forms / live BLE / modals
+  useEffect(() => {
+    const browseViews = new Set([
+      'recipes',
+      'recipe-detail',
+      'shopping-list',
+      'meal-plan',
+      'history',
+      'temps',
+      'about',
+    ]);
+    setNativePullToRefreshBase(browseViews.has(activeView));
+  }, [activeView]);
+
+  useEffect(() => installNativePullToRefreshTouchGuard(), []);
 
   // Apply custom site title & accent color when configured in Admin Settings
   useEffect(() => {

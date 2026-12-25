@@ -15,16 +15,19 @@ import {
 } from '../utils/sections';
 import { checkPwaManifestHealth, type PwaManifestHealth } from '../utils/pwa';
 import {
+  getNativeAppHealth,
   getNativeBackgroundSyncInfo,
   getNativeBiometricState,
   getNativeBiometricTokenId,
   getNativeExactAlarmStatus,
   isNativeAndroidBleAvailable,
+  openNativeAppHealthAction,
   requestNativeExactAlarmPermission,
   setNativeBackgroundSyncInterval,
   setNativeBiometricLock,
   setNativeBiometricToken,
   triggerNativeBackgroundSync,
+  type NativeAppHealthReport,
 } from '../utils/nativeBle';
 import {
   ArrowLeft,
@@ -82,6 +85,27 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [manifestHealth, setManifestHealth] = useState<PwaManifestHealth | null>(null);
   const [biometricState, setBiometricState] = useState(() => getNativeBiometricState());
   const [bgSyncInfo, setBgSyncInfo] = useState(() => getNativeBackgroundSyncInfo());
+  const [appHealth, setAppHealth] = useState<NativeAppHealthReport | null>(() => getNativeAppHealth());
+
+  const refreshAppHealth = () => {
+    setAppHealth(getNativeAppHealth());
+    setBgSyncInfo(getNativeBackgroundSyncInfo());
+  };
+
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setAppHealth(getNativeAppHealth());
+        setBgSyncInfo(getNativeBackgroundSyncInfo());
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, []);
 
   useEffect(() => {
     if (isNativeAndroidBleAvailable()) return;
@@ -580,7 +604,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           </div>
         )}
 
-        {isNativeAndroidBleAvailable() && (
+        {(isNativeAndroidBleAvailable() || Boolean(appHealth)) && (
           <div
             id="android-native-settings"
             style={{
@@ -593,7 +617,42 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               border: '1px solid var(--border)',
             }}
           >
-            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Android App</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+                Android App
+                {appHealth?.appVersion ? (
+                  <span style={{ marginLeft: '0.45rem', fontWeight: 500, fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                    v{appHealth.appVersion}
+                  </span>
+                ) : null}
+              </div>
+              {appHealth && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <span
+                    id="android-health-summary-badge"
+                    className="badge"
+                    style={
+                      appHealth.issueCount === 0
+                        ? { background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }
+                        : { background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }
+                    }
+                  >
+                    {appHealth.issueCount === 0
+                      ? 'All Good'
+                      : `${appHealth.issueCount} ${appHealth.issueCount === 1 ? 'item needs' : 'items need'} attention`}
+                  </span>
+                  <button
+                    type="button"
+                    id="android-health-refresh-btn"
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '0.2rem 0.55rem', fontSize: '0.75rem' }}
+                    onClick={refreshAppHealth}
+                  >
+                    Refresh
+                  </button>
+                </div>
+              )}
+            </div>
             {bgSyncInfo && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <div>
@@ -637,34 +696,105 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 </div>
               </div>
             )}
-            {(() => {
-              const exactStatus = getNativeExactAlarmStatus();
-              if (!exactStatus.supported) return null;
-              return (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Exact Timer Alarms</div>
-                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                      Ensure cooking timers fire on time even in battery-saving Doze mode.
-                    </div>
-                  </div>
-                  {exactStatus.allowed ? (
-                    <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }}>
-                      Active
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      id="android-exact-alarm-btn"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => requestNativeExactAlarmPermission()}
+            {appHealth ? (
+              <div
+                id="android-app-health"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.45rem',
+                  paddingTop: '0.4rem',
+                  borderTop: '1px solid var(--border)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>App Health &amp; Permissions</div>
+                {appHealth.checks.map((chk) => {
+                  const pillStyle =
+                    chk.status === 'ok'
+                      ? { background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }
+                      : chk.status === 'warn'
+                        ? { background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }
+                        : { background: 'rgba(148, 163, 184, 0.16)', color: 'var(--text-secondary)' };
+                  const pillLabel =
+                    chk.status === 'ok'
+                      ? 'OK'
+                      : chk.status === 'warn'
+                        ? 'Action needed'
+                        : chk.status === 'off'
+                          ? 'Off'
+                          : 'Unavailable';
+                  return (
+                    <div
+                      key={chk.id}
+                      id={`android-health-row-${chk.id}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.65rem',
+                        flexWrap: 'wrap',
+                        padding: '0.45rem 0.6rem',
+                        borderRadius: 8,
+                        background: 'var(--bg-primary)',
+                        border: '1px solid var(--border)',
+                      }}
                     >
-                      Allow Exact Alarms
-                    </button>
-                  )}
-                </div>
-              );
-            })()}
+                      <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 600, fontSize: '0.84rem' }}>{chk.label}</span>
+                          <span className="badge" style={{ ...pillStyle, fontSize: '0.7rem', padding: '0.1rem 0.45rem' }}>
+                            {pillLabel}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>
+                          {chk.detail}
+                        </div>
+                      </div>
+                      {chk.action && chk.status !== 'ok' && (
+                        <button
+                          type="button"
+                          id={`android-health-action-${chk.id}`}
+                          className={`btn btn-sm ${chk.status === 'warn' ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{ fontSize: '0.76rem', padding: '0.25rem 0.6rem' }}
+                          onClick={() => openNativeAppHealthAction(chk.action!)}
+                        >
+                          {chk.actionLabel || 'Fix'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              (() => {
+                const exactStatus = getNativeExactAlarmStatus();
+                if (!exactStatus.supported) return null;
+                return (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Exact Timer Alarms</div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        Ensure cooking timers fire on time even in battery-saving Doze mode.
+                      </div>
+                    </div>
+                    {exactStatus.allowed ? (
+                      <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }}>
+                        Active
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        id="android-exact-alarm-btn"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => requestNativeExactAlarmPermission()}
+                      >
+                        Allow Exact Alarms
+                      </button>
+                    )}
+                  </div>
+                );
+              })()
+            )}
           </div>
         )}
 
