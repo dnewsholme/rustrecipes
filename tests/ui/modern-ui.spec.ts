@@ -51,8 +51,7 @@ test.describe('Modern SPA UI End-to-End Suite', () => {
     await page.waitForLoadState('load');
 
     // 4. Open Passkeys Management modal via User Settings page
-    await page.click('#profile-dropdown-btn');
-    await page.click('#user-settings-menu-btn');
+    await page.click('#sidebar-settings-btn');
     await expect(page).toHaveURL(/\/settings/);
     await page.click('#settings-tab-security');
     await expect(page.locator('#manage-passkeys-btn')).toBeVisible();

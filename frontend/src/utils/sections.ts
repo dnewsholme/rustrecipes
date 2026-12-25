@@ -195,6 +195,22 @@ export function hydrateLayoutFromPreferences(prefs?: Partial<UserPreferences> | 
   if (changed) emitChange();
 }
 
+export function computeMobileNavigation(
+  sectionOrder: ToggleableSection[],
+  hiddenSections: Set<ToggleableSection>,
+  mobileNavItems: ToggleableSection[]
+): {
+  bottomBarItems: ToggleableSection[];
+  overflowMenuItems: ToggleableSection[];
+} {
+  const visibleOrdered = sectionOrder.filter((k) => !hiddenSections.has(k));
+  const bottomBarItems = visibleOrdered
+    .filter((k) => mobileNavItems.includes(k))
+    .slice(0, 3);
+  const overflowMenuItems = visibleOrdered.filter((k) => !bottomBarItems.includes(k));
+  return { bottomBarItems, overflowMenuItems };
+}
+
 export function useHiddenSections(): Set<ToggleableSection> {
   const [hidden, setHidden] = useState<Set<ToggleableSection>>(() => getHiddenSections());
   useEffect(() => {

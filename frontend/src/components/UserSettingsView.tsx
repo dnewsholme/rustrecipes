@@ -1136,18 +1136,24 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           <div>
             <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>Mobile Bottom Bar Shortcuts (up to 3)</div>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-              Pick which sections appear alongside <strong>Recipes</strong> and centered <strong>New</strong> on mobile.
+              Pick up to 3 visible sections for the mobile bottom bar. Other visible sections appear under the user profile menu in the order above.
             </div>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            {TOGGLEABLE_SECTIONS.map((sec) => {
-              const active = mobileNavItems.includes(sec.key);
+            {sectionOrder.map((key) => {
+              const sec = TOGGLEABLE_SECTIONS.find((s) => s.key === key);
+              if (!sec) return null;
+              const hidden = hiddenSections.has(sec.key);
+              const active = !hidden && mobileNavItems.includes(sec.key);
               return (
                 <button
                   key={sec.key}
                   type="button"
                   id={`mobile-slot-${sec.key}`}
+                  disabled={hidden}
+                  title={hidden ? 'Show this section above to add it to the mobile bottom bar' : undefined}
                   className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
+                  style={hidden ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
                   onClick={() => {
                     toggleMobileNavItem(sec.key);
                     updatePrefs(serializeLayoutPrefs(), 'Mobile bar shortcuts saved.');

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
+  computeMobileNavigation,
   useHiddenSections,
   useMobileNavItems,
   useSectionOrder,
@@ -123,6 +124,118 @@ export const Header: React.FC<HeaderProps> = ({
   const hiddenSections = useHiddenSections();
   const sectionOrder = useSectionOrder();
   const mobileNavItems = useMobileNavItems();
+  const { bottomBarItems, overflowMenuItems } = computeMobileNavigation(
+    sectionOrder,
+    hiddenSections,
+    mobileNavItems
+  );
+  const renderMobileOverflowItem = (key: ToggleableSection) => {
+    const closeAndGo = (view: string) => {
+      setProfileDropdownOpen(false);
+      navigate(view);
+    };
+    const style: React.CSSProperties = {
+      width: '100%',
+      textAlign: 'left',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '0.5rem',
+      padding: '0.5rem 0.75rem',
+    };
+    if (key === 'meal_plan') {
+      return (
+        <button
+          key={key}
+          id="mobile-menu-meal-plan-btn"
+          type="button"
+          onClick={() => closeAndGo('meal-plan')}
+          className="dropdown-item show-mobile-only"
+          style={style}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Calendar size={16} />
+            <span>Meal Plan</span>
+          </span>
+          {mealPlanCount > 0 && (
+            <span className="badge badge-accent" style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem' }}>
+              {mealPlanCount}
+            </span>
+          )}
+        </button>
+      );
+    }
+    if (key === 'shopping') {
+      return (
+        <button
+          key={key}
+          id="mobile-menu-shopping-btn"
+          type="button"
+          onClick={() => closeAndGo('shopping-list')}
+          className="dropdown-item show-mobile-only"
+          style={style}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <ShoppingCart size={16} />
+            <span>Shopping List</span>
+          </span>
+          {shoppingListCount > 0 && (
+            <span className="badge badge-accent" style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem' }}>
+              {shoppingListCount}
+            </span>
+          )}
+        </button>
+      );
+    }
+    if (key === 'temps') {
+      return (
+        <button
+          key={key}
+          id="mobile-menu-temps-btn"
+          type="button"
+          onClick={() => closeAndGo('temps')}
+          className="dropdown-item show-mobile-only"
+          style={style}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Thermometer size={16} />
+            <span>Cooking Temps</span>
+          </span>
+        </button>
+      );
+    }
+    if (key === 'combustion') {
+      return (
+        <button
+          key={key}
+          id="mobile-menu-combustion-btn"
+          type="button"
+          onClick={() => closeAndGo('combustion')}
+          className="dropdown-item show-mobile-only"
+          style={style}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Activity size={16} />
+            <span>Combustion Probe</span>
+          </span>
+        </button>
+      );
+    }
+    return (
+      <button
+        key={key}
+        id="mobile-menu-history-btn"
+        type="button"
+        onClick={() => closeAndGo('history')}
+        className="dropdown-item show-mobile-only"
+        style={style}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <History size={16} />
+          <span>Cooking History</span>
+        </span>
+      </button>
+    );
+  };
   const renderMobileNavItem = (key: ToggleableSection | undefined) => {
     if (!key) return null;
     if (key === 'meal_plan') {
@@ -609,6 +722,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {auth.user?.is_admin && (
               <button
+                id="sidebar-admin-btn"
                 type="button"
                 onClick={() => navigate('admin')}
                 className={`btn btn-sm show-when-sidebar sidebar-nav-item-desktop ${activeView === 'admin' || activeView === 'admin_users' || activeView === 'about' ? 'btn-primary' : 'btn-ghost'}`}
@@ -1004,50 +1118,7 @@ export const Header: React.FC<HeaderProps> = ({
                         )}
                       </div>
 
-                      <button
-                        id="user-settings-menu-btn"
-                        onClick={() => {
-                          setProfileDropdownOpen(false);
-                          navigate('settings');
-                        }}
-                        className="dropdown-item"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
-                      >
-                        <Settings size={16} />
-                        <span>Settings</span>
-                      </button>
-
-                      {!hiddenSections.has('temps') && (
-                      <button
-                        id="mobile-menu-temps-btn"
-                        type="button"
-                        onClick={() => {
-                          setProfileDropdownOpen(false);
-                          navigate('temps');
-                        }}
-                        className="dropdown-item hide-when-sidebar"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
-                      >
-                        <Thermometer size={16} />
-                        <span>Cooking Temps</span>
-                      </button>
-                      )}
-
-                      {!hiddenSections.has('history') && (
-                      <button
-                        id="mobile-menu-history-btn"
-                        type="button"
-                        onClick={() => {
-                          setProfileDropdownOpen(false);
-                          navigate('history');
-                        }}
-                        className="dropdown-item hide-when-sidebar"
-                        style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
-                      >
-                        <History size={16} />
-                        <span>Cooking History</span>
-                      </button>
-                      )}
+                      {overflowMenuItems.map((key) => renderMobileOverflowItem(key))}
 
                       <a
                         href={`${getAppBase()}/api/docs`}
@@ -1068,7 +1139,7 @@ export const Header: React.FC<HeaderProps> = ({
                             setProfileDropdownOpen(false);
                             navigate('admin');
                           }}
-                          className="dropdown-item"
+                          className="dropdown-item hide-when-sidebar"
                           style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.75rem' }}
                         >
                           <Shield size={16} />
@@ -1076,7 +1147,7 @@ export const Header: React.FC<HeaderProps> = ({
                         </button>
                       )}
 
-                      <div style={{ height: '1px', background: 'var(--border-color)', margin: '0.35rem 0' }} />
+                      <div className="hide-when-sidebar" style={{ height: '1px', background: 'var(--border-color)', margin: '0.35rem 0' }} />
 
                       <form
                         onSubmit={(e) => {
@@ -1097,6 +1168,8 @@ export const Header: React.FC<HeaderProps> = ({
                     </>
                   ) : (
                     <>
+                      {overflowMenuItems.map((key) => renderMobileOverflowItem(key))}
+
                       <a
                         href={`${getAppBase()}/api/docs`}
                         target="_blank"
@@ -1109,7 +1182,7 @@ export const Header: React.FC<HeaderProps> = ({
                         <span>API Guide</span>
                       </a>
 
-                      <div style={{ height: '1px', background: 'var(--border-color)', margin: '0.35rem 0' }} />
+                      <div className="hide-when-sidebar" style={{ height: '1px', background: 'var(--border-color)', margin: '0.35rem 0' }} />
                       <a
                         href="/login"
                         onClick={(e) => {
@@ -1149,7 +1222,7 @@ export const Header: React.FC<HeaderProps> = ({
           <span>Recipes</span>
         </button>
 
-        {renderMobileNavItem(mobileNavItems[0])}
+        {renderMobileNavItem(bottomBarItems[0])}
 
         <div ref={mobileAddRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
           <button
@@ -1207,7 +1280,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {mobileNavItems.slice(1, 3).map((k) => renderMobileNavItem(k))}
+        {bottomBarItems.slice(1, 3).map((k) => renderMobileNavItem(k))}
       </nav>
     </>
   );

@@ -81,24 +81,29 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     expect(updatedTheme).not.toEqual(initialTheme);
   });
 
-  test('Account management dropdown opens User Settings and Admin Panel (when logged in)', async ({ page }) => {
+  test('Account management dropdown stays deduplicated on desktop while sidebar holds Settings & Admin Panel', async ({ page }) => {
     // Desktop: API Guide and Settings live directly in the left sidebar
     await expect(page.locator('#api-guide-link')).toBeVisible();
     await expect(page.locator('#sidebar-settings-btn')).toBeVisible();
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
     await expect(page.locator('#profile-dropdown')).not.toContainText('Cooking Temperatures');
+    await expect(page.locator('#profile-dropdown')).not.toContainText('Settings');
+    await expect(page.locator('#profile-dropdown a', { hasText: 'API Guide' })).not.toBeVisible();
 
-    // Log in and verify User Settings and Admin Panel are under Account Management (Export Data lives in Settings)
+    // Log in and verify Settings & Admin Panel are NOT duplicated in the profile dropdown on desktop
     await login(page);
     await expect(page.locator('#modern-manage-passkeys-btn')).toHaveCount(0);
+    await expect(page.locator('#sidebar-admin-btn')).toBeVisible();
     await page.click('#profile-dropdown-btn');
-    await expect(page.locator('#user-settings-menu-btn')).toBeVisible();
+    await expect(page.locator('#user-settings-menu-btn')).toHaveCount(0);
     await expect(page.locator('#modern-export-data-btn')).toHaveCount(0);
-    await expect(page.locator('#manage-users-menu-btn')).toBeVisible();
+    await expect(page.locator('#manage-users-menu-btn')).not.toBeVisible();
+    await expect(page.locator('#mobile-menu-temps-btn')).not.toBeVisible();
+    await expect(page.locator('#mobile-menu-history-btn')).not.toBeVisible();
 
-    // Open User Settings page and verify Passkeys, API Tokens, and Household Management live there
-    await page.click('#user-settings-menu-btn');
+    // Open User Settings page via left sidebar and verify Passkeys, API Tokens, and Household Management live there
+    await page.click('#sidebar-settings-btn');
     await expect(page).toHaveURL(/\/settings/);
     await expect(page.locator('#user-settings-view')).toBeVisible();
     await page.click('#settings-tab-household');
@@ -126,9 +131,8 @@ test.describe('Header Navigation, Settings & Account Menus (Desktop)', () => {
     await page.click('#close-api-tokens-btn');
     await expect(page.locator('#api-tokens-modal')).not.toBeVisible();
 
-    // Verify Admin Panel page opens for admin
-    await page.click('#profile-dropdown-btn');
-    await page.click('#manage-users-menu-btn');
+    // Verify Admin Panel page opens for admin via left sidebar
+    await page.click('#sidebar-admin-btn');
     await expect(page).toHaveURL(/\/admin/);
     await expect(page.locator('h1:has-text("Administration")')).toBeVisible();
     await page.click('button:has-text("Users")');
@@ -178,7 +182,7 @@ test.describe('Bottom App-Style Navigation & Menus (Mobile)', () => {
     await expect(page.locator('#combustion-page-view')).toBeVisible();
   });
 
-  test('Account management and Settings menus work on mobile', async ({ page }) => {
+  test('Account management and Settings menus work on mobile without duplicates', async ({ page }) => {
     await page.click('#settings-dropdown-btn');
     await expect(page.locator('#settings-dropdown')).toBeVisible();
     await expect(page.locator('#timer-toggle-btn')).toBeVisible();
@@ -187,11 +191,47 @@ test.describe('Bottom App-Style Navigation & Menus (Mobile)', () => {
     await page.click('#profile-dropdown-btn');
     await expect(page.locator('#profile-dropdown')).toBeVisible();
     await expect(page.locator('#profile-dropdown a', { hasText: 'API Guide' })).toBeVisible();
+    // Settings cog exists, so Settings must not be duplicated in profile dropdown
+    await expect(page.locator('#user-settings-menu-btn')).toHaveCount(0);
+    // Overflow sections (not in bottom bar) appear in profile dropdown; bottom bar ones do not
+    await expect(page.locator('#mobile-menu-temps-btn')).toBeVisible();
+    await expect(page.locator('#mobile-menu-history-btn')).toBeVisible();
+    await expect(page.locator('#mobile-menu-meal-plan-btn')).toHaveCount(0);
+    await expect(page.locator('#mobile-menu-shopping-btn')).toHaveCount(0);
+    await expect(page.locator('#mobile-menu-combustion-btn')).toHaveCount(0);
 
     await page.click('#settings-dropdown-btn');
     await page.click('#open-user-settings-btn');
     await expect(page).toHaveURL(/\/settings/);
     await expect(page.locator('#wakelock-btn')).toBeVisible();
     await expect(page.locator('#theme-toggle-btn')).toBeVisible();
+  });
+
+  test('Mobile layout hide/show and bottom-bar swapping stay in sync with profile overflow menu', async ({ page }) => {
+    await page.click('#settings-dropdown-btn');
+    await page.click('#open-user-settings-btn');
+    await expect(page).toHaveURL(/\/settings/);
+    await page.click('#settings-tab-layout');
+
+    // Hide Meal Plan -> disappears from bottom bar AND does not appear in profile overflow menu
+    await page.click('#toggle-section-meal_plan');
+    await expect(page.locator('#mobile-nav-meal-plan')).toHaveCount(0);
+    await page.click('#profile-dropdown-btn');
+    await expect(page.locator('#mobile-menu-meal-plan-btn')).toHaveCount(0);
+    await page.click('#profile-dropdown-btn');
+
+    // Show Meal Plan again -> returns to bottom bar
+    await page.click('#toggle-section-meal_plan');
+    await expect(page.locator('#mobile-nav-meal-plan')).toBeVisible();
+
+    // Swap History into bottom bar (replaces Meal Plan, the oldest slot)
+    await page.click('#mobile-slot-history');
+    await expect(page.locator('#mobile-nav-history')).toBeVisible();
+    await expect(page.locator('#mobile-nav-meal-plan')).toHaveCount(0);
+
+    // Displaced Meal Plan now appears in profile overflow menu; History no longer does
+    await page.click('#profile-dropdown-btn');
+    await expect(page.locator('#mobile-menu-meal-plan-btn')).toBeVisible();
+    await expect(page.locator('#mobile-menu-history-btn')).toHaveCount(0);
   });
 });
