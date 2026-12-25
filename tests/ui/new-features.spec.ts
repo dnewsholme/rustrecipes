@@ -94,6 +94,8 @@ test.describe('Scheduled Job Logs, Nutrition Fields, and Allergen Warnings', () 
 
     // 5. Clean up test recipe and clear allergens setting
     await card.click();
+    await page.waitForURL(/\/recipe\//, { timeout: 10000 });
+    await page.locator('#recipe-actions-menu-btn').click();
     page.once('dialog', (d) => d.accept());
     await page.getByRole('button', { name: 'Delete' }).click();
     await page.waitForURL('/', { timeout: 10000 });

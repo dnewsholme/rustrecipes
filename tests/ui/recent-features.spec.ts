@@ -81,7 +81,18 @@ test.describe('Recent Features Coverage', () => {
     await page.getByRole('button', { name: 'Save Recipe' }).click();
     await page.waitForURL(/\/recipe\//, { timeout: 10000 });
 
+    // Primary actions remain visible by default; secondary actions live in the overflow menu
+    await expect(page.locator('#start-cook-mode-btn')).toBeVisible();
+    await expect(page.locator('#recipe-favorite-btn')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Edit Recipe' })).toBeVisible();
+    await expect(page.locator('#recipe-actions-menu-btn')).toBeVisible();
+    await expect(page.locator('#recipe-collections-btn')).not.toBeVisible();
+    await expect(page.locator('#recipe-history-btn')).not.toBeVisible();
+    await expect(page.locator('#share-recipe-btn')).not.toBeVisible();
+    await expect(page.locator('#recipe-detail-plan-btn')).not.toBeVisible();
+
     // Collections panel
+    await page.locator('#recipe-actions-menu-btn').click();
     await page.locator('#recipe-collections-btn').click();
     await expect(page.locator('#recipe-collections-panel')).toBeVisible();
 
@@ -93,6 +104,7 @@ test.describe('Recent Features Coverage', () => {
     await page.waitForURL(/\/recipe\//, { timeout: 10000 });
 
     // Version history & Diff
+    await page.locator('#recipe-actions-menu-btn').click();
     await page.locator('#recipe-history-btn').click();
     const historyPanel = page.locator('#recipe-history-panel');
     await expect(historyPanel).toBeVisible();
@@ -104,6 +116,7 @@ test.describe('Recent Features Coverage', () => {
 
     // Clean up temporary test recipe
     page.once('dialog', (d) => d.accept());
+    await page.locator('#recipe-actions-menu-btn').click();
     await page.getByRole('button', { name: 'Delete' }).click();
     await page.waitForURL('/', { timeout: 10000 });
   });

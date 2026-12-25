@@ -174,8 +174,9 @@ test.describe('Deep UI Coverage Boost', () => {
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('Escape');
 
-      // Share button creates share link
-      const shareBtn = page.getByRole('button', { name: /^Share$/i });
+      // Share button inside overflow menu creates share link
+      await page.locator('#recipe-actions-menu-btn').click();
+      const shareBtn = page.locator('#share-recipe-btn');
       if (await shareBtn.isVisible().catch(() => false)) {
         await shareBtn.click();
         await expect(page.getByText(/Link|Share/i).first()).toBeVisible();

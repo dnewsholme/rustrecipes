@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Clock,
   Users,
@@ -18,6 +18,9 @@ import {
   Share2,
   AlertTriangle,
   Wifi,
+  MoreVertical,
+  FolderPlus,
+  History,
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -119,6 +122,34 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [savingNotes, setSavingNotes] = useState(false);
   const [notesSaved, setNotesSaved] = useState(false);
   const [showAllTags, setShowAllTags] = useState(false);
+
+  // Overflow actions menu
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setActionsMenuOpen(false);
+  }, [recipeId]);
+
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(event.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActionsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [actionsMenuOpen]);
 
   // #6 Collections & #12 Version history
   const [showCollections, setShowCollections] = useState(false);
@@ -605,167 +636,227 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
             <span>Start Cook Mode</span>
           </button>
 
-          {/* Add to Shopping List */}
-          <button
-            onClick={() => onAddToShoppingList(recipe)}
-            className="btn btn-secondary btn-sm"
-            title="Add ingredients to shopping list"
-          >
-            <ShoppingCart size={16} />
-            <span>Add to Shopping List</span>
-          </button>
-
-          {/* Add to Meal Plan */}
-          <button
-            id="recipe-detail-plan-btn"
-            onClick={() => onToggleMealPlan(recipe.id)}
-            className={`btn btn-sm ${isPlanned ? 'btn-primary' : 'btn-secondary'}`}
-            title="Toggle meal plan"
-          >
-            <Calendar size={16} />
-            <span>{isPlanned ? 'Planned' : 'Add to Plan'}</span>
-          </button>
-
           {/* Favorite */}
           {auth.user && (
             <button
+              id="recipe-favorite-btn"
               onClick={handleToggleFavorite}
               className="btn btn-secondary btn-sm"
+              title={recipe.favorite ? 'Remove from favorites' : 'Add to favorites'}
+              aria-label={recipe.favorite ? 'Remove from favorites' : 'Add to favorites'}
               style={{ color: recipe.favorite ? '#f59e0b' : 'var(--text-secondary)' }}
             >
               <Star size={18} fill={recipe.favorite ? '#f59e0b' : 'transparent'} />
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => printNativeOrBrowser(recipe.title || 'RustRecipes Recipe')}
-            className="btn btn-secondary btn-sm no-print"
-            title="Print recipe"
-            style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-          >
-            <Printer size={16} />
-            <span>Print</span>
-          </button>
-
-          {/* Share Link (#3) for Owner/Admin */}
+          {/* Edit Recipe for Owner/Admin */}
           {canModify && (
             <button
-              type="button"
-              id="share-recipe-btn"
-              disabled={creatingShare}
-              onClick={async () => {
-                setCreatingShare(true);
-                setShareError(null);
-                setShareCopied(false);
-                try {
-                  const res = await api.createRecipeShare(recipe.id, 7);
-                  const full = `${window.location.origin}${res.url}`;
-                  setShareUrl(full);
-                  setShares((prev) => [res.share, ...prev]);
-                  const outcome = await shareNativeOrWeb({
-                    title: recipe.title,
-                    text: `Check out this recipe: ${recipe.title}`,
-                    url: full,
-                  });
-                  if (outcome === 'shared' || outcome === 'copied') {
-                    setShareCopied(true);
-                  }
-                } catch (err: any) {
-                  setShareError(err.message || 'Failed to create share link');
-                } finally {
-                  setCreatingShare(false);
-                }
-              }}
-              className={`btn btn-sm no-print ${shareCopied ? 'btn-primary' : 'btn-secondary'}`}
-              title="Create 7-day private share link"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-            >
-              <Share2 size={16} />
-              <span>{creatingShare ? 'Creating...' : shareCopied ? 'Link Copied!' : 'Share'}</span>
-            </button>
-          )}
-
-          {canWriteNfcTag() && (
-            <button
-              type="button"
-              id="write-nfc-tag-btn"
-              onClick={() => writeNfcRecipeTag(recipe.id, recipe.title)}
-              className="btn btn-secondary btn-sm no-print"
-              title="Write an NFC tag that opens this recipe"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-            >
-              <Wifi size={16} />
-              <span>NFC Tag</span>
-            </button>
-          )}
-
-          {/* Collections (#6) */}
-          {auth.user && (
-            <button
-              type="button"
-              id="recipe-collections-btn"
-              onClick={async () => {
-                const next = !showCollections;
-                setShowCollections(next);
-                if (next) {
-                  try {
-                    const res = await api.listCollections();
-                    setCollections(res.collections || []);
-                  } catch {
-                    // ignore
-                  }
-                }
-              }}
+              onClick={() => onEdit(recipe)}
               className="btn btn-secondary btn-sm"
+              title="Edit recipe"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
             >
-              <span>Collections</span>
+              <Edit size={16} />
+              <span>Edit Recipe</span>
             </button>
           )}
 
-          {/* Edit / Delete / History for Owner/Admin */}
-          {canModify && (
-            <>
-              <button
-                type="button"
-                id="recipe-history-btn"
-                onClick={async () => {
-                  const next = !showHistory;
-                  setShowHistory(next);
-                  if (next) {
-                    try {
-                      const res = await api.listRecipeVersions(recipe.id);
-                      setVersions(res.versions || []);
-                    } catch {
-                      // ignore
-                    }
-                  }
+          {/* Overflow actions menu */}
+          <div ref={actionsMenuRef} style={{ position: 'relative' }}>
+            <button
+              id="recipe-actions-menu-btn"
+              type="button"
+              onClick={() => setActionsMenuOpen((open) => !open)}
+              className="btn btn-secondary btn-sm no-print"
+              aria-label="More actions"
+              title="More actions"
+              aria-haspopup="menu"
+              aria-expanded={actionsMenuOpen}
+            >
+              <MoreVertical size={18} />
+            </button>
+
+            {actionsMenuOpen && (
+              <div
+                id="recipe-actions-dropdown"
+                role="menu"
+                className="dropdown-content dropdown-menu glass"
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 0.4rem)',
+                  minWidth: '215px',
+                  padding: '0.35rem',
+                  zIndex: 1000,
                 }}
-                className="btn btn-secondary btn-sm"
-                title="View edit history"
               >
-                <span>History</span>
-              </button>
-              <button
-                onClick={() => onEdit(recipe)}
-                className="btn btn-secondary btn-sm"
-                title="Edit recipe"
-                style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-              >
-                <Edit size={16} />
-                <span>Edit Recipe</span>
-              </button>
-              <button
-                onClick={() => onDelete(recipe.id)}
-                className="btn btn-danger btn-sm"
-                title="Delete recipe"
-                style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-              >
-                <Trash2 size={16} />
-                <span>Delete</span>
-              </button>
-            </>
-          )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    onAddToShoppingList(recipe);
+                  }}
+                  className="dropdown-item"
+                  title="Add ingredients to shopping list"
+                >
+                  <ShoppingCart size={16} />
+                  <span>Add to Shopping List</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="recipe-detail-plan-btn"
+                  aria-pressed={isPlanned}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    onToggleMealPlan(recipe.id);
+                  }}
+                  className={`dropdown-item${isPlanned ? ' dropdown-item-active' : ''}`}
+                  title="Toggle meal plan"
+                >
+                  <Calendar size={16} />
+                  <span>{isPlanned ? 'Planned' : 'Add to Plan'}</span>
+                </button>
+
+                {auth.user && (
+                  <button
+                    type="button"
+                    id="recipe-collections-btn"
+                    onClick={async () => {
+                      setActionsMenuOpen(false);
+                      const next = !showCollections;
+                      setShowCollections(next);
+                      if (next) {
+                        try {
+                          const res = await api.listCollections();
+                          setCollections(res.collections || []);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }}
+                    className={`dropdown-item${showCollections ? ' dropdown-item-active' : ''}`}
+                  >
+                    <FolderPlus size={16} />
+                    <span>Collections</span>
+                  </button>
+                )}
+
+                {canModify && (
+                  <button
+                    type="button"
+                    id="recipe-history-btn"
+                    onClick={async () => {
+                      setActionsMenuOpen(false);
+                      const next = !showHistory;
+                      setShowHistory(next);
+                      if (next) {
+                        try {
+                          const res = await api.listRecipeVersions(recipe.id);
+                          setVersions(res.versions || []);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }}
+                    className={`dropdown-item${showHistory ? ' dropdown-item-active' : ''}`}
+                    title="View edit history"
+                  >
+                    <History size={16} />
+                    <span>History</span>
+                  </button>
+                )}
+
+                <div className="dropdown-divider" />
+
+                {canModify && (
+                  <button
+                    type="button"
+                    id="share-recipe-btn"
+                    disabled={creatingShare}
+                    onClick={async () => {
+                      setActionsMenuOpen(false);
+                      setCreatingShare(true);
+                      setShareError(null);
+                      setShareCopied(false);
+                      try {
+                        const res = await api.createRecipeShare(recipe.id, 7);
+                        const full = `${window.location.origin}${res.url}`;
+                        setShareUrl(full);
+                        setShares((prev) => [res.share, ...prev]);
+                        const outcome = await shareNativeOrWeb({
+                          title: recipe.title,
+                          text: `Check out this recipe: ${recipe.title}`,
+                          url: full,
+                        });
+                        if (outcome === 'shared' || outcome === 'copied') {
+                          setShareCopied(true);
+                        }
+                      } catch (err: any) {
+                        setShareError(err.message || 'Failed to create share link');
+                      } finally {
+                        setCreatingShare(false);
+                      }
+                    }}
+                    className={`dropdown-item no-print${shareCopied ? ' dropdown-item-active' : ''}`}
+                    title="Create 7-day private share link"
+                  >
+                    <Share2 size={16} />
+                    <span>{creatingShare ? 'Creating...' : shareCopied ? 'Link Copied!' : 'Share'}</span>
+                  </button>
+                )}
+
+                {canWriteNfcTag() && (
+                  <button
+                    type="button"
+                    id="write-nfc-tag-btn"
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      writeNfcRecipeTag(recipe.id, recipe.title);
+                    }}
+                    className="dropdown-item no-print"
+                    title="Write an NFC tag that opens this recipe"
+                  >
+                    <Wifi size={16} />
+                    <span>NFC Tag</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    printNativeOrBrowser(recipe.title || 'RustRecipes Recipe');
+                  }}
+                  className="dropdown-item no-print"
+                  title="Print recipe"
+                >
+                  <Printer size={16} />
+                  <span>Print</span>
+                </button>
+
+                {canModify && (
+                  <>
+                    <div className="dropdown-divider" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        onDelete(recipe.id);
+                      }}
+                      className="dropdown-item dropdown-item-danger"
+                      title="Delete recipe"
+                    >
+                      <Trash2 size={16} />
+                      <span>Delete</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

@@ -325,7 +325,8 @@ test.describe('Shopping List', () => {
     await recipeCard.locator('h3').click();
     await page.waitForURL(/\/recipe\//);
 
-    // 3. Click "Add to Shopping List" once
+    // 3. Open overflow actions menu and click "Add to Shopping List" once
+    await page.locator('#recipe-actions-menu-btn').click();
     const addBtn = page.locator('button:has-text("Add to Shopping List")');
     await expect(addBtn).toBeVisible();
     await Promise.all([
@@ -365,6 +366,7 @@ test.describe('Shopping List', () => {
     const recipeCard = page.locator('.recipe-card').filter({ has: page.locator('h3', { hasText: 'TEST-Test Recipe' }) }).first();
     await recipeCard.locator('h3').click();
     await page.waitForURL(/\/recipe\//);
+    await page.locator('#recipe-actions-menu-btn').click();
     await Promise.all([
       page.waitForResponse((res) => res.url().includes('/api/v1/shopping-list') && res.request().method() === 'POST' && res.ok()),
       page.locator('button:has-text("Add to Shopping List")').click(),
@@ -372,6 +374,7 @@ test.describe('Shopping List', () => {
     await expect(page.locator('[role="status"]')).toContainText('shopping list');
 
     // 3. Add TEST-Test Recipe a second time to verify quantities sum together
+    await page.locator('#recipe-actions-menu-btn').click();
     await Promise.all([
       page.waitForResponse((res) => res.url().includes('/api/v1/shopping-list') && res.request().method() === 'POST' && res.ok()),
       page.locator('button:has-text("Add to Shopping List")').click(),

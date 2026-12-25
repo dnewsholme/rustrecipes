@@ -210,18 +210,20 @@ test.describe('Meal Planner', () => {
     await recipeCard.locator('h3').click();
     await page.waitForURL(/\/recipe\//);
 
-    // 3. Locate "Add to Plan" button
+    // 3. Open overflow actions menu and locate "Add to Plan" button
+    await page.locator('#recipe-actions-menu-btn').click();
     const planBtn = page.locator('#recipe-detail-plan-btn');
     await expect(planBtn).toBeVisible();
     await expect(planBtn).toContainText('Add to Plan');
-    await expect(planBtn).toHaveClass(/btn-secondary/);
+    await expect(planBtn).not.toHaveClass(/dropdown-item-active/);
 
-    // 4. Click "Add to Plan"
+    // 4. Click "Add to Plan" (menu closes)
     await planBtn.click();
 
-    // 5. Button should update to "Planned" with primary style
-    await expect(planBtn).toContainText('Planned');
-    await expect(planBtn).toHaveClass(/btn-primary/);
+    // 5. Re-open overflow menu to verify button updated to "Planned" with active style
+    await page.locator('#recipe-actions-menu-btn').click();
+    await expect(page.locator('#recipe-detail-plan-btn')).toContainText('Planned');
+    await expect(page.locator('#recipe-detail-plan-btn')).toHaveClass(/dropdown-item-active/);
 
     // 6. Navigate to /meal-plan and verify the recipe is present
     await page.goto('/meal-plan');
@@ -234,13 +236,15 @@ test.describe('Meal Planner', () => {
     await sameRecipeCard.locator('h3').click();
     await page.waitForURL(/\/recipe\//);
 
+    await page.locator('#recipe-actions-menu-btn').click();
     const plannedBtn = page.locator('#recipe-detail-plan-btn');
     await expect(plannedBtn).toContainText('Planned');
-    await expect(plannedBtn).toHaveClass(/btn-primary/);
+    await expect(plannedBtn).toHaveClass(/dropdown-item-active/);
 
     await plannedBtn.click();
-    await expect(plannedBtn).toContainText('Add to Plan');
-    await expect(plannedBtn).toHaveClass(/btn-secondary/);
+    await page.locator('#recipe-actions-menu-btn').click();
+    await expect(page.locator('#recipe-detail-plan-btn')).toContainText('Add to Plan');
+    await expect(page.locator('#recipe-detail-plan-btn')).not.toHaveClass(/dropdown-item-active/);
 
     // 8. Verify it was removed from /meal-plan
     await page.goto('/meal-plan');

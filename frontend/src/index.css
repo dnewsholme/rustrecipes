@@ -838,6 +838,32 @@ body {
   color: var(--accent);
 }
 
+.dropdown-item.dropdown-item-active,
+.dropdown-item.dropdown-item-active svg {
+  color: var(--accent) !important;
+  background: rgba(99, 102, 241, 0.12) !important;
+}
+
+.dropdown-item.dropdown-item-active svg {
+  background: transparent !important;
+}
+
+.dropdown-item.dropdown-item-danger,
+.dropdown-item.dropdown-item-danger svg {
+  color: var(--danger, #ef4444) !important;
+}
+
+.dropdown-item.dropdown-item-danger:hover {
+  background: rgba(239, 68, 68, 0.12) !important;
+  color: var(--danger, #ef4444) !important;
+}
+
+.dropdown-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 0.25rem 0;
+}
+
 /* Recipe Grid and Tab Content Layout */
 .recipe-grid {
   display: grid;
