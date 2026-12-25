@@ -1,15 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Award,
   BarChart3,
   Calendar,
   Clock,
+  Download,
   ExternalLink,
   Flame,
   History,
   Link2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Trash2,
+  UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import type { Recipe, RecentCookLogEntry, UserCookStats } from '../types';
 import { api, resolveMediaUrl } from '../api';
@@ -28,10 +34,63 @@ interface CookingHistoryViewProps {
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const ORDERED_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0]; // Mon -> Sun
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function dayKey(epochSec: number): string {
   const d = new Date(epochSec * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-');
+  const idx = Number(m) - 1;
+  if (!y || !Number.isFinite(idx) || idx < 0 || idx > 11) return ym;
+  return `${MONTH_NAMES[idx]} '${y.slice(2)}`;
+}
+
+function ordinal(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1: return `${n}st`;
+    case 2: return `${n}nd`;
+    case 3: return `${n}rd`;
+    default: return `${n}th`;
+  }
+}
+
+function formatRelativeTime(epochSec: number): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const diffSec = Math.max(0, nowSec - epochSec);
+  const d = new Date(epochSec * 1000);
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86_400 && dayKey(epochSec) === dayKey(nowSec)) return `${Math.floor(diffSec / 3600)}h ago`;
+
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (dayKey(epochSec) === dayKey(yesterday.getTime() / 1000)) return `Yesterday · ${hhmm}`;
+
+  const diffDays = Math.floor(diffSec / 86_400);
+  if (diffDays < 7) return `${WEEKDAYS[d.getDay()]} · ${hhmm}`;
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function timelineGroupLabel(epochSec: number): string {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const entryMs = epochSec * 1000;
+  const entryDate = new Date(entryMs);
+  const entryDayStart = new Date(entryDate.getFullYear(), entryDate.getMonth(), entryDate.getDate()).getTime();
+  const daysAgo = Math.round((todayStart - entryDayStart) / 86_400_000);
+
+  if (daysAgo <= 0) return 'Today';
+  if (daysAgo === 1) return 'Yesterday';
+  if (daysAgo < 7) return 'Earlier This Week';
+  return entryDate.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 }
 
 function computeStreaks(entries: RecentCookLogEntry[]): { current: number; longest: number } {
@@ -76,6 +135,12 @@ function timeOfDayLabel(hour: number): string {
   return 'Late Night (10pm–5am)';
 }
 
+function csvCell(v: string | number | null | undefined): string {
+  const s = v == null ? '' : String(v);
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
 export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   recipes,
   onBack,
@@ -85,14 +150,20 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
   const [cookStats, setCookStats] = useState<UserCookStats | null>(null);
   const [loading, setLoading] = useState(true);
-  const [filterMode, setFilterMode] = useState<'all' | 'probe' | 'unassigned'>('all');
+
+  const [filterMode, setFilterMode] = useState<'all' | 'probe' | 'top' | 'unassigned'>('all');
+  const [timeRange, setTimeRange] = useState<'all' | '7d' | '30d' | '90d' | 'year'>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'rating' | 'duration'>('newest');
+  const [activeTag, setActiveTag] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [tempUnit] = useState<'c' | 'f'>(() =>
+
+  const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
   );
   const [showAllSensors] = useState(
     typeof localStorage !== 'undefined' && localStorage.getItem('combustion_advanced_sensors') === 'true'
   );
+
   const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRating, setEditRating] = useState<number | null>(null);
@@ -101,11 +172,29 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
 
+  // Quick-log form state
+  const [showQuickLog, setShowQuickLog] = useState(false);
+  const [quickLogRecipeId, setQuickLogRecipeId] = useState('');
+  const [quickLogRating, setQuickLogRating] = useState<number | null>(null);
+  const [quickLogNote, setQuickLogNote] = useState('');
+  const [savingQuickLog, setSavingQuickLog] = useState(false);
+  const quickLogRef = useRef<HTMLDivElement | null>(null);
+
+  const toggleTempUnit = () => {
+    setTempUnit((prev) => {
+      const next = prev === 'c' ? 'f' : 'c';
+      try {
+        localStorage.setItem('temp_unit', next);
+      } catch {}
+      return next;
+    });
+  };
+
   const loadData = async () => {
     setLoading(true);
     try {
       const [res, stats] = await Promise.all([
-        api.getRecentCookLogs(100),
+        api.getRecentCookLogs(250),
         api.getCookStats().catch(() => null),
       ]);
       setHistory(res.entries || []);
@@ -121,21 +210,145 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
     loadData();
   }, []);
 
+  const recipeMap = useMemo(() => new Map(recipes.map((r) => [r.id, r])), [recipes]);
+  const sortedRecipes = useMemo(
+    () => [...recipes].sort((a, b) => a.title.localeCompare(b.title)),
+    [recipes]
+  );
+
+  // Compute chronological repeat number for each cook entry per recipe
+  const repeatNumberById = useMemo(() => {
+    const map = new Map<string, number>();
+    const counts = new Map<string, number>();
+    const chronological = [...history].sort((a, b) => a.made_at - b.made_at);
+    for (const h of chronological) {
+      if (h.recipe_id === 'unassigned') continue;
+      const next = (counts.get(h.recipe_id) || 0) + 1;
+      counts.set(h.recipe_id, next);
+      map.set(h.id, next);
+    }
+    return map;
+  }, [history]);
+
   const probeHistory = useMemo(() => history.filter((h) => !!h.combustion_csv), [history]);
+  const topRatedHistory = useMemo(() => history.filter((h) => (h.rating ?? 0) >= 4), [history]);
   const unassignedHistory = useMemo(() => history.filter((h) => h.recipe_id === 'unassigned'), [history]);
 
   const filteredHistory = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return history.filter((h) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const minTs =
+      timeRange === '7d' ? nowSec - 7 * 86_400
+        : timeRange === '30d' ? nowSec - 30 * 86_400
+          : timeRange === '90d' ? nowSec - 90 * 86_400
+            : timeRange === 'year' ? nowSec - 365 * 86_400
+              : 0;
+
+    const list = history.filter((h) => {
       if (filterMode === 'probe' && !h.combustion_csv) return false;
+      if (filterMode === 'top' && (h.rating ?? 0) < 4) return false;
       if (filterMode === 'unassigned' && h.recipe_id !== 'unassigned') return false;
+      if (minTs > 0 && h.made_at < minTs) return false;
+      const rec = recipeMap.get(h.recipe_id);
+      if (activeTag) {
+        const hasTag = rec?.tags?.some((t) => t.toLowerCase() === activeTag.toLowerCase());
+        if (!hasTag) return false;
+      }
       if (!q) return true;
       return (
         h.recipe_title.toLowerCase().includes(q) ||
-        (h.note || '').toLowerCase().includes(q)
+        (h.note || '').toLowerCase().includes(q) ||
+        (rec?.tags || []).some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [history, filterMode, query]);
+
+    return [...list].sort((a, b) => {
+      switch (sortBy) {
+        case 'oldest': return a.made_at - b.made_at;
+        case 'rating': return (b.rating ?? -1) - (a.rating ?? -1) || b.made_at - a.made_at;
+        case 'duration': return (b.cook_duration_sec ?? -1) - (a.cook_duration_sec ?? -1) || b.made_at - a.made_at;
+        default: return b.made_at - a.made_at;
+      }
+    });
+  }, [history, filterMode, timeRange, sortBy, activeTag, query, recipeMap]);
+
+  // Group into timeline sections when sorting chronologically
+  const groupedHistory = useMemo(() => {
+    if (sortBy === 'rating' || sortBy === 'duration') {
+      return [{ label: sortBy === 'rating' ? 'By Highest Rating' : 'By Longest Cook', entries: filteredHistory }];
+    }
+    const groups: Array<{ label: string; entries: RecentCookLogEntry[] }> = [];
+    for (const entry of filteredHistory) {
+      const label = timelineGroupLabel(entry.made_at);
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) {
+        last.entries.push(entry);
+      } else {
+        groups.push({ label, entries: [entry] });
+      }
+    }
+    return groups;
+  }, [filteredHistory, sortBy]);
+
+  const handleQuickLogSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickLogRecipeId) {
+      showToast('Pick a recipe first.', { kind: 'error' });
+      return;
+    }
+    setSavingQuickLog(true);
+    try {
+      await api.addCookLog(quickLogRecipeId, quickLogRating, quickLogNote.trim());
+      setShowQuickLog(false);
+      setQuickLogRecipeId('');
+      setQuickLogRating(null);
+      setQuickLogNote('');
+      showToast('Cook logged!');
+      await loadData();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to log cook', { kind: 'error' });
+    } finally {
+      setSavingQuickLog(false);
+    }
+  };
+
+  const openCookAgain = (recipeId: string) => {
+    setQuickLogRecipeId(recipeId);
+    setQuickLogRating(null);
+    setQuickLogNote('');
+    setShowQuickLog(true);
+    window.setTimeout(() => {
+      quickLogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 50);
+  };
+
+  const handleExportCsv = () => {
+    const header = ['Date', 'Recipe', 'Rating', 'Note', 'Cook Min', 'Rest Min', `Pull (${tempUnit.toUpperCase()})`, `Peak (${tempUnit.toUpperCase()})`, `Carryover (${tempUnit.toUpperCase()})`];
+    const toUnit = (c: number | null | undefined) =>
+      c == null || !Number.isFinite(c) ? '' : (tempUnit === 'f' ? (c * 9) / 5 + 32 : c).toFixed(1);
+    const toDelta = (c: number | null | undefined) =>
+      c == null || !Number.isFinite(c) ? '' : (tempUnit === 'f' ? (c * 9) / 5 : c).toFixed(1);
+    const rows = filteredHistory.map((h) => [
+      new Date(h.made_at * 1000).toISOString(),
+      h.recipe_title,
+      h.rating ?? '',
+      h.note || '',
+      h.cook_duration_sec != null ? Math.round(h.cook_duration_sec / 60) : '',
+      h.rest_duration_sec != null ? Math.round(h.rest_duration_sec / 60) : '',
+      toUnit(h.pull_temp_c),
+      toUnit(h.peak_temp_c),
+      toDelta(h.carryover_c),
+    ]);
+    const csv = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rustrecipes-history-${dayKey(Date.now() / 1000)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${filteredHistory.length} cooks to CSV.`);
+  };
 
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
     setSavingEdit(true);
@@ -207,15 +420,27 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       ? '—'
       : `+${(tempUnit === 'f' ? (c * 9) / 5 : c).toFixed(1)}°${tempUnit.toUpperCase()}`;
 
-  // Fun derived insights
+  const handleFilterByTag = (tag: string) => {
+    setActiveTag((prev) => (prev?.toLowerCase() === tag.toLowerCase() ? null : tag));
+    setActiveTab('history');
+  };
+
   const insights = useMemo(() => {
     const streaks = computeStreaks(history);
     const weekdayCounts = new Array(7).fill(0);
     const hourBuckets: Record<string, number> = {};
-    const ratingCounts = [0, 0, 0, 0, 0]; // 1..5
+    const ratingCounts = [0, 0, 0, 0, 0];
+    const countsByDay: Record<string, number> = {};
+
+    const now = new Date();
+    const thisMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    let cooksThisMonth = 0;
 
     for (const h of history) {
       const d = new Date(h.made_at * 1000);
+      const dk = dayKey(h.made_at);
+      countsByDay[dk] = (countsByDay[dk] || 0) + 1;
+      if (dk.startsWith(thisMonthPrefix)) cooksThisMonth += 1;
       weekdayCounts[d.getDay()] += 1;
       const bucket = timeOfDayLabel(d.getHours());
       hourBuckets[bucket] = (hourBuckets[bucket] || 0) + 1;
@@ -224,13 +449,73 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       }
     }
 
+    // 12-week calendar heatmap (84 days ending today, aligned to Monday start)
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayDowMon = (today.getDay() + 6) % 7; // Mon=0..Sun=6
+    const endSunday = new Date(today.getTime() + (6 - todayDowMon) * 86_400_000);
+    const startMonday = new Date(endSunday.getTime() - (12 * 7 - 1) * 86_400_000);
+    const heatmapWeeks: Array<Array<{ key: string; count: number; isFuture: boolean; label: string }>> = [];
+    for (let w = 0; w < 12; w++) {
+      const week: Array<{ key: string; count: number; isFuture: boolean; label: string }> = [];
+      for (let d = 0; d < 7; d++) {
+        const cellDate = new Date(startMonday.getTime() + (w * 7 + d) * 86_400_000);
+        const key = dayKey(cellDate.getTime() / 1000);
+        const isFuture = cellDate.getTime() > today.getTime();
+        const count = isFuture ? 0 : countsByDay[key] || 0;
+        const label = cellDate.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+        week.push({ key, count, isFuture, label });
+      }
+      heatmapWeeks.push(week);
+    }
+
+    const assignedCooks = history.filter((h) => h.recipe_id !== 'unassigned');
+    const uniqueCookedIds = new Set(assignedCooks.map((h) => h.recipe_id));
+    const uniqueCount = cookStats?.unique_recipes ?? uniqueCookedIds.size;
+    const totalCount = cookStats?.total_cooks ?? history.length;
+    const repeatRatePct = assignedCooks.length > 0
+      ? Math.round(((assignedCooks.length - uniqueCookedIds.size) / assignedCooks.length) * 100)
+      : 0;
+    const libraryExploredPct = recipes.length > 0
+      ? Math.min(100, Math.round((uniqueCookedIds.size / recipes.length) * 100))
+      : 0;
+
+    // Forgotten favourites: rated 4★+ or cooked 2+ times, not made in >= 14 days
+    const byRecipe = new Map<string, { title: string; count: number; ratingSum: number; ratingCnt: number; lastMade: number }>();
+    for (const h of assignedCooks) {
+      const cur = byRecipe.get(h.recipe_id) || {
+        title: h.recipe_title,
+        count: 0,
+        ratingSum: 0,
+        ratingCnt: 0,
+        lastMade: 0,
+      };
+      cur.count += 1;
+      if (h.rating != null) {
+        cur.ratingSum += h.rating;
+        cur.ratingCnt += 1;
+      }
+      if (h.made_at > cur.lastMade) cur.lastMade = h.made_at;
+      byRecipe.set(h.recipe_id, cur);
+    }
+    const cutoff14d = Math.floor(Date.now() / 1000) - 14 * 86_400;
+    const forgottenFavorites = Array.from(byRecipe.entries())
+      .map(([recipe_id, v]) => ({
+        recipe_id,
+        title: v.title,
+        count: v.count,
+        avgRating: v.ratingCnt > 0 ? v.ratingSum / v.ratingCnt : null,
+        lastMade: v.lastMade,
+      }))
+      .filter((r) => r.lastMade < cutoff14d && (r.count >= 2 || (r.avgRating ?? 0) >= 4) && recipeMap.has(r.recipe_id))
+      .sort((a, b) => (b.avgRating ?? 0) - (a.avgRating ?? 0) || b.count - a.count || a.lastMade - b.lastMade)
+      .slice(0, 4);
+
     const favWeekdayIdx = weekdayCounts.reduce(
       (best, cnt, i) => (cnt > weekdayCounts[best] ? i : best),
       0
     );
     const favWeekday = history.length > 0 ? WEEKDAYS[favWeekdayIdx] : '—';
-    const favTime =
-      Object.entries(hourBuckets).sort((a, b) => b[1] - a[1])[0]?.[0] || '—';
+    const favTime = Object.entries(hourBuckets).sort((a, b) => b[1] - a[1])[0]?.[0] || '—';
 
     const pullTemps = probeHistory.map((h) => h.pull_temp_c).filter((v): v is number => v != null && Number.isFinite(v));
     const peakTemps = probeHistory.map((h) => h.peak_temp_c).filter((v): v is number => v != null && Number.isFinite(v));
@@ -249,8 +534,6 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       null
     );
 
-    // Nutrition insights across cooked recipes that have nutrition metadata
-    const recipeMap = new Map(recipes.map((r) => [r.id, r]));
     const nutritionCooks = history
       .map((h) => ({ entry: h, n: recipeMap.get(h.recipe_id)?.nutrition }))
       .filter((x): x is { entry: RecentCookLogEntry; n: NonNullable<Recipe['nutrition']> } => !!x.n);
@@ -278,8 +561,22 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       null
     );
 
+    const avgRatingFallback = (() => {
+      const rated = history.map((h) => h.rating).filter((v): v is number => v != null && Number.isFinite(v));
+      return avg(rated);
+    })();
+
     return {
       streaks,
+      cooksThisMonth,
+      uniqueCount,
+      totalCount,
+      uniqueCookedCount: uniqueCookedIds.size,
+      repeatRatePct,
+      libraryExploredPct,
+      avgRating: cookStats?.avg_rating ?? avgRatingFallback,
+      heatmapWeeks,
+      forgottenFavorites,
       weekdayCounts,
       favWeekday,
       favTime,
@@ -307,34 +604,37 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
           }
         : null,
     };
-  }, [history, probeHistory, recipes]);
+  }, [history, probeHistory, recipes, recipeMap, cookStats]);
 
-  const sortedRecipes = useMemo(
-    () => [...recipes].sort((a, b) => a.title.localeCompare(b.title)),
-    [recipes]
-  );
+  const heatmapColor = (count: number, isFuture: boolean) => {
+    if (isFuture) return 'transparent';
+    if (count <= 0) return 'var(--bg-secondary)';
+    if (count === 1) return 'rgba(245, 158, 11, 0.32)';
+    if (count === 2) return 'rgba(245, 158, 11, 0.60)';
+    return '#f59e0b';
+  };
 
   return (
-    <div id="cooking-history-page" className="container" style={{ maxWidth: 960, padding: '1rem 1rem 3rem' }}>
-      {/* Compact Header */}
+    <div id="cooking-history-page" className="container" style={{ maxWidth: 980, padding: '1rem 1rem 3rem' }}>
+      {/* Header */}
       <div
         className="card"
         style={{
-          padding: '0.65rem 1rem',
+          padding: '0.7rem 1rem',
           marginBottom: '0.85rem',
-          background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.10) 0%, var(--bg-secondary) 60%)',
-          border: '1px solid rgba(245, 158, 11, 0.25)',
+          background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, var(--bg-secondary) 60%)',
+          border: '1px solid rgba(245, 158, 11, 0.28)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.55rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.25rem 0.45rem' }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onBack} style={{ padding: '0.25rem 0.45rem' }} aria-label="Back">
               <ArrowLeft size={16} />
             </button>
             <div
               style={{
-                width: 30,
-                height: 30,
+                width: 32,
+                height: 32,
                 borderRadius: 9,
                 background: 'rgba(245, 158, 11, 0.18)',
                 border: '1px solid rgba(245, 158, 11, 0.35)',
@@ -345,13 +645,168 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                 flexShrink: 0,
               }}
             >
-              <History size={16} />
+              <History size={17} />
             </div>
-            <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, letterSpacing: '-0.01em' }}>
-              Cooking History
-            </h2>
+            <div>
+              <h2 style={{ margin: 0, fontSize: '1.12rem', fontWeight: 800, letterSpacing: '-0.01em' }}>
+                Cooking History
+              </h2>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="history-temp-unit-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={toggleTempUnit}
+              title="Toggle temperature unit"
+              style={{ fontWeight: 700, minWidth: 44 }}
+            >
+              °{tempUnit.toUpperCase()}
+            </button>
+            <button
+              type="button"
+              id="history-export-csv-btn"
+              className="btn btn-secondary btn-sm"
+              onClick={handleExportCsv}
+              disabled={filteredHistory.length === 0}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <Download size={14} /> <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              id="history-log-cook-btn"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowQuickLog((v) => !v)}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <Plus size={14} /> <span>Log Cook</span>
+            </button>
           </div>
         </div>
+      </div>
+
+      {/* Inline Quick-Log Form */}
+      {showQuickLog && (
+        <div
+          ref={quickLogRef}
+          id="history-quick-log-form"
+          className="card"
+          style={{
+            padding: '0.9rem 1.1rem',
+            marginBottom: '0.85rem',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+          }}
+        >
+          <form onSubmit={handleQuickLogSubmit} style={{ display: 'grid', gap: '0.65rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: '0.92rem' }}>Log a Cook</strong>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowQuickLog(false)} style={{ padding: '0.15rem 0.35rem' }}>
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                className="input"
+                required
+                value={quickLogRecipeId}
+                onChange={(e) => setQuickLogRecipeId(e.target.value)}
+                style={{ flex: '2 1 220px', minHeight: 38, fontSize: '0.86rem' }}
+              >
+                <option value="">Choose a recipe…</option>
+                {sortedRecipes.map((r) => (
+                  <option key={r.id} value={r.id}>{r.title}</option>
+                ))}
+              </select>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{
+                      padding: '0.15rem 0.25rem',
+                      minHeight: 32,
+                      fontSize: '1.15rem',
+                      color: (quickLogRating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)',
+                    }}
+                    onClick={() => setQuickLogRating((prev) => (prev === star ? null : star))}
+                    aria-label={`${star} star${star === 1 ? '' : 's'}`}
+                  >
+                    {(quickLogRating ?? 0) >= star ? '★' : '☆'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="input"
+                value={quickLogNote}
+                placeholder="Optional note (e.g. used 10% less salt, pulled at 54°C)…"
+                onChange={(e) => setQuickLogNote(e.target.value)}
+                style={{ flex: '1 1 240px', minHeight: 36, fontSize: '0.85rem' }}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={savingQuickLog}>
+                {savingQuickLog ? 'Saving…' : 'Save Cook'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Always-Visible Summary Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+          gap: '0.6rem',
+          marginBottom: '0.85rem',
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        {[
+          {
+            label: 'TOTAL COOKS',
+            value: String(insights.totalCount),
+            sub: insights.cooksThisMonth > 0 ? `+${insights.cooksThisMonth} this month` : 'No cooks this month',
+            color: '#f59e0b',
+          },
+          {
+            label: 'UNIQUE RECIPES',
+            value: String(insights.uniqueCount),
+            sub: recipes.length > 0 ? `${insights.libraryExploredPct}% of library cooked` : '—',
+            color: '#60a5fa',
+          },
+          {
+            label: 'CURRENT STREAK',
+            value: `${insights.streaks.current}d`,
+            sub: `Best: ${insights.streaks.longest}d`,
+            color: '#10b981',
+          },
+          {
+            label: 'AVG RATING',
+            value: insights.avgRating != null ? `${insights.avgRating.toFixed(1)} ★` : '—',
+            sub: `${probeHistory.length} with probe`,
+            color: '#a78bfa',
+          },
+        ].map((kpi) => (
+          <div
+            key={kpi.label}
+            className="card"
+            style={{ padding: '0.7rem 0.9rem', display: 'grid', gap: 2 }}
+          >
+            <div style={{ fontSize: '0.64rem', fontWeight: 700, letterSpacing: '0.07em', color: 'var(--text-muted)' }}>
+              {kpi.label}
+            </div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: kpi.color, lineHeight: 1.2 }}>
+              {kpi.value}
+            </div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>{kpi.sub}</div>
+          </div>
+        ))}
       </div>
 
       {/* Segmented Tabs */}
@@ -388,40 +843,101 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       </div>
 
       {activeTab === 'history' && (
-        <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.85rem', overflow: 'visible' }}>
-          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${filterMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setFilterMode('all')}
-            >
-              All ({history.length})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${filterMode === 'probe' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setFilterMode('probe')}
-            >
-              With Probe ({probeHistory.length})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${filterMode === 'unassigned' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setFilterMode('unassigned')}
-            >
-              Unassigned ({unassignedHistory.length})
-            </button>
-            <input
-              type="search"
-              className="input"
-              placeholder="Search recipe or note…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ flex: '1 1 200px', minHeight: 36, fontSize: '0.86rem', padding: '0.35rem 0.65rem' }}
-            />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={loadData}>
-              Refresh
-            </button>
+        <div className="card" style={{ padding: '1rem 1.2rem', display: 'grid', gap: '0.9rem', overflow: 'visible' }}>
+          {/* Filter Bar */}
+          <div style={{ display: 'grid', gap: '0.55rem' }}>
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${filterMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setFilterMode('all')}
+              >
+                All ({history.length})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${filterMode === 'probe' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setFilterMode('probe')}
+              >
+                With Probe ({probeHistory.length})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${filterMode === 'top' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setFilterMode('top')}
+              >
+                Rated 4★+ ({topRatedHistory.length})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${filterMode === 'unassigned' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setFilterMode('unassigned')}
+              >
+                Unassigned ({unassignedHistory.length})
+              </button>
+              {activeTag && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.2)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#f59e0b',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                  onClick={() => setActiveTag(null)}
+                >
+                  #{activeTag} <X size={12} />
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                type="search"
+                className="input"
+                placeholder="Search recipe, note, or tag…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                style={{ flex: '2 1 200px', minHeight: 36, fontSize: '0.85rem', padding: '0.35rem 0.65rem' }}
+              />
+              <select
+                className="input"
+                value={timeRange}
+                onChange={(e) => setTimeRange(e.target.value as typeof timeRange)}
+                aria-label="Time range"
+                style={{ flex: '0 1 135px', minHeight: 36, fontSize: '0.82rem', padding: '0.3rem 0.55rem' }}
+              >
+                <option value="all">All time</option>
+                <option value="7d">Last 7 days</option>
+                <option value="30d">Last 30 days</option>
+                <option value="90d">Last 90 days</option>
+                <option value="year">Last year</option>
+              </select>
+              <select
+                className="input"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                aria-label="Sort order"
+                style={{ flex: '0 1 140px', minHeight: 36, fontSize: '0.82rem', padding: '0.3rem 0.55rem' }}
+              >
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="rating">Highest rated</option>
+                <option value="duration">Longest cook</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={loadData}
+                title="Refresh"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 36 }}
+              >
+                <RefreshCw size={14} /> Refresh
+              </button>
+            </div>
           </div>
 
           {loading ? (
@@ -429,234 +945,437 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
               Loading cooking history…
             </div>
           ) : filteredHistory.length === 0 ? (
-            <div style={{ padding: '1.25rem 0', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-              No matching cooks yet. Mark recipes made from Meal Plan, Recipe pages, or the Live Probe!
+            <div style={{ padding: '1.75rem 0', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem', display: 'grid', gap: '0.5rem', justifyItems: 'center' }}>
+              <UtensilsCrossed size={28} style={{ opacity: 0.45 }} />
+              <span>No matching cooks yet. Mark recipes made from Meal Plan, Recipe pages, or click <strong>Log Cook</strong> above!</span>
             </div>
           ) : (
-            <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '0.7rem' }}>
-              {filteredHistory.map((entry) => {
-                const isUnassigned = entry.recipe_id === 'unassigned';
-                const hasProbe = !!entry.combustion_csv;
-                return (
-                  <li
-                    key={entry.id}
-                    style={{
-                      padding: '0.85rem 1rem',
-                      background: 'var(--bg-input)',
-                      borderRadius: 12,
-                      border: '1px solid var(--border)',
-                      borderLeft: `3px solid ${hasProbe ? '#f59e0b' : isUnassigned ? '#ef4444' : '#60a5fa'}`,
-                      display: 'grid',
-                      gap: '0.55rem',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '0.94rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          {isUnassigned ? (
-                            <span>Unassigned Cook</span>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              style={{ padding: 0, fontWeight: 700, fontSize: '0.94rem', color: 'var(--text-primary)' }}
-                              onClick={() => onSelectRecipe(entry.recipe_id)}
-                            >
-                              {entry.recipe_title}
-                            </button>
-                          )}
-                          {isUnassigned && (
-                            <span className="badge" style={{ fontSize: '0.68rem', background: 'rgba(245,158,11,0.16)', color: '#f59e0b', fontWeight: 700 }}>
-                              Unassigned
-                            </span>
-                          )}
-                          {hasProbe && (
-                            <span className="badge" style={{ fontSize: '0.68rem', background: 'rgba(16,185,129,0.14)', color: '#10b981', fontWeight: 700 }}>
-                              Probe
-                            </span>
-                          )}
-                          <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.8rem' }}>
-                            {new Date(entry.made_at * 1000).toLocaleString()}
-                          </span>
-                        </div>
+            <div style={{ display: 'grid', gap: '1.1rem' }}>
+              {groupedHistory.map((group) => (
+                <section key={group.label} style={{ display: 'grid', gap: '0.6rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)', paddingBottom: '0.3rem' }}>
+                    <h3 style={{ margin: 0, fontSize: '0.78rem', fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                      {group.label}
+                    </h3>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                      {group.entries.length} {group.entries.length === 1 ? 'cook' : 'cooks'}
+                    </span>
+                  </div>
 
-                        {editingId === entry.id ? (
-                          <div style={{ display: 'grid', gap: '0.4rem', marginTop: '0.4rem', minWidth: 240 }}>
-                            <div style={{ display: 'inline-flex', gap: 2 }}>
-                              {[1, 2, 3, 4, 5].map((star) => (
+                  <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: '0.65rem' }}>
+                    {group.entries.map((entry) => {
+                      const isUnassigned = entry.recipe_id === 'unassigned';
+                      const hasProbe = !!entry.combustion_csv;
+                      const recipe = recipeMap.get(entry.recipe_id);
+                      const repeatNum = repeatNumberById.get(entry.id) || 1;
+                      const fullDate = new Date(entry.made_at * 1000).toLocaleString();
+                      const thumbUrl = recipe?.image ? resolveMediaUrl(recipe.image) : null;
+
+                      return (
+                        <li
+                          key={entry.id}
+                          style={{
+                            padding: '0.8rem 0.95rem',
+                            background: 'var(--bg-input)',
+                            borderRadius: 12,
+                            border: '1px solid var(--border)',
+                            borderLeft: `3px solid ${hasProbe ? '#f59e0b' : isUnassigned ? '#ef4444' : '#60a5fa'}`,
+                            display: 'grid',
+                            gap: '0.55rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                            {/* Recipe Thumbnail */}
+                            {!isUnassigned && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectRecipe(entry.recipe_id)}
+                                style={{
+                                  width: 48,
+                                  height: 48,
+                                  borderRadius: 10,
+                                  overflow: 'hidden',
+                                  border: '1px solid var(--border)',
+                                  padding: 0,
+                                  background: 'var(--bg-secondary)',
+                                  flexShrink: 0,
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: 'var(--text-muted)',
+                                }}
+                                aria-label={`Open ${entry.recipe_title}`}
+                              >
+                                {thumbUrl ? (
+                                  <img
+                                    src={thumbUrl}
+                                    alt={entry.recipe_title}
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <UtensilsCrossed size={18} />
+                                )}
+                              </button>
+                            )}
+
+                            {/* Main Content */}
+                            <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+                              <div style={{ fontWeight: 700, fontSize: '0.94rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                {isUnassigned ? (
+                                  <span>Unassigned Cook</span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    style={{ padding: 0, fontWeight: 700, fontSize: '0.94rem', color: 'var(--text-primary)', textAlign: 'left' }}
+                                    onClick={() => onSelectRecipe(entry.recipe_id)}
+                                  >
+                                    {entry.recipe_title}
+                                  </button>
+                                )}
+                                {!isUnassigned && repeatNum >= 2 && (
+                                  <span
+                                    className="badge"
+                                    style={{ fontSize: '0.66rem', background: 'rgba(96,165,250,0.14)', color: '#60a5fa', fontWeight: 700 }}
+                                  >
+                                    {ordinal(repeatNum)} time
+                                  </span>
+                                )}
+                                {isUnassigned && (
+                                  <span className="badge" style={{ fontSize: '0.66rem', background: 'rgba(245,158,11,0.16)', color: '#f59e0b', fontWeight: 700 }}>
+                                    Unassigned
+                                  </span>
+                                )}
+                                {hasProbe && (
+                                  <span className="badge" style={{ fontSize: '0.66rem', background: 'rgba(16,185,129,0.14)', color: '#10b981', fontWeight: 700 }}>
+                                    Probe
+                                  </span>
+                                )}
+                                <span
+                                  title={fullDate}
+                                  style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.78rem' }}
+                                >
+                                  {formatRelativeTime(entry.made_at)}
+                                </span>
+                              </div>
+
+                              {editingId === entry.id ? (
+                                <div style={{ display: 'grid', gap: '0.4rem', marginTop: '0.4rem', maxWidth: 420 }}>
+                                  <div style={{ display: 'inline-flex', gap: 2 }}>
+                                    {[1, 2, 3, 4, 5].map((star) => (
+                                      <button
+                                        key={star}
+                                        type="button"
+                                        className="btn btn-ghost btn-sm"
+                                        style={{ padding: '0.1rem 0.25rem', minHeight: 28, fontSize: '1rem', color: (editRating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)' }}
+                                        onClick={() => setEditRating((prev) => (prev === star ? null : star))}
+                                      >
+                                        {(editRating ?? 0) >= star ? '★' : '☆'}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <input
+                                    type="text"
+                                    className="input"
+                                    value={editNote}
+                                    placeholder="Add a note about this cook…"
+                                    onChange={(e) => setEditNote(e.target.value)}
+                                    style={{ fontSize: '0.8rem', padding: '0.3rem 0.55rem', minHeight: 32 }}
+                                  />
+                                  <div style={{ display: 'flex', gap: '0.35rem' }}>
+                                    <button type="button" className="btn btn-primary btn-sm" disabled={savingEdit} onClick={() => handleSaveEdit(entry)}>
+                                      {savingEdit ? 'Saving…' : 'Save'}
+                                    </button>
+                                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)}>
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 3 }}>
+                                  {entry.rating != null && (
+                                    <span style={{ color: '#f59e0b', fontSize: '0.86rem', letterSpacing: 1 }}>
+                                      {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
+                                    </span>
+                                  )}
+                                  {entry.note && (
+                                    <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    style={{ fontSize: '0.72rem', padding: '0.1rem 0.35rem', minHeight: 24 }}
+                                    onClick={() => {
+                                      setEditingId(entry.id);
+                                      setEditRating(entry.rating ?? null);
+                                      setEditNote(entry.note || '');
+                                    }}
+                                  >
+                                    {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
+                                  </button>
+                                </div>
+                              )}
+
+                              {/* Telemetry, Nutrition & Tag Pills */}
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.38rem', fontSize: '0.72rem' }}>
+                                {entry.cook_duration_sec != null && entry.cook_duration_sec > 0 && (
+                                  <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
+                                )}
+                                {entry.rest_duration_sec != null && entry.rest_duration_sec > 0 && (
+                                  <span className="badge">Rest {Math.round(entry.rest_duration_sec / 60)}m</span>
+                                )}
+                                {entry.pull_temp_c != null && entry.peak_temp_c != null && (
+                                  <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                    Pull {fmtTemp(entry.pull_temp_c)} → Peak {fmtTemp(entry.peak_temp_c)}
+                                    {entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}
+                                  </span>
+                                )}
+                                {recipe?.nutrition?.calories != null && recipe.nutrition.calories > 0 && (
+                                  <span className="badge" style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--text-secondary)' }}>
+                                    {Math.round(recipe.nutrition.calories)} kcal
+                                    {recipe.nutrition.protein_g != null ? ` · ${recipe.nutrition.protein_g.toFixed(0)}g P` : ''}
+                                  </span>
+                                )}
+                                {recipe?.tags?.slice(0, 3).map((tag) => (
+                                  <button
+                                    key={tag}
+                                    type="button"
+                                    className="badge"
+                                    onClick={() => handleFilterByTag(tag)}
+                                    style={{
+                                      border: '1px solid var(--border)',
+                                      background: activeTag?.toLowerCase() === tag.toLowerCase()
+                                        ? 'rgba(245, 158, 11, 0.22)'
+                                        : 'transparent',
+                                      color: activeTag?.toLowerCase() === tag.toLowerCase()
+                                        ? '#f59e0b'
+                                        : 'var(--text-muted)',
+                                      cursor: 'pointer',
+                                      padding: '0.1rem 0.4rem',
+                                    }}
+                                  >
+                                    #{tag}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Actions */}
+                            <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                              {hasProbe && (
                                 <button
-                                  key={star}
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setExpandedChartId((prev) => (prev === entry.id ? null : entry.id))}
+                                >
+                                  {expandedChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
+                                </button>
+                              )}
+                              {!isUnassigned && (
+                                <button
                                   type="button"
                                   className="btn btn-ghost btn-sm"
-                                  style={{ padding: '0.1rem 0.25rem', minHeight: 28, fontSize: '1rem', color: (editRating ?? 0) >= star ? '#f59e0b' : 'var(--text-muted)' }}
-                                  onClick={() => setEditRating((prev) => (prev === star ? null : star))}
+                                  onClick={() => openCookAgain(entry.recipe_id)}
+                                  title="Log this recipe again"
+                                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
                                 >
-                                  {(editRating ?? 0) >= star ? '★' : '☆'}
+                                  <RotateCcw size={13} /> Again
                                 </button>
-                              ))}
-                            </div>
-                            <input
-                              type="text"
-                              className="input"
-                              value={editNote}
-                              placeholder="Add a note about this cook…"
-                              onChange={(e) => setEditNote(e.target.value)}
-                              style={{ fontSize: '0.8rem', padding: '0.3rem 0.55rem', minHeight: 32 }}
-                            />
-                            <div style={{ display: 'flex', gap: '0.35rem' }}>
-                              <button type="button" className="btn btn-primary btn-sm" disabled={savingEdit} onClick={() => handleSaveEdit(entry)}>
-                                {savingEdit ? 'Saving…' : 'Save'}
+                              )}
+                              {!isUnassigned && (
+                                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelectRecipe(entry.recipe_id)}>
+                                  <ExternalLink size={13} /> Recipe
+                                </button>
+                              )}
+                              {entry.combustion_csv && (
+                                <a href={resolveMediaUrl(entry.combustion_csv)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
+                                  CSV
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ color: 'var(--danger, #ef4444)' }}
+                                onClick={() => handleDelete(entry)}
+                                title="Delete cook history"
+                                aria-label="Delete cook history"
+                              >
+                                <Trash2 size={14} />
                               </button>
-                              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)}>
-                                Cancel
-                              </button>
                             </div>
                           </div>
-                        ) : (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 3 }}>
-                            {entry.rating != null && (
-                              <span style={{ color: '#f59e0b', fontSize: '0.86rem', letterSpacing: 1 }}>
-                                {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
-                              </span>
-                            )}
-                            {entry.note && (
-                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              style={{ fontSize: '0.72rem', padding: '0.1rem 0.35rem', minHeight: 24 }}
-                              onClick={() => {
-                                setEditingId(entry.id);
-                                setEditRating(entry.rating ?? null);
-                                setEditNote(entry.note || '');
-                              }}
-                            >
-                              {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
-                            </button>
-                          </div>
-                        )}
 
-                        {(entry.cook_duration_sec != null || entry.peak_temp_c != null) && (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.35rem', fontSize: '0.74rem' }}>
-                            {entry.cook_duration_sec != null && (
-                              <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
-                            )}
-                            {entry.pull_temp_c != null && entry.peak_temp_c != null && (
-                              <span className="badge">
-                                Pull {fmtTemp(entry.pull_temp_c)} → Peak {fmtTemp(entry.peak_temp_c)}
-                                {entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                          {isUnassigned && (
+                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                              <select
+                                className="input"
+                                value={reassignTargets[entry.id] || ''}
+                                onChange={(e) => setReassignTargets((prev) => ({ ...prev, [entry.id]: e.target.value }))}
+                                style={{ flex: '1 1 200px', minHeight: 34, fontSize: '0.82rem' }}
+                              >
+                                <option value="">Link to recipe…</option>
+                                {sortedRecipes.map((r) => (
+                                  <option key={r.id} value={r.id}>{r.title}</option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={!reassignTargets[entry.id] || linkingId === entry.id}
+                                onClick={() => handleMoveToRecipe(entry)}
+                              >
+                                <Link2 size={13} /> {linkingId === entry.id ? 'Linking…' : 'Link'}
+                              </button>
+                            </div>
+                          )}
 
-                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                        {hasProbe && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => setExpandedChartId((prev) => (prev === entry.id ? null : entry.id))}
-                          >
-                            {expandedChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
-                          </button>
-                        )}
-                        {!isUnassigned && (
-                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelectRecipe(entry.recipe_id)}>
-                            <ExternalLink size={13} /> Recipe
-                          </button>
-                        )}
-                        {entry.combustion_csv && (
-                          <a href={resolveMediaUrl(entry.combustion_csv)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
-                            CSV
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ color: 'var(--danger, #ef4444)' }}
-                          onClick={() => handleDelete(entry)}
-                          title="Delete cook history"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {isUnassigned && (
-                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                        <select
-                          className="input"
-                          value={reassignTargets[entry.id] || ''}
-                          onChange={(e) => setReassignTargets((prev) => ({ ...prev, [entry.id]: e.target.value }))}
-                          style={{ flex: '1 1 200px', minHeight: 34, fontSize: '0.82rem' }}
-                        >
-                          <option value="">Link to recipe…</option>
-                          {sortedRecipes.map((r) => (
-                            <option key={r.id} value={r.id}>{r.title}</option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={!reassignTargets[entry.id] || linkingId === entry.id}
-                          onClick={() => handleMoveToRecipe(entry)}
-                        >
-                          <Link2 size={13} /> {linkingId === entry.id ? 'Linking…' : 'Link'}
-                        </button>
-                      </div>
-                    )}
-
-                    {hasProbe && expandedChartId === entry.id && entry.combustion_csv && (
-                      <div style={{ marginTop: '0.35rem' }}>
-                        <React.Suspense fallback={<div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>Loading chart…</div>}>
-                          <CombustionChart
-                            csvUrl={entry.combustion_csv}
-                            tempUnit={tempUnit}
-                            recipeTitle={entry.recipe_title}
-                            showAllSensors={showAllSensors}
-                          />
-                        </React.Suspense>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                          {hasProbe && expandedChartId === entry.id && entry.combustion_csv && (
+                            <div style={{ marginTop: '0.35rem' }}>
+                              <React.Suspense fallback={<div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>Loading chart…</div>}>
+                                <CombustionChart
+                                  csvUrl={entry.combustion_csv}
+                                  tempUnit={tempUnit}
+                                  recipeTitle={entry.recipe_title}
+                                  showAllSensors={showAllSensors}
+                                />
+                              </React.Suspense>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
+            </div>
           )}
         </div>
       )}
 
       {activeTab === 'insights' && (
         <div id="cooking-insights-panel" style={{ display: 'grid', gap: '1rem' }}>
+          {/* 12-Week Cooking Activity Heatmap */}
+          <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.7rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Calendar size={16} style={{ color: '#f59e0b' }} /> Last 12 Weeks Activity
+              </h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                <span>Less</span>
+                {[0, 1, 2, 3].map((lvl) => (
+                  <span
+                    key={lvl}
+                    style={{
+                      width: 11,
+                      height: 11,
+                      borderRadius: 3,
+                      background: heatmapColor(lvl, false),
+                      border: '1px solid var(--border)',
+                    }}
+                  />
+                ))}
+                <span>More</span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 4 }}>
+              <div style={{ display: 'grid', gridTemplateRows: 'repeat(7, 14px)', gap: 3, fontSize: '0.62rem', color: 'var(--text-muted)', paddingRight: 4, alignItems: 'center' }}>
+                <span>M</span><span></span><span>W</span><span></span><span>F</span><span></span><span>S</span>
+              </div>
+              {insights.heatmapWeeks.map((week, wi) => (
+                <div key={wi} style={{ display: 'grid', gridTemplateRows: 'repeat(7, 14px)', gap: 3 }}>
+                  {week.map((cell) => (
+                    <div
+                      key={cell.key}
+                      title={cell.isFuture ? '' : `${cell.label}: ${cell.count} cook${cell.count === 1 ? '' : 's'}`}
+                      style={{
+                        width: 14,
+                        height: 14,
+                        borderRadius: 3,
+                        background: heatmapColor(cell.count, cell.isFuture),
+                        border: cell.isFuture ? 'none' : '1px solid var(--border)',
+                      }}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Hero KPI Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.65rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.65rem' }}>
             {[
-              { label: 'TOTAL COOKS', value: cookStats ? String(cookStats.total_cooks) : String(history.length), color: '#f59e0b' },
-              { label: 'UNIQUE RECIPES', value: cookStats ? String(cookStats.unique_recipes) : '—', color: '#60a5fa' },
-              { label: 'AVG RATING', value: cookStats?.avg_rating != null ? `${cookStats.avg_rating.toFixed(1)} ★` : '—', color: '#f59e0b' },
+              { label: 'TOTAL COOKS', value: String(insights.totalCount), color: '#f59e0b' },
+              { label: 'UNIQUE RECIPES', value: String(insights.uniqueCount), color: '#60a5fa' },
+              { label: 'AVG RATING', value: insights.avgRating != null ? `${insights.avgRating.toFixed(1)} ★` : '—', color: '#f59e0b' },
               { label: 'CURRENT STREAK', value: `${insights.streaks.current}d`, color: '#10b981' },
               { label: 'LONGEST STREAK', value: `${insights.streaks.longest}d`, color: '#10b981' },
+              { label: 'REPEAT RATE', value: `${insights.repeatRatePct}%`, color: '#60a5fa' },
               { label: 'PROBE HOURS', value: insights.totalProbeHours > 0 ? `${insights.totalProbeHours.toFixed(1)}h` : '—', color: '#a78bfa' },
             ].map((kpi) => (
-              <div key={kpi.label} className="card" style={{ padding: '0.85rem 1rem', display: 'grid', gap: 4, fontVariantNumeric: 'tabular-nums' }}>
-                <div style={{ fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.07em', color: 'var(--text-muted)' }}>
+              <div key={kpi.label} className="card" style={{ padding: '0.8rem 0.95rem', display: 'grid', gap: 4, fontVariantNumeric: 'tabular-nums' }}>
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, letterSpacing: '0.07em', color: 'var(--text-muted)' }}>
                   {kpi.label}
                 </div>
-                <div style={{ fontSize: '1.5rem', fontWeight: 800, color: kpi.color }}>
+                <div style={{ fontSize: '1.42rem', fontWeight: 800, color: kpi.color }}>
                   {kpi.value}
                 </div>
               </div>
             ))}
           </div>
 
+          {/* Forgotten Favourites */}
+          {insights.forgottenFavorites.length > 0 && (
+            <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.7rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <RotateCcw size={16} style={{ color: '#60a5fa' }} /> Worth Making Again
+              </h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.6rem' }}>
+                {insights.forgottenFavorites.map((fav) => {
+                  const rec = recipeMap.get(fav.recipe_id);
+                  const thumb = rec?.image ? resolveMediaUrl(rec.image) : null;
+                  return (
+                    <button
+                      key={fav.recipe_id}
+                      type="button"
+                      onClick={() => onSelectRecipe(fav.recipe_id)}
+                      style={{
+                        display: 'flex',
+                        gap: '0.6rem',
+                        alignItems: 'center',
+                        padding: '0.55rem 0.65rem',
+                        borderRadius: 10,
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-input)',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <div style={{ width: 40, height: 40, borderRadius: 8, overflow: 'hidden', background: 'var(--bg-secondary)', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                        {thumb ? <img src={thumb} alt={fav.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" /> : <UtensilsCrossed size={16} />}
+                      </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.84rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fav.title}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          {fav.avgRating != null ? `${fav.avgRating.toFixed(1)}★ · ` : ''}
+                          {fav.count}× · Last {formatRelativeTime(fav.lastMade)}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Fun Kitchen Habits & Records */}
           <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
             <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
               <Award size={17} style={{ color: '#f59e0b' }} /> Kitchen Highlights &amp; Records
             </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.65rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '0.65rem' }}>
               <div style={{ background: 'var(--bg-input)', padding: '0.7rem 0.9rem', borderRadius: 10, border: '1px solid var(--border)' }}>
                 <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4 }}>
                   <Calendar size={12} /> FAVORITE DAY
@@ -689,6 +1408,19 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                 </div>
                 {insights.biggestCarryoverEntry && (
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 2 }}>{insights.biggestCarryoverEntry.recipe_title}</div>
+                )}
+              </div>
+              <div style={{ background: 'var(--bg-input)', padding: '0.7rem 0.9rem', borderRadius: 10, border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 700 }}>
+                  LIBRARY EXPLORED
+                </div>
+                <div style={{ fontSize: '1.1rem', fontWeight: 700, marginTop: 3, color: '#60a5fa', fontVariantNumeric: 'tabular-nums' }}>
+                  {recipes.length > 0 ? `${insights.libraryExploredPct}%` : '—'}
+                </div>
+                {recipes.length > 0 && (
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                    {insights.uniqueCookedCount} / {recipes.length} recipes
+                  </div>
                 )}
               </div>
             </div>
@@ -735,7 +1467,9 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                       <div style={{ flex: 1, height: 10, borderRadius: 999, background: 'var(--bg-input)', overflow: 'hidden' }}>
                         <div style={{ width: `${pct}%`, height: '100%', background: '#f59e0b' }} />
                       </div>
-                      <span style={{ width: 26, textAlign: 'right', color: 'var(--text-secondary)' }}>{cnt}</span>
+                      <span style={{ width: 52, textAlign: 'right', color: 'var(--text-secondary)', fontSize: '0.75rem' }}>
+                        {cnt} ({pct}%)
+                      </span>
                     </div>
                   );
                 })}
@@ -792,10 +1526,23 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                   </div>
                 </div>
                 {insights.nutrition.macroTotal > 0 && (
-                  <div style={{ display: 'flex', height: 10, borderRadius: 999, overflow: 'hidden', gap: 2 }}>
-                    <div style={{ flex: insights.nutrition.avgProt ?? 0, background: '#10b981' }} title="Protein" />
-                    <div style={{ flex: insights.nutrition.avgCarbs ?? 0, background: '#60a5fa' }} title="Carbs" />
-                    <div style={{ flex: insights.nutrition.avgFat ?? 0, background: '#f97316' }} title="Fat" />
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    <div style={{ display: 'flex', height: 10, borderRadius: 999, overflow: 'hidden', gap: 2 }}>
+                      <div style={{ flex: insights.nutrition.avgProt ?? 0, background: '#10b981' }} title="Protein" />
+                      <div style={{ flex: insights.nutrition.avgCarbs ?? 0, background: '#60a5fa' }} title="Carbs" />
+                      <div style={{ flex: insights.nutrition.avgFat ?? 0, background: '#f97316' }} title="Fat" />
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.9rem', flexWrap: 'wrap', fontSize: '0.72rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                      <span style={{ color: '#10b981' }}>
+                        Protein {Math.round(((insights.nutrition.avgProt ?? 0) / insights.nutrition.macroTotal) * 100)}%
+                      </span>
+                      <span style={{ color: '#60a5fa' }}>
+                        Carbs {Math.round(((insights.nutrition.avgCarbs ?? 0) / insights.nutrition.macroTotal) * 100)}%
+                      </span>
+                      <span style={{ color: '#f97316' }}>
+                        Fat {Math.round(((insights.nutrition.avgFat ?? 0) / insights.nutrition.macroTotal) * 100)}%
+                      </span>
+                    </div>
                   </div>
                 )}
                 {(insights.nutrition.highestProtein || insights.nutrition.lowestCal) && (
@@ -841,11 +1588,11 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
           {cookStats && cookStats.monthly_counts.length > 0 && (
             <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
               <h3 style={{ margin: 0, fontSize: '1rem' }}>Cooks by Month</h3>
-              <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.5rem', height: 120, overflowX: 'auto', paddingBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.5rem', height: 126, overflowX: 'auto', paddingBottom: 4 }}>
                 {cookStats.monthly_counts.map((m) => {
                   const maxM = Math.max(1, ...cookStats.monthly_counts.map((x) => x.count));
                   return (
-                    <div key={m.month} style={{ flex: '1 0 36px', display: 'grid', justifyItems: 'center', gap: 4 }}>
+                    <div key={m.month} style={{ flex: '1 0 46px', display: 'grid', justifyItems: 'center', gap: 4 }}>
                       <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 700 }}>{m.count}</span>
                       <div
                         style={{
@@ -856,7 +1603,9 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                           background: 'linear-gradient(180deg, #f59e0b 0%, rgba(245,158,11,0.45) 100%)',
                         }}
                       />
-                      <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{m.month.slice(5)}</span>
+                      <span style={{ fontSize: '0.64rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                        {formatMonthLabel(m.month)}
+                      </span>
                     </div>
                   );
                 })}
@@ -870,59 +1619,99 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
               {cookStats.top_recipes.length > 0 && (
                 <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.55rem' }}>
                   <h3 style={{ margin: 0, fontSize: '1rem' }}>Most Cooked Recipes</h3>
-                  <div style={{ display: 'grid', gap: '0.35rem' }}>
-                    {cookStats.top_recipes.map((r) => (
-                      <button
-                        key={r.recipe_id}
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        style={{ justifyContent: 'space-between', padding: '0.45rem 0.6rem' }}
-                        onClick={() => onSelectRecipe(r.recipe_id)}
-                      >
-                        <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {r.recipe_title}
-                        </span>
-                        <span className="badge">{r.cook_count}×</span>
-                      </button>
-                    ))}
+                  <div style={{ display: 'grid', gap: '0.4rem' }}>
+                    {cookStats.top_recipes.map((r) => {
+                      const rec = recipeMap.get(r.recipe_id);
+                      const thumb = rec?.image ? resolveMediaUrl(rec.image) : null;
+                      return (
+                        <button
+                          key={r.recipe_id}
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ justifyContent: 'space-between', padding: '0.35rem 0.5rem', gap: '0.55rem' }}
+                          onClick={() => onSelectRecipe(r.recipe_id)}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                            <span style={{ width: 28, height: 28, borderRadius: 6, overflow: 'hidden', background: 'var(--bg-input)', flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                              {thumb ? <img src={thumb} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" /> : <UtensilsCrossed size={12} />}
+                            </span>
+                            <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {r.recipe_title}
+                            </span>
+                          </span>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{formatRelativeTime(r.last_made_at)}</span>
+                            <span className="badge">{r.cook_count}×</span>
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
               {cookStats.highest_rated.length > 0 && (
                 <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.55rem' }}>
                   <h3 style={{ margin: 0, fontSize: '1rem' }}>Highest Rated Recipes</h3>
-                  <div style={{ display: 'grid', gap: '0.35rem' }}>
-                    {cookStats.highest_rated.map((r) => (
-                      <button
-                        key={r.recipe_id}
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        style={{ justifyContent: 'space-between', padding: '0.45rem 0.6rem' }}
-                        onClick={() => onSelectRecipe(r.recipe_id)}
-                      >
-                        <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {r.recipe_title}
-                        </span>
-                        <span style={{ color: '#f59e0b', fontWeight: 700, fontSize: '0.8rem' }}>
-                          {r.avg_rating != null ? `${r.avg_rating.toFixed(1)} ★` : '—'}
-                        </span>
-                      </button>
-                    ))}
+                  <div style={{ display: 'grid', gap: '0.4rem' }}>
+                    {cookStats.highest_rated.map((r) => {
+                      const rec = recipeMap.get(r.recipe_id);
+                      const thumb = rec?.image ? resolveMediaUrl(rec.image) : null;
+                      return (
+                        <button
+                          key={r.recipe_id}
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ justifyContent: 'space-between', padding: '0.35rem 0.5rem', gap: '0.55rem' }}
+                          onClick={() => onSelectRecipe(r.recipe_id)}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                            <span style={{ width: 28, height: 28, borderRadius: 6, overflow: 'hidden', background: 'var(--bg-input)', flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                              {thumb ? <img src={thumb} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} loading="lazy" /> : <UtensilsCrossed size={12} />}
+                            </span>
+                            <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {r.recipe_title}
+                            </span>
+                          </span>
+                          <span style={{ color: '#f59e0b', fontWeight: 700, fontSize: '0.8rem', flexShrink: 0 }}>
+                            {r.avg_rating != null ? `${r.avg_rating.toFixed(1)} ★` : '—'}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
             </div>
           )}
 
-                          {/* Top Cooked Tags */}
+          {/* Top Cooked Tags (clickable filters) */}
           {cookStats && cookStats.top_tags.length > 0 && (
             <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.6rem' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>Top Cooked Tags</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>Top Cooked Tags</h3>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Click a tag to filter cook history</span>
+              </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
                 {cookStats.top_tags.map((t) => (
-                  <span key={t.tag} className="badge" style={{ fontSize: '0.78rem' }}>
-                    {t.tag} · {t.count}
-                  </span>
+                  <button
+                    key={t.tag}
+                    type="button"
+                    className="badge"
+                    onClick={() => handleFilterByTag(t.tag)}
+                    style={{
+                      fontSize: '0.78rem',
+                      cursor: 'pointer',
+                      border: '1px solid var(--border)',
+                      background: activeTag?.toLowerCase() === t.tag.toLowerCase()
+                        ? 'rgba(245, 158, 11, 0.22)'
+                        : 'var(--bg-input)',
+                      color: activeTag?.toLowerCase() === t.tag.toLowerCase()
+                        ? '#f59e0b'
+                        : 'var(--text-primary)',
+                    }}
+                  >
+                    #{t.tag} · {t.count}
+                  </button>
                 ))}
               </div>
             </div>
