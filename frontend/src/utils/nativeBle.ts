@@ -131,6 +131,14 @@ export function isNativeAndroidBleAvailable(): boolean {
   return getNativeBleBridge() !== null;
 }
 
+export function hasNativeTimerSupport(): boolean {
+  return Boolean(getRawNativeBridge()?.scheduleTimer);
+}
+
+export function hasNativeCookAlarmSupport(): boolean {
+  return Boolean(getRawNativeBridge()?.triggerCookAlarm);
+}
+
 export function updateNativeLiveCook(payload: NativeLiveCookPayload): void {
   const bridge = getNativeBleBridge();
   if (!bridge) return;

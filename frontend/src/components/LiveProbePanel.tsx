@@ -48,6 +48,7 @@ import { requestTimerNotificationPermission, showTimerNotification } from '../ut
 import {
   connectNativeBleProbe,
   getNativeBleBridge,
+  hasNativeCookAlarmSupport,
   isNativeAndroidBleAvailable,
   requestNativeBatteryExemption,
   sendNativeUartCommand,
@@ -288,18 +289,21 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (latest.coreC >= targetC) {
       setAlertFired(true);
       const alertText = `Probe reached ${formatTemp(latest.coreC, tempUnit)}`;
-      showTimerNotification(alertText);
-      triggerNativeCookAlarm('Target Temp Reached', alertText);
-      triggerNativeHaptic(200);
-      try {
-        const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(880, ctx.currentTime);
-        osc.connect(ctx.destination);
-        osc.start();
-        setTimeout(() => osc.stop(), 600);
-      } catch {}
+      if (hasNativeCookAlarmSupport()) {
+        triggerNativeCookAlarm('Target Temp Reached', alertText);
+      } else {
+        showTimerNotification(alertText);
+        triggerNativeHaptic(200);
+        try {
+          const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
+          osc.connect(ctx.destination);
+          osc.start();
+          setTimeout(() => osc.stop(), 600);
+        } catch {}
+      }
     }
   }, [latest, targetC, alertFired, tempUnit]);
 

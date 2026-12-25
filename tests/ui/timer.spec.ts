@@ -128,4 +128,46 @@ test.describe('Cooking Timer', () => {
     }
     await expect(page.locator('#timer-display')).toHaveText('00:00:00');
   });
+
+  test('does not fire browser AudioContext beep when native Android timer bridge is present', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__audioCtxCreated = 0;
+      (window as any).__nativeTimersScheduled = 0;
+      const OrigAudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const WrappedAudioCtx = function (this: any, ...args: any[]) {
+        (window as any).__audioCtxCreated += 1;
+        return OrigAudioCtx ? new OrigAudioCtx(...args) : {};
+      };
+      (window as any).AudioContext = WrappedAudioCtx;
+      (window as any).webkitAudioContext = WrappedAudioCtx;
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        scheduleTimer: () => {
+          (window as any).__nativeTimersScheduled += 1;
+        },
+        cancelTimer: () => {},
+        setTimerMuted: () => {},
+      };
+    });
+
+    await page.goto('/');
+    const isMobile = await page.evaluate(() => window.innerWidth <= 900);
+    const triggerBtn = isMobile ? '#settings-dropdown-btn' : '#sidebar-timer-btn';
+    if (isMobile) {
+      await page.click('#settings-dropdown-btn');
+      await page.click('#timer-toggle-btn');
+    } else {
+      await page.click('#sidebar-timer-btn');
+    }
+    await page.fill('#timer-s', '1');
+    await page.click('#timer-start-btn');
+
+    await expect(page.locator(triggerBtn)).toHaveClass(/alarm-pulsing/, { timeout: 5000 });
+    const counts = await page.evaluate(() => ({
+      audio: (window as any).__audioCtxCreated,
+      native: (window as any).__nativeTimersScheduled,
+    }));
+    expect(counts.native).toBeGreaterThanOrEqual(1);
+    expect(counts.audio).toBe(0);
+  });
 });

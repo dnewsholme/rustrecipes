@@ -38,7 +38,7 @@ import {
   cancelNativeTimer,
   consumeNativeBackgroundSyncSnapshot,
   consumePendingSharedFile,
-  isNativeAndroidBleAvailable,
+  hasNativeTimerSupport,
   muteNativeCookAlarm,
   printNativeOrBrowser,
   scheduleNativeTimer,
@@ -46,7 +46,6 @@ import {
   subscribeNativeBridgeEvent,
   syncNativeDynamicShortcuts,
   syncNativeSystemBarTheme,
-  triggerNativeCookAlarm,
   triggerNativeHaptic,
 } from './utils/nativeBle';
 
@@ -779,11 +778,8 @@ export const App: React.FC = () => {
               ? Math.max(0, Math.ceil((t.endAtMs - now) / 1000))
               : t.remainingSeconds - 1;
           if (next === 0 && t.remainingSeconds > 0) {
-            if (!t.muted) {
+            if (!t.muted && !hasNativeTimerSupport()) {
               showTimerNotification(t.label);
-              if (!isNativeAndroidBleAvailable()) {
-                triggerNativeCookAlarm('Timer Finished', `${t.label} is done!`);
-              }
               triggerNativeHaptic(250);
               if (localStorage.getItem('timer_sound_enabled') !== 'false') {
                 try {
@@ -853,6 +849,9 @@ export const App: React.FC = () => {
     };
     if (syncNative) {
       scheduleNativeTimer(timerId, label, secs);
+      if (localStorage.getItem('timer_sound_enabled') === 'false') {
+        setNativeTimerMuted(timerId, true);
+      }
     }
     setTimers((prev) => [...prev, newTimer]);
   };
