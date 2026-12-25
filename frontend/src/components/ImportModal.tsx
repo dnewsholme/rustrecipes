@@ -5,12 +5,18 @@ import { api } from '../api';
 
 interface ImportModalProps {
   initialUrl?: string;
+  initialImageFile?: File | null;
   onClose: () => void;
   onImportSuccess: (recipe: Recipe) => void;
 }
 
-export const ImportModal: React.FC<ImportModalProps> = ({ initialUrl = '', onClose, onImportSuccess }) => {
-  const [tab, setTab] = useState<'url' | 'photo' | 'paprika'>('url');
+export const ImportModal: React.FC<ImportModalProps> = ({
+  initialUrl = '',
+  initialImageFile = null,
+  onClose,
+  onImportSuccess,
+}) => {
+  const [tab, setTab] = useState<'url' | 'photo' | 'paprika'>(initialImageFile ? 'photo' : 'url');
   const [url, setUrl] = useState(initialUrl);
   const [loading, setLoading] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -50,9 +56,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ initialUrl = '', onClo
     }
   };
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handlePhotoFile = async (file: File) => {
     setLoading(true);
     setError(null);
     try {
@@ -69,6 +73,20 @@ export const ImportModal: React.FC<ImportModalProps> = ({ initialUrl = '', onClo
     } finally {
       setLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (!initialImageFile) return;
+    setTab('photo');
+    void handlePhotoFile(initialImageFile);
+    // Only auto-trigger once for the provided shared image file
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialImageFile]);
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await handlePhotoFile(file);
   };
 
   const handlePaprikaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {

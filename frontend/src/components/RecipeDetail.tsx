@@ -32,6 +32,8 @@ import {
   canWriteNfcTag,
   printNativeOrBrowser,
   setNativeVolumeNavEnabled,
+  shareNativeOrWeb,
+  syncNativeDynamicShortcuts,
   writeNfcRecipeTag,
 } from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
@@ -210,6 +212,12 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       });
       setRecipe(data);
       cacheRecipeDetail(data);
+      try {
+        const recent = { id: 'recent_recipe', title: data.title, path: `/recipe/${data.id}`, kind: 'recipe' };
+        localStorage.setItem('rr_last_recipe_shortcut', JSON.stringify(recent));
+        const items: Array<{ id: string; title: string; path: string; kind?: string }> = [recent];
+        syncNativeDynamicShortcuts(items);
+      } catch {}
 
       if (data.leaven_type && data.leaven_amount !== null && data.leaven_amount !== undefined) {
         setFermentType(data.leaven_type === 'starter' ? 'starter' : 'yeast');
@@ -655,21 +663,13 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                   const full = `${window.location.origin}${res.url}`;
                   setShareUrl(full);
                   setShares((prev) => [res.share, ...prev]);
-                  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-                    await navigator
-                      .share({
-                        title: recipe.title,
-                        text: `Check out this recipe: ${recipe.title}`,
-                        url: full,
-                      })
-                      .then(() => setShareCopied(true))
-                      .catch(async () => {
-                        if (navigator.clipboard?.writeText) {
-                          await navigator.clipboard.writeText(full).then(() => setShareCopied(true)).catch(() => {});
-                        }
-                      });
-                  } else if (navigator.clipboard?.writeText) {
-                    await navigator.clipboard.writeText(full).then(() => setShareCopied(true)).catch(() => { });
+                  const outcome = await shareNativeOrWeb({
+                    title: recipe.title,
+                    text: `Check out this recipe: ${recipe.title}`,
+                    url: full,
+                  });
+                  if (outcome === 'shared' || outcome === 'copied') {
+                    setShareCopied(true);
                   }
                 } catch (err: any) {
                   setShareError(err.message || 'Failed to create share link');

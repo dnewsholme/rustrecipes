@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, CheckCircle2, Circle, Sparkles, ChevronLeft, Users } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, Circle, Sparkles, ChevronLeft, Users, Share2, WifiOff } from 'lucide-react';
 import type { ShoppingListItem } from '../types';
 import { api } from '../api';
 import { queueOfflineShoppingList } from '../utils/pwa';
+import { cacheShoppingList, getCachedShoppingList } from '../utils/offlineSync';
+import { shareNativeOrWeb } from '../utils/nativeBle';
 
 const AISLE_ORDER = [
   'Produce',
@@ -161,11 +163,14 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
   onItemCountChange,
   onBack,
 }) => {
-  const [items, setItems] = useState<ShoppingListItem[]>([]);
+  const initialCache = getCachedShoppingList();
+  const [items, setItems] = useState<ShoppingListItem[]>(() => initialCache?.items ?? []);
   const [newItemName, setNewItemName] = useState('');
   const [spices, setSpices] = useState<Set<string>>(new Set());
   const [excludeSpices, setExcludeSpices] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCache);
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [groupByAisle, setGroupByAisle] = useState<boolean>(() => {
     if (defaultGroupByAisle !== undefined) return defaultGroupByAisle;
     return localStorage.getItem('shopping_group_by_aisle') !== 'false';
@@ -263,8 +268,16 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
         ...data.filter((i) => i.checked),
       ];
       setItems(sorted);
+      cacheShoppingList(sorted);
+      setIsOfflineMode(false);
       onItemCountChange?.(sorted.filter((i) => !i.checked).length);
     } catch (err) {
+      const cached = getCachedShoppingList();
+      if (cached) {
+        setItems(cached.items);
+        setIsOfflineMode(true);
+        onItemCountChange?.(cached.items.filter((i) => !i.checked).length);
+      }
       console.error('Failed to load shopping list', err);
     } finally {
       setLoading(false);
@@ -281,12 +294,27 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
 
   const saveList = async (updated: ShoppingListItem[]) => {
     setItems(updated);
+    cacheShoppingList(updated);
     onItemCountChange?.(updated.filter((i) => !i.checked).length);
     try {
       await api.updateShoppingList(updated);
+      setIsOfflineMode(false);
     } catch (err) {
       queueOfflineShoppingList(updated);
+      setIsOfflineMode(true);
       console.warn('Offline: queued shopping list sync for later', err);
+    }
+  };
+
+  const handleShareList = async () => {
+    const unchecked = items.filter((i) => !i.checked);
+    const lines = (unchecked.length > 0 ? unchecked : items).map((i) => `- ${i.name}`);
+    const body = lines.join('\n');
+    if (!body) return;
+    const outcome = await shareNativeOrWeb({ title: 'Shopping List', text: body });
+    if (outcome === 'shared' || outcome === 'copied') {
+      setShareFeedback(outcome === 'copied' ? 'Copied!' : 'Shared!');
+      window.setTimeout(() => setShareFeedback(null), 2000);
     }
   };
 
@@ -391,12 +419,41 @@ export const ShoppingListView: React.FC<ShoppingListViewProps> = ({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
           <h1 style={{ fontSize: '1.75rem', fontWeight: 800 }}>Shopping List</h1>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-            {uncheckedItems.length} {uncheckedItems.length === 1 ? 'item' : 'items'} remaining
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <span>{uncheckedItems.length} {uncheckedItems.length === 1 ? 'item' : 'items'} remaining</span>
+            {isOfflineMode && (
+              <span
+                id="shopping-offline-badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  fontSize: '0.75rem',
+                  padding: '0.1rem 0.45rem',
+                  borderRadius: 999,
+                  background: 'rgba(245, 158, 11, 0.16)',
+                  color: 'var(--accent)',
+                  fontWeight: 600,
+                }}
+              >
+                <WifiOff size={12} /> Offline cache
+              </span>
+            )}
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <button
+            id="share-shopping-list-btn"
+            type="button"
+            onClick={handleShareList}
+            disabled={items.length === 0}
+            className="btn btn-secondary btn-sm"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+          >
+            <Share2 size={14} />
+            <span>{shareFeedback || 'Share'}</span>
+          </button>
           {/* Imperial / Metric Unit Toggle */}
           <button
             id="unit-toggle-btn"

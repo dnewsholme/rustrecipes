@@ -70,6 +70,8 @@ export interface NativeBleBridgeApi {
   getLastBackgroundSyncAt?(): number;
   triggerBackgroundSyncNow?(): void;
   consumeBackgroundSyncSnapshot?(): string;
+  shareText?(title: string, text: string, url: string): void;
+  updateDynamicShortcuts?(shortcutsJson: string): void;
 }
 
 export type NativeSharedFileEvent = {
@@ -88,7 +90,8 @@ export type NativeBleEvent =
       manufacturerData?: Record<string, string>;
     }
   | { type: 'connected'; deviceId: string }
-  | { type: 'disconnected'; deviceId: string; status: number }
+  | { type: 'disconnected'; deviceId: string; status: number; willReconnect?: boolean; attempt?: number }
+  | { type: 'reconnecting'; deviceId: string; attempt: number; delayMs: number; autoConnect?: boolean }
   | { type: 'servicesDiscovered'; status: number; services: Array<{ uuid: string; characteristics: string[] }> }
   | { type: 'read' | 'notification'; serviceUuid: string; charUuid: string; status: number; value: string }
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
@@ -542,6 +545,7 @@ export function consumeNativeBackgroundSyncSnapshot(): {
   updatedAt: number;
   recipesJson?: string;
   mealPlanJson?: string;
+  shoppingListJson?: string;
 } | null {
   const bridge = getNativeBleBridge();
   if (!bridge?.consumeBackgroundSyncSnapshot) return null;
@@ -562,6 +566,56 @@ export function consumePendingSharedFile(): NativeSharedFileEvent | null {
     delete window.__rrPendingSharedFile;
   }
   return pending;
+}
+
+export async function shareNativeOrWeb(opts: {
+  title: string;
+  text: string;
+  url?: string;
+}): Promise<'shared' | 'copied' | 'failed'> {
+  const bridge = getRawNativeBridge();
+  if (bridge?.shareText) {
+    try {
+      bridge.shareText(opts.title, opts.text, opts.url || '');
+      return 'shared';
+    } catch {
+      // Fall through to Web Share / Clipboard
+    }
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: opts.title,
+        text: opts.text,
+        ...(opts.url ? { url: opts.url } : {}),
+      });
+      return 'shared';
+    } catch {
+      // Fall through to clipboard
+    }
+  }
+  const copyPayload = opts.url ? (opts.text ? `${opts.text}\n${opts.url}` : opts.url) : opts.text;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && copyPayload) {
+    try {
+      await navigator.clipboard.writeText(copyPayload);
+      return 'copied';
+    } catch {
+      return 'failed';
+    }
+  }
+  return 'failed';
+}
+
+export function syncNativeDynamicShortcuts(
+  items: Array<{ id: string; title: string; path: string; kind?: string }>
+): void {
+  const bridge = getRawNativeBridge();
+  if (!bridge?.updateDynamicShortcuts) return;
+  try {
+    bridge.updateDynamicShortcuts(JSON.stringify(items.slice(0, 2)));
+  } catch {
+    // Older APK without dynamic shortcut bridge
+  }
 }
 
 export function base64ToFile(b64: string, filename: string, mimeType: string): File {
@@ -702,7 +756,16 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       }
       return;
     }
+    if (ev.type === 'reconnecting') {
+      const modeLabel = ev.autoConnect ? 'waiting in range' : `attempt ${ev.attempt}`;
+      opts.onStatus(`Signal lost — reconnecting to ${deviceName} (${modeLabel})…`);
+      return;
+    }
     if (ev.type === 'disconnected') {
+      if (ev.willReconnect) {
+        opts.onStatus(`Signal lost — reconnecting to ${deviceName}…`);
+        return;
+      }
       connectedAddress = null;
       connecting = false;
       opts.onDisconnected();

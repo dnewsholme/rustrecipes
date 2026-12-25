@@ -19,12 +19,14 @@ import {
   OFFLINE_SYNC_EVENT,
   cacheMealPlan,
   cacheRecipesList,
+  cacheShoppingList,
   clearSyncQueue,
   describeSyncAction,
   enqueueSyncAction,
   flushOfflineSyncQueue,
   getCachedMealPlan,
   getCachedRecipesList,
+  getCachedShoppingList,
   getPendingSyncCount,
   getPendingSyncQueue,
   isNetworkError,
@@ -32,13 +34,17 @@ import {
   removeSyncAction,
 } from './utils/offlineSync';
 import {
+  base64ToFile,
   cancelNativeTimer,
   consumeNativeBackgroundSyncSnapshot,
+  consumePendingSharedFile,
   isNativeAndroidBleAvailable,
   muteNativeCookAlarm,
   printNativeOrBrowser,
   scheduleNativeTimer,
   setNativeTimerMuted,
+  subscribeNativeBridgeEvent,
+  syncNativeDynamicShortcuts,
   syncNativeSystemBarTheme,
   triggerNativeCookAlarm,
   triggerNativeHaptic,
@@ -214,6 +220,7 @@ export const App: React.FC = () => {
   });
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [sharedImportUrl, setSharedImportUrl] = useState('');
+  const [sharedImportImage, setSharedImportImage] = useState<File | null>(null);
   const [sharedCsv, setSharedCsv] = useState<{ filename: string; text: string } | null>(null);
   const [pwaUpdateWorker, setPwaUpdateWorker] = useState<ServiceWorker | null>(null);
 
@@ -370,6 +377,22 @@ export const App: React.FC = () => {
       cacheMealPlan(meals);
       setMealPlanCount(meals.length);
       setMealPlanIds(new Set(meals.map((m) => m.recipe_id)));
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const todaysMeal = meals.find((m: any) => typeof m.date === 'string' && m.date.startsWith(todayIso) && m.recipe_id);
+      if (todaysMeal) {
+        const mealTitle = (todaysMeal as any).recipe_title || (todaysMeal as any).title || 'Meal Plan';
+        const recentRaw = localStorage.getItem('rr_last_recipe_shortcut');
+        const shortcuts: Array<{ id: string; title: string; path: string; kind?: string }> = [
+          { id: 'tonight_meal', title: `Tonight: ${mealTitle}`, path: `/recipe/${todaysMeal.recipe_id}`, kind: 'meal' },
+        ];
+        if (recentRaw) {
+          try {
+            const parsed = JSON.parse(recentRaw);
+            if (parsed?.id && parsed?.title && parsed?.path) shortcuts.push(parsed);
+          } catch {}
+        }
+        syncNativeDynamicShortcuts(shortcuts);
+      }
     } catch (err) {
       if (isNetworkError(err)) {
         const cached = getCachedMealPlan();
@@ -394,8 +417,14 @@ export const App: React.FC = () => {
 
     try {
       const list = await api.getShoppingList();
+      cacheShoppingList(list);
       setShoppingListCount(list.filter((i) => !i.checked).length);
-    } catch {}
+    } catch {
+      const cached = getCachedShoppingList();
+      if (cached) {
+        setShoppingListCount(cached.items.filter((i) => !i.checked).length);
+      }
+    }
   };
 
   useEffect(() => {
@@ -650,6 +679,16 @@ export const App: React.FC = () => {
             }
           }
         }
+        if (snap.shoppingListJson) {
+          const parsed = JSON.parse(snap.shoppingListJson);
+          const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : null;
+          if (Array.isArray(list)) {
+            cacheShoppingList(list);
+            if (!navigator.onLine) {
+              setShoppingListCount(list.filter((i: any) => !i.checked).length);
+            }
+          }
+        }
       } catch {
         // Ignore malformed snapshot
       }
@@ -667,6 +706,28 @@ export const App: React.FC = () => {
     if (navigator.onLine) {
       runOfflineSync(true);
     }
+
+    const handleIncomingSharedImage = (ev: { kind: string; mimeType: string; dataBase64: string }) => {
+      if (ev.kind !== 'image' || !ev.dataBase64) return;
+      try {
+        const ext = (ev.mimeType.split('/')[1] || 'jpg').replace(/[^a-z0-9]/gi, '');
+        const file = base64ToFile(ev.dataBase64, `shared-recipe.${ext}`, ev.mimeType || 'image/jpeg');
+        setSharedImportImage(file);
+        setImportModalOpen(true);
+      } catch {
+        // Ignore invalid base64
+      }
+    };
+    const pendingShared = consumePendingSharedFile();
+    if (pendingShared?.kind === 'image') {
+      handleIncomingSharedImage(pendingShared);
+    }
+    const unsubShared = subscribeNativeBridgeEvent((ev) => {
+      if (ev.type === 'sharedFile' && ev.kind === 'image') {
+        consumePendingSharedFile();
+        handleIncomingSharedImage(ev);
+      }
+    });
 
     const onUpdate = (e: Event) => {
       const worker = (e as CustomEvent<ServiceWorker>).detail;
@@ -691,6 +752,7 @@ export const App: React.FC = () => {
     }
 
     return () => {
+      unsubShared();
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener(OFFLINE_SYNC_EVENT, onSyncChanged);
@@ -2067,9 +2129,11 @@ export const App: React.FC = () => {
       {importModalOpen && (
         <ImportModal
           initialUrl={sharedImportUrl}
+          initialImageFile={sharedImportImage}
           onClose={() => {
             setImportModalOpen(false);
             setSharedImportUrl('');
+            setSharedImportImage(null);
           }}
           onImportSuccess={(recipe) => {
             setEditingRecipe({ ...recipe, is_public: prefs.default_recipe_public });

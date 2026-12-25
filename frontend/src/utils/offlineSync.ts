@@ -1,9 +1,10 @@
 import { api } from '../api';
-import type { MealPlanItem, Recipe, RecipeInput } from '../types';
+import type { MealPlanItem, Recipe, RecipeInput, ShoppingListItem } from '../types';
 
 export const OFFLINE_RECIPES_KEY = 'rustrecipes_offline_recipes_v1';
 export const OFFLINE_RECIPE_DETAIL_PREFIX = 'rustrecipes_offline_recipe_detail_v1:';
 export const OFFLINE_MEAL_PLAN_KEY = 'rustrecipes_offline_meal_plan_v1';
+export const OFFLINE_SHOPPING_LIST_KEY = 'rustrecipes_offline_shopping_list_v1';
 export const OFFLINE_SYNC_QUEUE_KEY = 'rustrecipes_offline_sync_queue_v1';
 export const OFFLINE_SYNC_EVENT = 'rustrecipes-sync-changed';
 const MAX_RETRIES = 3;
@@ -203,6 +204,25 @@ export function getCachedMealPlan(): { meals: MealPlanItem[]; updatedAt: number 
     if (!parsed || !Array.isArray(parsed.meals)) return null;
     return {
       meals: parsed.meals as MealPlanItem[],
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function cacheShoppingList(items: ShoppingListItem[]): void {
+  safeSetItem(OFFLINE_SHOPPING_LIST_KEY, JSON.stringify({ items, updatedAt: Date.now() }));
+}
+
+export function getCachedShoppingList(): { items: ShoppingListItem[]; updatedAt: number } | null {
+  const raw = safeGetItem(OFFLINE_SHOPPING_LIST_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return null;
+    return {
+      items: parsed.items as ShoppingListItem[],
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
     };
   } catch {
