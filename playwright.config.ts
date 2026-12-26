@@ -13,6 +13,9 @@ export default defineConfig({
   },
   use: {
     baseURL: process.env.BASE_URL || 'http://localhost:3000',
+    extraHTTPHeaders: {
+      Origin: process.env.BASE_URL || 'http://localhost:3000',
+    },
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     navigationTimeout: process.env.CI ? 30000 : 15000,
