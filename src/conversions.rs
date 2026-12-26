@@ -1,30 +1,51 @@
 #![allow(clippy::items_after_test_module)]
 use crate::models::Recipe;
-use lazy_static::lazy_static;
 use regex::Regex;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
-lazy_static! {
-    static ref FRACTION_STR: &'static str = "½|⅓|⅔|¼|¾|⅕|⅖|⅗|⅘|⅙|⅚|⅛|⅜|⅝|⅞";
-    static ref NUMBER_REGEX_STR: String = format!(
+const FRACTION_STR: &str = "½|⅓|⅔|¼|¾|⅕|⅖|⅗|⅘|⅙|⅚|⅛|⅜|⅝|⅞";
+const UNITS_REGEX_STR: &str = "cup|cups|c|tsp|teaspoon|teaspoons|tbsp|tablespoon|tablespoons|oz|ounce|ounces|lb|lbs|pound|pounds|g|gram|grams|kg|kilogram|kilograms|ml|milliliter|milliliters|l|liter|liters|pt|pint|pints|qt|quart|quarts|gal|gallon|gallons|pinch|pinches|dash|dashes|clove|cloves|slice|slices|can|cans|package|packages|pkg|stick|sticks";
+
+fn number_regex_str() -> String {
+    format!(
         r"(?:\d+[\s\-]+\d+\s*[\\/⁄]\s*\d+|\d+\s*[\\/⁄]\s*\d+|\d*\.\d+|\d+[\s\-]*(?:{})|(?:{})|\d+)",
-        *FRACTION_STR, *FRACTION_STR
-    );
-    static ref UNITS_REGEX_STR: &'static str = "cup|cups|c|tsp|teaspoon|teaspoons|tbsp|tablespoon|tablespoons|oz|ounce|ounces|lb|lbs|pound|pounds|g|gram|grams|kg|kilogram|kilograms|ml|milliliter|milliliters|l|liter|liters|pt|pint|pints|qt|quart|quarts|gal|gallon|gallons|pinch|pinches|dash|dashes|clove|cloves|slice|slices|can|cans|package|packages|pkg|stick|sticks";
-    static ref UNIT_REGEX: Regex = Regex::new(&format!(
-        r"(?i)(^|\s|\()({})\s*({})\b",
-        *NUMBER_REGEX_STR, *UNITS_REGEX_STR
-    ))
-    .unwrap();
-    static ref TEMP_REGEX: Regex = Regex::new(
-        r"(?i)(^|\s|\()(\d+(?:\s*[\-–—]\s*\d+)?)\s*(?:°|degrees?\s+)?(c|f|celsius|fahrenheit)\b"
+        FRACTION_STR, FRACTION_STR
     )
-    .unwrap();
-    static ref START_AMOUNT_REGEX: Regex = Regex::new(&format!(
-        r"(?i)^({})(?:\s*({}))?\b",
-        *NUMBER_REGEX_STR, *UNITS_REGEX_STR
-    ))
-    .unwrap();
+}
+
+fn unit_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)(^|\s|\()({})\s*({})\b",
+            number_regex_str(),
+            UNITS_REGEX_STR
+        ))
+        .unwrap()
+    })
+}
+
+fn temp_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(^|\s|\()(\d+(?:\s*[\-–—]\s*\d+)?)\s*(?:°|degrees?\s+)?(c|f|celsius|fahrenheit)\b",
+        )
+        .unwrap()
+    })
+}
+
+fn start_amount_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)^({})(?:\s*({}))?\b",
+            number_regex_str(),
+            UNITS_REGEX_STR
+        ))
+        .unwrap()
+    })
 }
 
 #[derive(Clone)]
@@ -34,8 +55,9 @@ struct ConversionRule {
     sys: &'static str,
 }
 
-lazy_static! {
-    static ref CONVERSION_MAP: HashMap<&'static str, ConversionRule> = {
+fn conversion_map() -> &'static HashMap<&'static str, ConversionRule> {
+    static MAP: OnceLock<HashMap<&'static str, ConversionRule>> = OnceLock::new();
+    MAP.get_or_init(|| {
         let mut m = HashMap::new();
         // Imperial to Metric
         let mut add = |keys: &[&'static str], to: &'static str, ratio: f64, sys: &'static str| {
@@ -54,11 +76,16 @@ lazy_static! {
         // Metric to Imperial
         add(&["g", "gram", "grams"], "oz", 0.035274, "imperial");
         add(&["kg", "kilogram", "kilograms"], "lb", 2.20462, "imperial");
-        add(&["ml", "milliliter", "milliliters"], "cup", 0.00422675, "imperial");
+        add(
+            &["ml", "milliliter", "milliliters"],
+            "cup",
+            0.00422675,
+            "imperial",
+        );
         add(&["l", "liter", "liters"], "cups", 4.22675, "imperial");
 
         m
-    };
+    })
 }
 
 fn parse_fraction(frac: &str) -> f64 {
@@ -224,7 +251,7 @@ pub fn calculate_totals(ingredients: &[String], scale: f64) -> RecipeTotals {
         }
         let lower_text = ingredient.to_lowercase();
         let mut replacements = Vec::new();
-        if let Some(cap) = START_AMOUNT_REGEX.captures(ingredient)
+        if let Some(cap) = start_amount_regex().captures(ingredient)
             && let Some(m) = cap.get(0)
         {
             replacements.push((
@@ -234,7 +261,7 @@ pub fn calculate_totals(ingredients: &[String], scale: f64) -> RecipeTotals {
                 cap.get(2).map_or("", |m| m.as_str()).to_string(),
             ));
         }
-        for cap in UNIT_REGEX.captures_iter(ingredient) {
+        for cap in unit_regex().captures_iter(ingredient) {
             let m = cap.get(0).unwrap();
             let leading = cap.get(1).map_or("", |m| m.as_str());
             if !replacements.is_empty() && replacements[0].0 == m.start() + leading.len() {
@@ -317,7 +344,7 @@ pub fn convert_recipe(
         let mut replacements = Vec::new();
 
         if is_ingredient
-            && let Some(cap) = START_AMOUNT_REGEX.captures(text)
+            && let Some(cap) = start_amount_regex().captures(text)
             && let Some(m) = cap.get(0)
         {
             replacements.push((
@@ -329,7 +356,7 @@ pub fn convert_recipe(
             ));
         }
 
-        for cap in UNIT_REGEX.captures_iter(text) {
+        for cap in unit_regex().captures_iter(text) {
             let m = cap.get(0).unwrap();
             let leading = cap.get(1).map_or("", |m| m.as_str());
             if is_ingredient
@@ -348,7 +375,7 @@ pub fn convert_recipe(
             ));
         }
 
-        for cap in TEMP_REGEX.captures_iter(text) {
+        for cap in temp_regex().captures_iter(text) {
             let m = cap.get(0).unwrap();
             let leading = cap.get(1).map_or("", |m| m.as_str());
 
@@ -414,7 +441,7 @@ pub fn convert_recipe(
                 let mut final_unit = unit_str.to_string();
 
                 if unit != "original"
-                    && let Some(rule) = CONVERSION_MAP.get(lower_unit.as_str())
+                    && let Some(rule) = conversion_map().get(lower_unit.as_str())
                     && rule.sys == unit
                 {
                     final_val = amount * rule.ratio;
@@ -551,7 +578,7 @@ pub fn parse_ingredient_line(raw: &str, sort_order: i32) -> crate::models::Recip
         };
     }
 
-    if let Some(cap) = START_AMOUNT_REGEX.captures(trimmed) {
+    if let Some(cap) = start_amount_regex().captures(trimmed) {
         let full_match = cap.get(0).unwrap().as_str();
         let num_str = cap.get(1).map_or("", |m| m.as_str());
         let unit_str = cap.get(2).map(|m| m.as_str().to_string());
@@ -996,7 +1023,7 @@ pub fn parse_shopping_item_raw(raw: &str) -> Option<(f64, String, String)> {
         return None;
     }
 
-    if let Some(cap) = START_AMOUNT_REGEX.captures(s) {
+    if let Some(cap) = start_amount_regex().captures(s) {
         let num_str = cap.get(1).map_or("", |m| m.as_str());
         let unit_str = cap.get(2).map_or("", |m| m.as_str());
         let amount = parse_num_str(num_str);
@@ -1009,7 +1036,7 @@ pub fn parse_shopping_item_raw(raw: &str) -> Option<(f64, String, String)> {
     }
 
     // Check reversed ingredient: e.g. "Bread Flour 500g" or "Water 300ml"
-    if let Some(cap) = UNIT_REGEX.captures(s) {
+    if let Some(cap) = unit_regex().captures(s) {
         let m = cap.get(0).unwrap();
         let leading = cap.get(1).map_or("", |m| m.as_str());
         let num_str = cap.get(2).map_or("", |m| m.as_str());

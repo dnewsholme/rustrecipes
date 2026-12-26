@@ -77,16 +77,15 @@ RUN groupadd -r appuser -g 1000 && useradd -r -g appuser -u 1000 -d /app -s /sbi
 
 WORKDIR /app
 
-# Copy the compiled binaries from the builder
+# Copy the compiled binary from the builder (root:root, read-only)
 COPY --from=builder /out/recipemanager ./
-COPY --from=builder /out/hash_password ./
 
-# Copy static assets (served directly by axum)
+# Copy static assets (served directly by axum, root:root, read-only)
 COPY --from=builder /app/static ./static
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-# Ensure the data directories exist and set appropriate permissions
-RUN mkdir -p data/recipes data/uploads data/backups && chown -R appuser:appuser /app
+# Ensure the data directories exist and are writable only by appuser
+RUN mkdir -p data/recipes data/uploads data/backups && chown -R appuser:appuser /app/data
 
 USER appuser
 

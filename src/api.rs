@@ -213,6 +213,14 @@ pub fn router(_state: AppState) -> Router<AppState> {
             delete(remove_household_member_api),
         )
         .route(
+            "/household/invites/{id}/accept",
+            post(accept_household_invite_api),
+        )
+        .route(
+            "/household/invites/{id}/decline",
+            post(decline_household_invite_api),
+        )
+        .route(
             "/user/preferences",
             get(get_user_preferences_api).put(save_user_preferences_api),
         )
@@ -262,6 +270,39 @@ pub fn router(_state: AppState) -> Router<AppState> {
             "/mcp",
             post(crate::mcp::handle_mcp).get(crate::mcp::mcp_get_not_allowed),
         )
+        .layer(axum::middleware::from_fn(reject_oauth_on_sensitive_routes))
+}
+
+fn is_oauth_blocked_api_path(path: &str) -> bool {
+    // Strip optional app_base prefix if nested, checking relative API segments.
+    let rel = path.split_once("/api/v1").map(|(_, r)| r).unwrap_or(path);
+    rel.starts_with("/admin/")
+        || rel == "/admin"
+        || rel.starts_with("/user/password")
+        || rel.starts_with("/user/mfa/")
+        || rel.starts_with("/auth/tokens")
+        || rel.starts_with("/auth/sessions")
+        || rel.starts_with("/user/sessions")
+        || rel.starts_with("/household")
+}
+
+async fn reject_oauth_on_sensitive_routes(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if is_oauth_blocked_api_path(req.uri().path())
+        && let Some(token) = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && storage::find_user_by_oauth_access_token_with_scopes(token).is_some()
+    {
+        return ApiError::Forbidden.into_response();
+    }
+    next.run(req).await
 }
 
 // ---------------------------------------------------------------------------
@@ -346,6 +387,14 @@ where
 // Authentication extractors
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AuthKind {
+    Session,
+    ApiToken,
+    OAuth { scopes: Vec<String> },
+}
+
 /// An authenticated caller, resolved either from the `admin_session` cookie
 /// or from a valid `Authorization: Bearer <API_TOKEN>` header (which acts as
 /// the admin user).
@@ -353,12 +402,31 @@ where
 pub(crate) struct CurrentUser {
     pub id: String,
     pub is_admin: bool,
+    #[allow(dead_code)]
+    pub auth_kind: AuthKind,
 }
 
 impl CurrentUser {
     fn can_modify(&self, recipe: &Recipe) -> bool {
         self.is_admin || self.id == recipe.owner_id
     }
+}
+
+pub(crate) fn is_safe_upload_csv_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let path = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    // Allow same-origin relative /uploads/<filename>.csv without traversal
+    let Some(rest) = path.strip_prefix("uploads/") else {
+        return false;
+    };
+    !rest.is_empty()
+        && !rest.contains('/')
+        && !rest.contains('\\')
+        && !rest.contains("..")
+        && rest.to_ascii_lowercase().ends_with(".csv")
 }
 
 /// Optional authentication: `None` for anonymous callers.
@@ -426,20 +494,28 @@ impl FromRequestParts<AppState> for MaybeUser {
             // 1a. Check user-generated API tokens or OAuth access tokens scoped to that user's permissions.
             let tok_lookup = presented.to_string();
             let oauth_lookup = presented.to_string();
-            let resolved_user =
-                match blocking(move || storage::find_user_by_api_token(&tok_lookup)).await? {
-                    Some(u) => Some(u),
-                    None => {
-                        blocking(move || storage::find_user_by_oauth_access_token(&oauth_lookup))
-                            .await?
-                    }
-                };
-            if let Some(user) = resolved_user {
+            if let Some(user) =
+                blocking(move || storage::find_user_by_api_token(&tok_lookup)).await?
+            {
                 let admin_id = blocking(admin_user_id).await?;
                 let is_admin = user.is_admin || admin_id.as_deref() == Some(user.id.as_str());
                 return Ok(MaybeUser(Some(CurrentUser {
                     id: user.id,
                     is_admin,
+                    auth_kind: AuthKind::ApiToken,
+                })));
+            }
+            if let Some((user, scopes)) = blocking(move || {
+                storage::find_user_by_oauth_access_token_with_scopes(&oauth_lookup)
+            })
+            .await?
+            {
+                let admin_id = blocking(admin_user_id).await?;
+                let is_admin = user.is_admin || admin_id.as_deref() == Some(user.id.as_str());
+                return Ok(MaybeUser(Some(CurrentUser {
+                    id: user.id,
+                    is_admin,
+                    auth_kind: AuthKind::OAuth { scopes },
                 })));
             }
 
@@ -453,6 +529,7 @@ impl FromRequestParts<AppState> for MaybeUser {
                 return Ok(MaybeUser(Some(CurrentUser {
                     id: admin_id,
                     is_admin: true,
+                    auth_kind: AuthKind::ApiToken,
                 })));
             }
 
@@ -493,17 +570,10 @@ impl FromRequestParts<AppState> for MaybeUser {
         let admin_id = blocking(admin_user_id).await?;
         let mut resolved_uid: Option<String> = None;
         for raw in candidate_tokens {
-            if raw == "true" {
-                if let Some(ref aid) = admin_id {
-                    resolved_uid = Some(aid.clone());
-                    break;
-                }
-            } else {
-                let tok = raw.clone();
-                if let Some(uid) = blocking(move || storage::resolve_session_user_id(&tok)).await? {
-                    resolved_uid = Some(uid);
-                    break;
-                }
+            let tok = raw.clone();
+            if let Some(uid) = blocking(move || storage::resolve_session_user_id(&tok)).await? {
+                resolved_uid = Some(uid);
+                break;
             }
         }
         let Some(id) = resolved_uid else {
@@ -515,7 +585,11 @@ impl FromRequestParts<AppState> for MaybeUser {
                 move || storage::is_user_admin(&uid)
             })
             .await?;
-        Ok(MaybeUser(Some(CurrentUser { id, is_admin })))
+        Ok(MaybeUser(Some(CurrentUser {
+            id,
+            is_admin,
+            auth_kind: AuthKind::Session,
+        })))
     }
 }
 
@@ -868,12 +942,15 @@ impl RecipeInput {
             MAX_ITEM_LEN,
         )?;
         check_len("markdown", &self.markdown, MAX_MARKDOWN_LEN)?;
-        if self
-            .combustion_csv
-            .as_ref()
-            .is_some_and(|c| c.len() > MAX_CSV_LEN)
-        {
-            return Err(bad_request("'combustion_csv' is too large"));
+        if let Some(ref csv_path) = self.combustion_csv {
+            if csv_path.len() > MAX_CSV_LEN {
+                return Err(bad_request("'combustion_csv' is too large"));
+            }
+            if !is_safe_upload_csv_path(csv_path) {
+                return Err(bad_request(
+                    "'combustion_csv' must be a valid same-origin /uploads/*.csv path",
+                ));
+            }
         }
         if self.servings.is_some_and(|s| s == 0 || s > MAX_SERVINGS) {
             return Err(bad_request(format!(
@@ -1293,11 +1370,6 @@ async fn import_recipe(
     user: CurrentUser,
     Json(req): Json<ImportRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    // Import performs outbound requests (and may call Gemini), so it stays
-    // restricted to the admin (API token or admin session), as before.
-    if !user.is_admin {
-        return Err(ApiError::Forbidden);
-    }
     if req.url.trim().is_empty() {
         return Err(bad_request("'url' must not be empty"));
     }
@@ -2045,9 +2117,17 @@ pub async fn api_login(
                 })),
             ));
         }
-        let valid_totp = crate::mfa::verify_totp_code(&mfa_rec.totp_secret, &user.email, code);
-        let valid_recovery = !valid_totp && storage::consume_recovery_code(&user.id, code);
-        if !valid_totp && !valid_recovery {
+        let valid_step = crate::mfa::verify_totp_code_with_step(
+            &mfa_rec.totp_secret,
+            &user.email,
+            code,
+            mfa_rec.last_totp_step,
+        );
+        if let Some(step) = valid_step {
+            storage::update_user_mfa_last_step(&user.id, step);
+        }
+        let valid_recovery = valid_step.is_none() && storage::consume_recovery_code(&user.id, code);
+        if valid_step.is_none() && !valid_recovery {
             return Err(ApiError::Unauthorized);
         }
     }
@@ -2167,20 +2247,11 @@ pub async fn api_mfa_verify(
     jar: PrivateCookieJar,
     Json(payload): Json<MfaVerifyPayload>,
 ) -> ApiResult<(PrivateCookieJar, Json<serde_json::Value>)> {
-    let raw = jar
+    let challenge_id = jar
         .get(crate::MFA_PENDING_COOKIE)
         .map(|c| c.value().to_string())
         .ok_or(ApiError::Unauthorized)?;
-    let pending: crate::PendingMfaPayload =
-        serde_json::from_str(&raw).map_err(|_| ApiError::Unauthorized)?;
-
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    if pending.exp < now {
-        return Err(ApiError::Unauthorized);
-    }
+    let pending = crate::peek_mfa_challenge(&challenge_id).ok_or(ApiError::Unauthorized)?;
 
     let user = storage::find_user_by_id(&pending.user_id).ok_or(ApiError::Unauthorized)?;
     let mfa_rec = storage::get_user_mfa(&user.id)
@@ -2193,11 +2264,21 @@ pub async fn api_mfa_verify(
             "Please enter your authenticator or recovery code.",
         ));
     }
-    let valid_totp = crate::mfa::verify_totp_code(&mfa_rec.totp_secret, &user.email, code);
-    let valid_recovery = !valid_totp && storage::consume_recovery_code(&user.id, code);
-    if !valid_totp && !valid_recovery {
+    let valid_step = crate::mfa::verify_totp_code_with_step(
+        &mfa_rec.totp_secret,
+        &user.email,
+        code,
+        mfa_rec.last_totp_step,
+    );
+    if let Some(step) = valid_step {
+        storage::update_user_mfa_last_step(&user.id, step);
+    }
+    let valid_recovery = valid_step.is_none() && storage::consume_recovery_code(&user.id, code);
+    if valid_step.is_none() && !valid_recovery {
+        crate::record_mfa_challenge_failure(&challenge_id);
         return Err(ApiError::Unauthorized);
     }
+    crate::consume_mfa_challenge(&challenge_id);
 
     let cookie_path = if state.app_base.is_empty() {
         "/"
@@ -2486,9 +2567,12 @@ pub async fn admin_delete_user(
         ));
     }
     let target_id = id.clone();
-    blocking(move || storage::delete_user(&target_id))
-        .await?
-        .map_err(|e| ApiError::Internal(format!("Failed to delete user: {e}")))?;
+    blocking(move || {
+        storage::revoke_all_user_sessions(&target_id);
+        storage::delete_user(&target_id)
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(format!("Failed to delete user: {e}")))?;
     record_audit(&user, "user.delete", format!("Deleted user {id}")).await;
     Ok(Json(serde_json::json!({ "success": true })))
 }
@@ -2501,8 +2585,10 @@ pub async fn admin_reset_password(
     if !user.is_admin {
         return Err(ApiError::Forbidden);
     }
-    if payload.password.trim().is_empty() {
-        return Err(ApiError::BadRequest("Password cannot be empty.".into()));
+    if payload.password.trim().len() < 8 {
+        return Err(ApiError::BadRequest(
+            "Password must be at least 8 characters long.".into(),
+        ));
     }
     let target_id = id.clone();
     let target_user = blocking(move || storage::find_user_by_id(&target_id))
@@ -2516,9 +2602,13 @@ pub async fn admin_reset_password(
     let hashed = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
         .map_err(|e| ApiError::Internal(format!("Failed to hash password: {e}")))?;
     let target_id2 = id.clone();
-    blocking(move || storage::update_user_password(&target_id2, &hashed))
-        .await?
-        .map_err(|e| ApiError::Internal(format!("Failed to update password: {e}")))?;
+    blocking(move || {
+        storage::update_user_password(&target_id2, &hashed)?;
+        storage::revoke_all_user_sessions(&target_id2);
+        Ok::<(), std::io::Error>(())
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(format!("Failed to update password: {e}")))?;
     record_audit(
         &user,
         "user.password_reset",
@@ -2556,6 +2646,7 @@ pub async fn toggle_recipe_favorite_api(
     if id.trim().is_empty() || id.len() > MAX_ID_LEN {
         return Err(ApiError::BadRequest("Invalid recipe ID.".into()));
     }
+    let _ = load_viewable_recipe(&user, &id).await?;
     let uid = user.id.clone();
     let rid = id.clone();
     let is_fav = blocking(move || storage::toggle_recipe_favorite(&uid, &rid))
@@ -4001,27 +4092,37 @@ struct CombustionLiveQuery {
 }
 
 async fn get_combustion_live_api(
-    _user: CurrentUser,
+    user: CurrentUser,
     Query(query): Query<CombustionLiveQuery>,
 ) -> ApiResult<Json<crate::live_probe::LiveProbeStateResponse>> {
+    let scope = storage::resolve_household_scope(&user.id);
     let hub = crate::live_probe::LiveProbeHub::global();
     if let (Some(since), Some(wait)) = (query.since, query.wait)
         && wait > 0
     {
         return Ok(Json(
-            hub.wait_for_update(since, wait, query.probe_id.as_deref(), query.after_ts)
-                .await,
+            hub.wait_for_update(
+                &scope,
+                since,
+                wait,
+                query.probe_id.as_deref(),
+                query.after_ts,
+            )
+            .await,
         ));
     }
-    Ok(Json(
-        hub.snapshot_since(query.probe_id.as_deref(), query.after_ts),
-    ))
+    Ok(Json(hub.snapshot_since(
+        &scope,
+        query.probe_id.as_deref(),
+        query.after_ts,
+    )))
 }
 
 async fn ingest_combustion_live_api(
     user: CurrentUser,
     Json(payload): Json<crate::live_probe::LiveProbeIngestRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let scope = storage::resolve_household_scope(&user.id);
     let hub = crate::live_probe::LiveProbeHub::global();
     let probe_id = payload
         .probe_id
@@ -4033,7 +4134,7 @@ async fn ingest_combustion_live_api(
 
     if let Some(action) = payload.action.as_deref().map(str::trim) {
         if action.eq_ignore_ascii_case("clear") {
-            let seq = hub.clear(&probe_id);
+            let seq = hub.clear(&scope, &probe_id);
             return Ok(Json(
                 serde_json::json!({ "ok": true, "seq": seq, "action": "clear" }),
             ));
@@ -4048,7 +4149,9 @@ async fn ingest_combustion_live_api(
             if recipe_id != "unassigned" {
                 let _ = load_viewable_recipe(&user, &recipe_id).await?;
             }
-            let snap = hub.take_for_archive(&probe_id).ok_or(ApiError::NotFound)?;
+            let snap = hub
+                .take_for_archive(&scope, &probe_id)
+                .ok_or(ApiError::NotFound)?;
             let csv = crate::live_probe::readings_to_csv(&snap.readings);
             let filename = format!("combustion-live-{}.csv", uuid::Uuid::new_v4());
             let uploads_dir = std::path::Path::new("data/uploads");
@@ -4113,7 +4216,9 @@ async fn ingest_combustion_live_api(
             })
             .collect();
         let count = cleaned.len();
-        let seq = hub.push_batch(&probe_id, cleaned);
+        let seq = hub
+            .push_batch(&scope, &probe_id, cleaned)
+            .map_err(ApiError::BadRequest)?;
         return Ok(Json(serde_json::json!({
             "ok": true,
             "seq": seq,
@@ -4140,7 +4245,7 @@ async fn ingest_combustion_live_api(
         prediction_setpoint_c: payload.prediction_setpoint_c.filter(|v| v.is_finite()),
         timestamp_sec: payload.timestamp_sec.unwrap_or(0.0).max(0.0),
     };
-    let seq = hub.push(reading);
+    let seq = hub.push(&scope, reading).map_err(ApiError::BadRequest)?;
     Ok(Json(serde_json::json!({ "ok": true, "seq": seq })))
 }
 
@@ -4151,6 +4256,13 @@ async fn add_cook_log_api(
 ) -> ApiResult<(StatusCode, Json<storage::CookLogEntry>)> {
     if id != "unassigned" {
         let _ = load_viewable_recipe(&user, &id).await?;
+    }
+    if let Some(ref csv_path) = payload.combustion_csv
+        && !is_safe_upload_csv_path(csv_path)
+    {
+        return Err(bad_request(
+            "'combustion_csv' must be a valid same-origin /uploads/*.csv path",
+        ));
     }
     let uid = user.id.clone();
     let note = payload.note.unwrap_or_default();
@@ -4222,8 +4334,17 @@ struct JoinHouseholdRequest {
 
 async fn get_household_api(user: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
     let uid = user.id.clone();
-    let household = blocking(move || storage::get_user_household(&uid)).await?;
-    Ok(Json(serde_json::json!({ "household": household })))
+    let (household, pending_invites) = blocking(move || {
+        (
+            storage::get_user_household(&uid),
+            storage::list_pending_household_invites(&uid),
+        )
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "household": household,
+        "pending_invites": pending_invites,
+    })))
 }
 
 async fn create_household_api(
@@ -4280,14 +4401,47 @@ async fn add_household_member_api(
 ) -> ApiResult<Json<serde_json::Value>> {
     let uid = user.id.clone();
     let email = payload.email;
-    let hh = blocking(move || storage::add_household_member_by_email(&uid, &email))
+    let (hh, invite_id) = blocking(move || storage::create_household_invite_by_email(&uid, &email))
         .await?
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidInput => bad_request(e.to_string()),
+            std::io::ErrorKind::PermissionDenied => ApiError::Forbidden,
             std::io::ErrorKind::NotFound => ApiError::NotFound,
-            _ => ApiError::Internal(format!("failed to add household member: {e}")),
+            _ => ApiError::Internal(format!("failed to invite household member: {e}")),
+        })?;
+    Ok(Json(serde_json::json!({
+        "household": hh,
+        "invited": true,
+        "pending_invite_id": invite_id,
+    })))
+}
+
+async fn accept_household_invite_api(
+    user: CurrentUser,
+    Path(invite_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let uid = user.id.clone();
+    let hh = blocking(move || storage::accept_household_invite(&uid, &invite_id))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(format!("failed to accept household invite: {e}")),
         })?;
     Ok(Json(serde_json::json!({ "household": hh })))
+}
+
+async fn decline_household_invite_api(
+    user: CurrentUser,
+    Path(invite_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let uid = user.id.clone();
+    blocking(move || storage::decline_household_invite(&uid, &invite_id))
+        .await?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ApiError::NotFound,
+            _ => ApiError::Internal(format!("failed to decline household invite: {e}")),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove_household_member_api(
@@ -4298,6 +4452,7 @@ async fn remove_household_member_api(
     let hh = blocking(move || storage::remove_household_member(&uid, &target_user_id))
         .await?
         .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => ApiError::Forbidden,
             std::io::ErrorKind::NotFound => ApiError::NotFound,
             _ => ApiError::Internal(format!("failed to remove household member: {e}")),
         })?;
@@ -4351,6 +4506,7 @@ struct ChangePasswordPayload {
 
 async fn change_user_password_api(
     user: CurrentUser,
+    jar: PrivateCookieJar,
     Json(payload): Json<ChangePasswordPayload>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let new_pw = payload.new_password.trim().to_string();
@@ -4380,9 +4536,15 @@ async fn change_user_password_api(
         .map_err(|e| ApiError::Internal(format!("Failed to hash password: {e}")))?;
     u.password_hash = new_hash;
     let email = u.email.clone();
-    blocking(move || storage::save_user(&u))
-        .await?
-        .map_err(|e| ApiError::Internal(format!("Failed to update password: {e}")))?;
+    let revoke_uid = user.id.clone();
+    let keep_tok = jar.get("admin_session").map(|c| c.value().to_string());
+    blocking(move || {
+        storage::save_user(&u)?;
+        let _ = storage::delete_other_user_sessions(&revoke_uid, keep_tok.as_deref());
+        Ok::<(), std::io::Error>(())
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(format!("Failed to update password: {e}")))?;
     info!(
         "User {} {} their password",
         email,
@@ -4483,13 +4645,22 @@ async fn mfa_enable_api(
     let Some(rec) = rec else {
         return Err(bad_request("Start MFA setup first."));
     };
-    if !crate::mfa::verify_totp_code(&rec.totp_secret, &email, &payload.code) {
+    let Some(step) = crate::mfa::verify_totp_code_with_step(
+        &rec.totp_secret,
+        &email,
+        &payload.code,
+        rec.last_totp_step,
+    ) else {
         return Err(bad_request("Invalid 6-digit authenticator code."));
-    }
+    };
     let (plain, hashed) = crate::mfa::generate_recovery_codes();
-    blocking(move || storage::enable_user_mfa(&uid, &hashed))
-        .await?
-        .map_err(|e| ApiError::Internal(format!("Failed to enable MFA: {e}")))?;
+    blocking(move || {
+        storage::enable_user_mfa(&uid, &hashed)?;
+        storage::update_user_mfa_last_step(&uid, step);
+        Ok::<(), std::io::Error>(())
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(format!("Failed to enable MFA: {e}")))?;
     info!("User {} enabled TOTP MFA", email);
     crate::email::send_security_alert_email_bg(
         &email,
@@ -4522,14 +4693,16 @@ async fn mfa_disable_api(
         return Ok(Json(serde_json::json!({ "enabled": false })));
     };
     let code = payload.code.trim().to_string();
-    let valid_totp = crate::mfa::verify_totp_code(&rec.totp_secret, &email, &code);
+    let valid_step =
+        crate::mfa::verify_totp_code_with_step(&rec.totp_secret, &email, &code, rec.last_totp_step);
     let uid_consume = uid.clone();
-    let valid_recovery = if valid_totp {
+    let valid_recovery = if let Some(step) = valid_step {
+        storage::update_user_mfa_last_step(&uid, step);
         false
     } else {
         blocking(move || storage::consume_recovery_code(&uid_consume, &code)).await?
     };
-    if !valid_totp && !valid_recovery {
+    if valid_step.is_none() && !valid_recovery {
         return Err(bad_request("Invalid authenticator or recovery code."));
     }
     blocking(move || storage::disable_user_mfa(&uid))
@@ -4980,7 +5153,9 @@ mod tests {
     }
 
     fn session_cookie(state: &AppState, user_id: &str) -> String {
-        let cookie = axum_extra::extract::cookie::Cookie::new("admin_session", user_id.to_string());
+        let token = format!("sess_{}", uuid::Uuid::new_v4());
+        storage::create_user_session(&token, user_id, "test", "", "");
+        let cookie = axum_extra::extract::cookie::Cookie::new("admin_session", token);
         let jar = axum_extra::extract::cookie::PrivateCookieJar::new(state.key.clone()).add(cookie);
         let response = axum::response::IntoResponse::into_response(jar);
         response
@@ -5598,9 +5773,9 @@ mod tests {
             serde_json::from_value(json_body(response).await).unwrap();
         assert_eq!(fetched.len(), 2);
         assert_eq!(fetched[0].name, "2 cups flour");
-        assert_eq!(fetched[0].checked, false);
+        assert!(!fetched[0].checked);
         assert_eq!(fetched[1].name, "1 tsp salt");
-        assert_eq!(fetched[1].checked, true);
+        assert!(fetched[1].checked);
 
         // 4. DELETE /shopping-list to clear the shopping list
         let req = Request::builder()

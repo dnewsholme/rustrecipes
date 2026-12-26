@@ -6,9 +6,30 @@ use axum::{
     response::IntoResponse,
 };
 use axum_extra::extract::cookie::{Cookie, PrivateCookieJar, SameSite};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
+
+pub(crate) const PASSKEY_STATE_TTL: Duration = Duration::from_secs(300); // 5 minutes
+pub(crate) const PASSKEY_STATE_MAX_ENTRIES: usize = 1000;
+
+fn prune_and_cap<T>(map: &mut std::collections::HashMap<String, (String, T, Instant)>) {
+    let now = Instant::now();
+    map.retain(|_, (_, _, created)| now.duration_since(*created) < PASSKEY_STATE_TTL);
+    while map.len() >= PASSKEY_STATE_MAX_ENTRIES {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, (_, _, created))| *created)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        } else {
+            break;
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct RegisterStartRequest {
@@ -34,13 +55,9 @@ pub async fn passkeys_register_start(
 
     let user_uuid = match Uuid::parse_str(&user.id) {
         Ok(u) => u,
-        Err(_) => {
-            // Generate a namespace UUID if it's not a standard UUID (like fallback admin ID)
-            Uuid::new_v5(&Uuid::NAMESPACE_DNS, user.id.as_bytes())
-        }
+        Err(_) => Uuid::new_v5(&Uuid::NAMESPACE_DNS, user.id.as_bytes()),
     };
 
-    // Exclude existing credentials
     let existing_passkeys = storage::find_passkeys_by_user_id(&user_id);
     let exclude_credentials = if existing_passkeys.is_empty() {
         None
@@ -65,7 +82,11 @@ pub async fn passkeys_register_start(
             let reg_id = Uuid::new_v4().to_string();
             {
                 let mut map = state.reg_states.lock().unwrap();
-                map.insert(reg_id.clone(), registration);
+                prune_and_cap(&mut map);
+                map.insert(
+                    reg_id.clone(),
+                    (user_id.clone(), registration, Instant::now()),
+                );
             }
 
             #[derive(Serialize)]
@@ -118,10 +139,10 @@ pub async fn passkeys_register_finish(
         None => return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response(),
     };
 
-    let registration = {
+    let (reg_user_id, registration, created_at) = {
         let mut map = state.reg_states.lock().unwrap();
         match map.remove(&req.reg_id) {
-            Some(r) => r,
+            Some(entry) => entry,
             None => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -132,13 +153,20 @@ pub async fn passkeys_register_finish(
         }
     };
 
+    if Instant::now().duration_since(created_at) >= PASSKEY_STATE_TTL || reg_user_id != user_id {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Registration session expired or invalid",
+        )
+            .into_response();
+    }
+
     match state
         .webauthn
         .finish_passkey_registration(&req.credential, &registration)
     {
         Ok(passkey) => {
             let passkey_json = serde_json::to_string(&passkey).unwrap();
-            use base64::Engine;
             let cred_id_str =
                 base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(passkey.cred_id());
 
@@ -223,7 +251,11 @@ pub async fn passkeys_login_start(
             let auth_id = Uuid::new_v4().to_string();
             {
                 let mut map = state.auth_states.lock().unwrap();
-                map.insert(auth_id.clone(), authentication);
+                prune_and_cap(&mut map);
+                map.insert(
+                    auth_id.clone(),
+                    (user.id.clone(), authentication, Instant::now()),
+                );
             }
 
             #[derive(Serialize)]
@@ -260,7 +292,10 @@ pub async fn passkeys_login_start(
 #[derive(Deserialize)]
 pub struct LoginFinishRequest {
     pub auth_id: String,
-    pub email: String,
+    /// Ignored on the server; user identity is bound strictly to `auth_id`.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub email: Option<String>,
     #[serde(alias = "response")]
     pub credential: PublicKeyCredential,
 }
@@ -270,22 +305,11 @@ pub async fn passkeys_login_finish(
     jar: PrivateCookieJar,
     Json(req): Json<LoginFinishRequest>,
 ) -> impl IntoResponse {
-    let admin_email = std::env::var("ADMIN_EMAIL").unwrap_or_default();
-    let email_lookup = if req.email.trim().to_lowercase() == "admin" && !admin_email.is_empty() {
-        admin_email
-    } else {
-        req.email.trim().to_string()
-    };
-
-    let user = match storage::find_user_by_email(&email_lookup) {
-        Some(u) => u,
-        None => return (StatusCode::NOT_FOUND, "User not found").into_response(),
-    };
-
-    let authentication = {
+    // Always resolve user identity strictly from the server-side auth challenge state.
+    let (auth_user_id, authentication, created_at) = {
         let mut map = state.auth_states.lock().unwrap();
         match map.remove(&req.auth_id) {
-            Some(a) => a,
+            Some(entry) => entry,
             None => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -296,17 +320,65 @@ pub async fn passkeys_login_finish(
         }
     };
 
+    if Instant::now().duration_since(created_at) >= PASSKEY_STATE_TTL {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Authentication session expired or invalid",
+        )
+            .into_response();
+    }
+
+    let user = match storage::find_user_by_id(&auth_user_id) {
+        Some(u) => u,
+        None => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                "Authentication session expired or invalid",
+            )
+                .into_response();
+        }
+    };
+
+    // Verify that the presented credential actually belongs to the challenged user.
+    let cred_id_b64 =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(req.credential.raw_id.as_ref());
+    let user_passkeys = storage::find_passkeys_by_user_id(&user.id);
+    let Some(mut matched_pk) = user_passkeys.into_iter().find(|pk| pk.id == cred_id_b64) else {
+        tracing::warn!(
+            user_id = %user.id,
+            "Passkey login rejected: credential does not belong to challenged user"
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            "Failed to verify passkey signature",
+        )
+            .into_response();
+    };
+
     match state
         .webauthn
         .finish_passkey_authentication(&req.credential, &authentication)
     {
-        Ok(_auth_result) => {
+        Ok(auth_result) => {
+            // Persist updated signature counter / backup flags to defend against cloned authenticators.
+            if let Ok(mut passkey) = serde_json::from_str::<Passkey>(&matched_pk.passkey_json) {
+                passkey.update_credential(&auth_result);
+                if let Ok(updated_json) = serde_json::to_string(&passkey) {
+                    matched_pk.passkey_json = updated_json;
+                    if let Err(e) = storage::save_passkey(&matched_pk) {
+                        tracing::warn!("Failed to persist updated passkey counter: {:?}", e);
+                    }
+                }
+            }
+
             let cookie_path = if state.app_base.is_empty() {
                 "/"
             } else {
                 state.app_base
             };
-            let cookie = Cookie::build(("admin_session", user.id.clone()))
+            let session_token = format!("sess_{}", uuid::Uuid::new_v4());
+            storage::create_user_session(&session_token, &user.id, "passkey", "", "");
+            let cookie = Cookie::build(("admin_session", session_token))
                 .path(cookie_path)
                 .http_only(true)
                 .secure(crate::is_cookie_secure())
@@ -466,7 +538,6 @@ mod tests {
             .route("/passkeys/login/finish", post(passkeys_login_finish))
             .with_state(state);
 
-        // Unauthenticated requests return 401
         for (method, uri, body) in [
             ("GET", "/passkeys", ""),
             ("DELETE", "/passkeys/nope", ""),
@@ -497,7 +568,6 @@ mod tests {
             );
         }
 
-        // Authenticated list -> 200
         let list_res = app
             .clone()
             .oneshot(
@@ -511,7 +581,6 @@ mod tests {
             .unwrap();
         assert_eq!(list_res.status(), StatusCode::OK);
 
-        // Authenticated register start -> 200 challenge
         let reg_start = app
             .clone()
             .oneshot(
@@ -527,7 +596,6 @@ mod tests {
             .unwrap();
         assert_eq!(reg_start.status(), StatusCode::OK);
 
-        // Authenticated register finish with unknown reg_id -> 400
         let reg_fin = app
             .clone()
             .oneshot(
@@ -548,7 +616,6 @@ mod tests {
                 || reg_fin.status() == StatusCode::UNPROCESSABLE_ENTITY
         );
 
-        // Authenticated delete nonexistent -> 200
         let del_res = app
             .clone()
             .oneshot(
@@ -563,7 +630,6 @@ mod tests {
             .unwrap();
         assert_eq!(del_res.status(), StatusCode::OK);
 
-        // Login start with unknown user -> 400 or 404
         let login_start = app
             .clone()
             .oneshot(
@@ -581,16 +647,14 @@ mod tests {
                 || login_start.status() == StatusCode::NOT_FOUND
         );
 
-        // Login finish with unknown auth_id -> 400
+        // Login finish without email field (server ignores email, binds strictly to auth_id)
         let login_fin = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/passkeys/login/finish")
                     .header("Content-Type", "application/json")
-                    .body(Body::from(
-                        r#"{"auth_id":"missing","email":"admin@example.com","credential":{}}"#,
-                    ))
+                    .body(Body::from(r#"{"auth_id":"missing","credential":{}}"#))
                     .unwrap(),
             )
             .await

@@ -88,22 +88,39 @@ async fn dynamic_manifest_json(
         .map(str::to_string)
     {
         let rel = resolve_rel(&action);
-        let host = headers
-            .get("x-forwarded-host")
-            .or_else(|| headers.get(axum::http::header::HOST))
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("https");
-        let resolved = if let Some(h) = host {
-            format!("{proto}://{h}{rel}")
+        let resolved = if let Some(origin) = std::env::var("PUBLIC_ORIGIN")
+            .ok()
+            .or_else(|| std::env::var("WEBAUTHN_RP_ORIGIN").ok())
+            .and_then(|v| {
+                let p = url::Url::parse(v.trim()).ok()?;
+                if !matches!(p.scheme(), "http" | "https") {
+                    return None;
+                }
+                let h = p.host_str()?;
+                let port = p.port().map(|n| format!(":{n}")).unwrap_or_default();
+                Some(format!("{}://{}{}", p.scheme(), h, port))
+            })
+            .filter(|_| !cfg!(test))
+        {
+            format!("{origin}{rel}")
         } else {
-            rel
+            let host = headers
+                .get("x-forwarded-host")
+                .or_else(|| headers.get(axum::http::header::HOST))
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.split(',').next().unwrap_or(s).trim())
+                .filter(|s| mcp_oauth::is_safe_host_header(s));
+            let proto = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.split(',').next().unwrap_or(s).trim())
+                .filter(|s| *s == "http" || *s == "https")
+                .unwrap_or("https");
+            if let Some(h) = host {
+                format!("{proto}://{h}{rel}")
+            } else {
+                rel
+            }
         };
         json["share_target"]["action"] = serde_json::Value::String(resolved);
     }
@@ -242,9 +259,12 @@ fn resolve_oidc_admin_group() -> String {
 
 #[derive(Deserialize, Debug, Clone)]
 struct OidcDiscoveryDocument {
+    #[allow(dead_code)]
+    issuer: Option<String>,
     authorization_endpoint: String,
     token_endpoint: String,
     userinfo_endpoint: Option<String>,
+    jwks_uri: Option<String>,
 }
 
 async fn fetch_oidc_discovery(issuer_url: &str) -> Result<OidcDiscoveryDocument, String> {
@@ -257,29 +277,126 @@ async fn fetch_oidc_discovery(issuer_url: &str) -> Result<OidcDiscoveryDocument,
         )
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let (_, bytes) = importer::ssrf_safe_get_bytes(
+        &discovery_url,
+        None,
+        Some("RecipeManager/1.0"),
+        10,
+        1024 * 1024,
+        false,
+    )
+    .await
+    .map_err(|e| format!("Failed to contact OIDC discovery endpoint: {e}"))?;
 
-    let res = client.get(&discovery_url).send().await.map_err(|e| {
-        format!(
-            "Failed to contact OIDC discovery endpoint {}: {}",
-            discovery_url, e
-        )
-    })?;
+    serde_json::from_slice::<OidcDiscoveryDocument>(&bytes)
+        .map_err(|_| "Failed to parse OIDC discovery document".to_string())
+}
 
-    if !res.status().is_success() {
-        return Err(format!(
-            "OIDC discovery returned HTTP status {}: {}",
-            res.status(),
-            res.text().await.unwrap_or_default()
-        ));
+fn jwks_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, (jsonwebtoken::jwk::JwkSet, std::time::Instant)>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, (jsonwebtoken::jwk::JwkSet, std::time::Instant)>,
+        >,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+async fn fetch_oidc_jwks(jwks_uri: &str) -> Result<jsonwebtoken::jwk::JwkSet, String> {
+    const JWKS_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+    if let Ok(cache) = jwks_cache().lock()
+        && let Some((set, fetched_at)) = cache.get(jwks_uri)
+        && fetched_at.elapsed() < JWKS_TTL
+    {
+        return Ok(set.clone());
     }
+    let (_, bytes) = importer::ssrf_safe_get_bytes(
+        jwks_uri,
+        None,
+        Some("RecipeManager/1.0"),
+        10,
+        2 * 1024 * 1024,
+        false,
+    )
+    .await
+    .map_err(|e| format!("Failed to fetch JWKS: {e}"))?;
+    let jwks: jsonwebtoken::jwk::JwkSet =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid JWKS JSON".to_string())?;
+    if let Ok(mut cache) = jwks_cache().lock() {
+        cache.insert(
+            jwks_uri.to_string(),
+            (jwks.clone(), std::time::Instant::now()),
+        );
+    }
+    Ok(jwks)
+}
 
-    res.json::<OidcDiscoveryDocument>()
-        .await
-        .map_err(|e| format!("Failed to parse OIDC discovery document: {}", e))
+fn verify_jwt_with_jwks<T: serde::de::DeserializeOwned>(
+    token: &str,
+    jwks: &jsonwebtoken::jwk::JwkSet,
+    expected_issuer: Option<&str>,
+    expected_aud: &str,
+) -> Result<T, String> {
+    let header =
+        jsonwebtoken::decode_header(token).map_err(|_| "Malformed JWT header".to_string())?;
+    // Reject alg: "none" and unsupported HMAC algorithms with JWKS
+    if matches!(
+        header.alg,
+        jsonwebtoken::Algorithm::HS256
+            | jsonwebtoken::Algorithm::HS384
+            | jsonwebtoken::Algorithm::HS512
+    ) {
+        return Err("Symmetric JWT algorithm not permitted with JWKS".to_string());
+    }
+    let jwk = if let Some(ref kid) = header.kid {
+        jwks.find(kid)
+            .ok_or_else(|| "No matching JWK found for token kid".to_string())?
+    } else if jwks.keys.len() == 1 {
+        &jwks.keys[0]
+    } else {
+        return Err("JWT missing kid and multiple JWKs present".to_string());
+    };
+    let decoding_key = jsonwebtoken::DecodingKey::from_jwk(jwk)
+        .map_err(|_| "Invalid JWK for token verification".to_string())?;
+    let mut validation = jsonwebtoken::Validation::new(header.alg);
+    validation.set_audience(&[expected_aud]);
+    if let Some(iss) = expected_issuer.filter(|s| !s.trim().is_empty()) {
+        validation.set_issuer(&[iss.trim_end_matches('/'), iss]);
+    }
+    validation.validate_exp = true;
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "iat"]);
+    jsonwebtoken::decode::<T>(token, &decoding_key, &validation)
+        .map(|data| data.claims)
+        .map_err(|e| format!("JWT verification failed: {e}"))
+}
+
+fn seen_logout_jtis()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static JTIS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    JTIS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn record_logout_jti(jti: &str) -> bool {
+    const JTI_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+    const MAX_JTIS: usize = 5000;
+    let Ok(mut map) = seen_logout_jtis().lock() else {
+        return true;
+    };
+    let now = std::time::Instant::now();
+    map.retain(|_, seen| now.duration_since(*seen) < JTI_TTL);
+    if map.contains_key(jti) {
+        return false;
+    }
+    if map.len() >= MAX_JTIS
+        && let Some(oldest) = map.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone())
+    {
+        map.remove(&oldest);
+    }
+    map.insert(jti.to_string(), now);
+    true
 }
 
 impl OidcConfig {
@@ -304,6 +421,10 @@ impl OidcConfig {
     }
 }
 
+type PasskeyStateMap<T> = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, (String, T, std::time::Instant)>>,
+>;
+
 #[derive(Clone)]
 struct AppState {
     key: Key,
@@ -312,16 +433,8 @@ struct AppState {
     google_oauth: Option<GoogleOauthConfig>,
     oidc: Option<OidcConfig>,
     webauthn: std::sync::Arc<webauthn_rs::Webauthn>,
-    reg_states: std::sync::Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<String, webauthn_rs::prelude::PasskeyRegistration>,
-        >,
-    >,
-    auth_states: std::sync::Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<String, webauthn_rs::prelude::PasskeyAuthentication>,
-        >,
-    >,
+    reg_states: PasskeyStateMap<webauthn_rs::prelude::PasskeyRegistration>,
+    auth_states: PasskeyStateMap<webauthn_rs::prelude::PasskeyAuthentication>,
     /// Bearer token granting admin API access. `None` disables token auth.
     api_token: Option<String>,
     /// In-memory ring buffer capturing tracing events for the Admin Logs UI.
@@ -475,16 +588,11 @@ struct UploadData {
 fn is_admin_session(jar: &PrivateCookieJar) -> bool {
     if let Some(c) = jar.get("admin_session") {
         let val = c.value();
-        info!("Found session cookie with value: {}", val);
-        if val == "true" {
-            return true;
-        }
         if let Some(uid) = storage::resolve_session_user_id(val) {
             return storage::is_user_admin(&uid);
         }
         false
     } else {
-        // Distinguish between missing and invalid
         if jar.iter().any(|c| c.name() == "admin_session") {
             warn!("Admin session cookie present but failed to verify signature (invalid key?)");
         }
@@ -495,18 +603,6 @@ fn is_admin_session(jar: &PrivateCookieJar) -> bool {
 async fn get_session_user_id(jar: &PrivateCookieJar) -> Option<String> {
     if let Some(c) = jar.get("admin_session") {
         let val = c.value();
-        if val == "true" {
-            if let Ok(admin_email) = std::env::var("ADMIN_EMAIL") {
-                if !admin_email.trim().is_empty()
-                    && let Some(user) = storage::find_user_by_email(admin_email.trim())
-                {
-                    return Some(user.id);
-                }
-            }
-            if let Some(admin_user) = storage::list_users().into_iter().find(|u| u.is_admin) {
-                return Some(admin_user.id);
-            }
-        }
         if !val.is_empty() {
             return storage::resolve_session_user_id(val);
         }
@@ -536,16 +632,37 @@ async fn spa_fallback(
 
     let relative_path = path.trim_start_matches('/');
     if !relative_path.is_empty() {
-        let candidate = std::path::Path::new("frontend/dist").join(relative_path);
-        if candidate.is_file() {
-            let req = axum::http::Request::builder()
-                .uri(uri.clone())
-                .body(axum::body::Body::empty())
-                .unwrap();
-            let res =
-                tower::ServiceExt::oneshot(tower_http::services::ServeFile::new(&candidate), req)
-                    .await;
-            return res.unwrap().into_response();
+        if relative_path.contains('\\') || relative_path.contains('\0') {
+            return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+        }
+        let rel = std::path::Path::new(relative_path);
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+                }
+                _ => {}
+            }
+        }
+        if let Ok(canonical_dist) = std::fs::canonicalize("frontend/dist") {
+            let candidate = canonical_dist.join(rel);
+            if let Ok(canonical_candidate) = std::fs::canonicalize(&candidate)
+                && canonical_candidate.starts_with(&canonical_dist)
+                && canonical_candidate.is_file()
+            {
+                let req = axum::http::Request::builder()
+                    .uri(uri.clone())
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let res = tower::ServiceExt::oneshot(
+                    tower_http::services::ServeFile::new(&canonical_candidate),
+                    req,
+                )
+                .await;
+                return res.unwrap().into_response();
+            }
         }
     }
 
@@ -734,6 +851,7 @@ fn is_svg_upload(filename: Option<&str>, bytes: &[u8]) -> bool {
         || (trimmed.starts_with("<?xml") && head.contains("<svg"))
 }
 
+#[allow(dead_code)]
 fn sanitize_svg_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let raw = std::str::from_utf8(bytes).map_err(|_| "SVG must be valid UTF-8".to_string())?;
     if !raw.to_ascii_lowercase().contains("<svg") {
@@ -752,52 +870,49 @@ fn sanitize_svg_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(cleaned.into_owned().into_bytes())
 }
 
-async fn upload_image(mut multipart: Multipart) -> impl IntoResponse {
+fn max_upload_bytes(setting_key: &str, default_mb: usize) -> usize {
+    let mb = storage::get_setting(setting_key)
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0 && n <= 200)
+        .unwrap_or(default_mb);
+    mb * 1024 * 1024
+}
+
+async fn upload_image(_user: api::CurrentUser, mut multipart: Multipart) -> impl IntoResponse {
+    let limit = max_upload_bytes("max_upload_size_mb", 20);
     while let Some(field) = multipart.next_field().await.unwrap_or(None) {
         let filename = field.file_name().map(|s| s.to_string());
         let bytes = match field.bytes().await {
             Ok(b) => b,
             Err(_) => continue,
         };
-
-        if is_svg_upload(filename.as_deref(), &bytes) {
-            let safe_svg = match sanitize_svg_bytes(&bytes) {
-                Ok(b) => b,
-                Err(msg) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(UploadResponse {
-                            data: None,
-                            error: Some(msg),
-                        }),
-                    )
-                        .into_response();
-                }
-            };
-            let new_filename = format!("{}.svg", uuid::Uuid::new_v4());
-            let filepath = format!("data/uploads/{}", new_filename);
-            if std::fs::write(&filepath, safe_svg).is_ok() {
-                let url = format!("uploads/{}", new_filename);
-                return (
-                    StatusCode::OK,
-                    Json(UploadResponse {
-                        data: Some(UploadData { file_path: url }),
-                        error: None,
-                    }),
-                )
-                    .into_response();
-            }
+        if bytes.len() > limit {
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::PAYLOAD_TOO_LARGE,
                 Json(UploadResponse {
                     data: None,
-                    error: Some("Failed to save uploaded SVG".to_string()),
+                    error: Some("Uploaded image exceeds maximum allowed size".to_string()),
                 }),
             )
                 .into_response();
         }
 
-        // Process raster image: resize and compress
+        // Reject SVG uploads outright to prevent stored XSS
+        if is_svg_upload(filename.as_deref(), &bytes) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(UploadResponse {
+                    data: None,
+                    error: Some(
+                        "SVG uploads are not permitted. Please upload PNG, JPEG, WebP, or GIF."
+                            .to_string(),
+                    ),
+                }),
+            )
+                .into_response();
+        }
+
+        // Process raster image: resize and compress (PNG/JPEG/WebP/GIF only)
         let processed_data = match storage::process_image(&bytes) {
             Ok(d) => d,
             Err(e) => {
@@ -840,27 +955,56 @@ async fn upload_image(mut multipart: Multipart) -> impl IntoResponse {
         .into_response()
 }
 
-async fn upload_csv(mut multipart: Multipart) -> impl IntoResponse {
+async fn upload_csv(_user: api::CurrentUser, mut multipart: Multipart) -> impl IntoResponse {
+    let limit = max_upload_bytes("max_csv_upload_size_mb", 25);
     while let Some(field) = multipart.next_field().await.unwrap_or(None) {
         if let Ok(bytes) = field.bytes().await {
+            if bytes.len() > limit {
+                return (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(UploadResponse {
+                        data: None,
+                        error: Some("Uploaded CSV exceeds maximum allowed size".to_string()),
+                    }),
+                )
+                    .into_response();
+            }
+            if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(UploadResponse {
+                        data: None,
+                        error: Some(
+                            "Uploaded CSV must be valid UTF-8 text without binary data".to_string(),
+                        ),
+                    }),
+                )
+                    .into_response();
+            }
             let new_filename = format!("{}.csv", uuid::Uuid::new_v4());
             let filepath = format!("data/uploads/{}", new_filename);
             if std::fs::write(&filepath, bytes).is_ok() {
                 let url = format!("uploads/{}", new_filename);
-                return Json(UploadResponse {
-                    data: Some(UploadData { file_path: url }),
-                    error: None,
-                })
-                .into_response();
+                return (
+                    StatusCode::OK,
+                    Json(UploadResponse {
+                        data: Some(UploadData { file_path: url }),
+                        error: None,
+                    }),
+                )
+                    .into_response();
             }
         }
     }
 
-    Json(UploadResponse {
-        data: None,
-        error: Some("Upload failed".to_string()),
-    })
-    .into_response()
+    (
+        StatusCode::BAD_REQUEST,
+        Json(UploadResponse {
+            data: None,
+            error: Some("Upload failed".to_string()),
+        }),
+    )
+        .into_response()
 }
 
 #[allow(clippy::result_large_err)]
@@ -929,17 +1073,7 @@ async fn login_submit(
             } else {
                 state.app_base
             };
-            let cookie = Cookie::build(("admin_session", user.id))
-                .path(cookie_path)
-                .http_only(true)
-                .secure(is_cookie_secure())
-                .same_site(SameSite::Lax)
-                .max_age(time::Duration::days(30))
-                .build();
-            let updated_jar = jar.add(cookie);
-            let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
-            let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
-            return (updated_jar, Redirect::to(&target)).into_response();
+            return finish_sso_login_or_mfa(&state, jar, cookie_path, &user, "local", None, None);
         }
     }
 
@@ -1012,6 +1146,14 @@ async fn register_submit(
         return (
             StatusCode::BAD_REQUEST,
             "Email and password cannot be empty",
+        )
+            .into_response();
+    }
+
+    if form.password.trim().len() < 8 {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Password must be at least 8 characters long",
         )
             .into_response();
     }
@@ -1091,7 +1233,9 @@ async fn register_submit(
     } else {
         state.app_base
     };
-    let cookie = Cookie::build(("admin_session", user_id))
+    let session_token = format!("sess_{}", uuid::Uuid::new_v4());
+    storage::create_user_session(&session_token, &user_id, "local", "", "");
+    let cookie = Cookie::build(("admin_session", session_token))
         .path(cookie_path)
         .http_only(true)
         .secure(is_cookie_secure())
@@ -1106,6 +1250,25 @@ async fn register_submit(
 struct OAuthLinkQuery {
     link: Option<String>,
     mobile: Option<String>,
+    mobile_state: Option<String>,
+}
+
+fn validate_mobile_state(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() || s.len() > 128 {
+        return None;
+    }
+    if s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+fn is_mobile_flag(raw: Option<&str>) -> bool {
+    matches!(raw, Some("1") | Some("true"))
 }
 
 async fn login_google(
@@ -1129,6 +1292,17 @@ async fn login_google(
     info!("Google OAuth login initiated");
 
     let state_token = uuid::Uuid::new_v4().to_string();
+    let nonce_token = uuid::Uuid::new_v4().to_string();
+    let code_verifier = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    let challenge_hash = sha2::Sha256::digest(code_verifier.as_bytes());
+    let code_challenge = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        challenge_hash,
+    );
     let cookie_path = if state.app_base.is_empty() {
         "/"
     } else {
@@ -1136,6 +1310,18 @@ async fn login_google(
     };
 
     let state_cookie = Cookie::build(("oauth_state", state_token.clone()))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .build();
+    let nonce_cookie = Cookie::build(("oauth_nonce", nonce_token.clone()))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .build();
+    let verifier_cookie = Cookie::build(("oauth_verifier", code_verifier))
         .path(cookie_path)
         .http_only(true)
         .secure(is_cookie_secure())
@@ -1155,9 +1341,12 @@ async fn login_google(
         .append_pair("response_type", "code")
         .append_pair("scope", "openid email profile")
         .append_pair("state", &state_token)
+        .append_pair("nonce", &nonce_token)
+        .append_pair("code_challenge", &code_challenge)
+        .append_pair("code_challenge_method", "S256")
         .append_pair("prompt", "select_account");
 
-    let mut updated_jar = jar.add(state_cookie);
+    let mut updated_jar = jar.add(state_cookie).add(nonce_cookie).add(verifier_cookie);
     if query.link.as_deref() == Some("1")
         && let Some(uid) = get_session_user_id(&updated_jar).await
     {
@@ -1169,8 +1358,10 @@ async fn login_google(
             .build();
         updated_jar = updated_jar.add(link_cookie);
     }
-    if query.mobile.as_deref() == Some("1") {
-        let mobile_cookie = Cookie::build(("rr_mobile_auth", "1"))
+    if is_mobile_flag(query.mobile.as_deref()) {
+        let mobile_val =
+            validate_mobile_state(query.mobile_state.as_deref()).unwrap_or_else(|| "1".to_string());
+        let mobile_cookie = Cookie::build(("rr_mobile_auth", mobile_val))
             .path(cookie_path)
             .http_only(true)
             .secure(is_cookie_secure())
@@ -1222,6 +1413,7 @@ async fn login_google_callback(
     info!("Google OAuth callback received");
 
     let stored_state = jar.get("oauth_state").map(|c| c.value().to_string());
+    let stored_verifier = jar.get("oauth_verifier").map(|c| c.value().to_string());
 
     let cookie_path = if state.app_base.is_empty() {
         "/"
@@ -1229,7 +1421,12 @@ async fn login_google_callback(
         state.app_base
     };
     let clear_state_cookie = Cookie::build("oauth_state").path(cookie_path).build();
-    let jar = jar.remove(clear_state_cookie);
+    let clear_nonce_cookie = Cookie::build("oauth_nonce").path(cookie_path).build();
+    let clear_verifier_cookie = Cookie::build("oauth_verifier").path(cookie_path).build();
+    let jar = jar
+        .remove(clear_state_cookie)
+        .remove(clear_nonce_cookie)
+        .remove(clear_verifier_cookie);
 
     if stored_state.is_none() || stored_state.unwrap() != query.state {
         warn!("CSRF state mismatch in Google OAuth callback");
@@ -1263,6 +1460,11 @@ async fn login_google_callback(
         .append_pair("client_secret", &config.client_secret)
         .append_pair("redirect_uri", &config.redirect_uri)
         .append_pair("grant_type", "authorization_code");
+    if let Some(ref verifier) = stored_verifier {
+        dummy_url
+            .query_pairs_mut()
+            .append_pair("code_verifier", verifier);
+    }
 
     let body_str = dummy_url.query().unwrap_or("").to_string();
 
@@ -1366,7 +1568,7 @@ async fn login_google_callback(
         }
     };
 
-    if user_info.email_verified == Some(false) {
+    if user_info.email_verified != Some(true) {
         warn!("Google email is not verified: {}", user_info.email);
         return (
             jar,
@@ -1460,16 +1662,90 @@ async fn login_google_callback(
     finish_sso_login_or_mfa(&state, jar, cookie_path, &user, "google", None, None)
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
-pub(crate) struct PendingMfaPayload {
+#[derive(Debug, Clone)]
+pub(crate) struct MfaChallenge {
     pub user_id: String,
     pub provider: String,
     pub oidc_sub: Option<String>,
     pub oidc_sid: Option<String>,
-    pub exp: i64,
+    pub attempts: u8,
+    pub expires_at: std::time::Instant,
 }
 
+const MFA_MAX_ATTEMPTS: u8 = 5;
+const MFA_CHALLENGE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 pub(crate) const MFA_PENDING_COOKIE: &str = "mfa_pending";
+
+fn mfa_challenge_store()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, MfaChallenge>> {
+    static STORE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, MfaChallenge>>,
+    > = std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn create_mfa_challenge(
+    user_id: &str,
+    provider: &str,
+    oidc_sub: Option<&str>,
+    oidc_sid: Option<&str>,
+) -> String {
+    let id = format!("mfa_{}", uuid::Uuid::new_v4().simple());
+    let challenge = MfaChallenge {
+        user_id: user_id.to_string(),
+        provider: provider.to_string(),
+        oidc_sub: oidc_sub.map(|s| s.to_string()),
+        oidc_sid: oidc_sid.map(|s| s.to_string()),
+        attempts: 0,
+        expires_at: std::time::Instant::now() + MFA_CHALLENGE_TTL,
+    };
+    if let Ok(mut map) = mfa_challenge_store().lock() {
+        let now = std::time::Instant::now();
+        map.retain(|_, c| c.expires_at > now);
+        if map.len() >= 1000
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, c)| c.expires_at)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+        map.insert(id.clone(), challenge);
+    }
+    id
+}
+
+pub(crate) fn peek_mfa_challenge(challenge_id: &str) -> Option<MfaChallenge> {
+    let mut map = mfa_challenge_store().lock().ok()?;
+    let now = std::time::Instant::now();
+    map.retain(|_, c| c.expires_at > now);
+    let ch = map.get(challenge_id)?;
+    if ch.attempts >= MFA_MAX_ATTEMPTS {
+        map.remove(challenge_id);
+        return None;
+    }
+    Some(ch.clone())
+}
+
+pub(crate) fn record_mfa_challenge_failure(challenge_id: &str) {
+    if let Ok(mut map) = mfa_challenge_store().lock() {
+        let remove = if let Some(ch) = map.get_mut(challenge_id) {
+            ch.attempts = ch.attempts.saturating_add(1);
+            ch.attempts >= MFA_MAX_ATTEMPTS
+        } else {
+            false
+        };
+        if remove {
+            map.remove(challenge_id);
+        }
+    }
+}
+
+pub(crate) fn consume_mfa_challenge(challenge_id: &str) {
+    if let Ok(mut map) = mfa_challenge_store().lock() {
+        map.remove(challenge_id);
+    }
+}
 
 fn finish_sso_login_or_mfa(
     state: &AppState,
@@ -1481,32 +1757,20 @@ fn finish_sso_login_or_mfa(
     oidc_sid: Option<&str>,
 ) -> Response {
     if storage::get_user_mfa(&user.id).is_some_and(|r| r.enabled) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        let payload = PendingMfaPayload {
-            user_id: user.id.clone(),
-            provider: provider.to_string(),
-            oidc_sub: oidc_sub.map(|s| s.to_string()),
-            oidc_sid: oidc_sid.map(|s| s.to_string()),
-            exp: now + 300,
-        };
-        if let Ok(json) = serde_json::to_string(&payload) {
-            let pending_cookie = Cookie::build((MFA_PENDING_COOKIE, json))
-                .path(cookie_path)
-                .http_only(true)
-                .secure(is_cookie_secure())
-                .same_site(SameSite::Lax)
-                .max_age(time::Duration::minutes(5))
-                .build();
-            let updated_jar = jar.add(pending_cookie);
-            return (
-                updated_jar,
-                Redirect::to(&format!("{}/login?mfa=1", state.app_base)),
-            )
-                .into_response();
-        }
+        let challenge_id = create_mfa_challenge(&user.id, provider, oidc_sub, oidc_sid);
+        let pending_cookie = Cookie::build((MFA_PENDING_COOKIE, challenge_id))
+            .path(cookie_path)
+            .http_only(true)
+            .secure(is_cookie_secure())
+            .same_site(SameSite::Lax)
+            .max_age(time::Duration::minutes(5))
+            .build();
+        let updated_jar = jar.add(pending_cookie);
+        return (
+            updated_jar,
+            Redirect::to(&format!("{}/login?mfa=1", state.app_base)),
+        )
+            .into_response();
     }
 
     let session_value = if provider == "oidc" {
@@ -1522,24 +1786,55 @@ fn finish_sso_login_or_mfa(
         .same_site(SameSite::Lax)
         .max_age(time::Duration::days(30))
         .build();
-    let is_mobile_auth = jar.get("rr_mobile_auth").is_some_and(|c| c.value() == "1");
+    let mobile_cookie_val = jar.get("rr_mobile_auth").map(|c| c.value().to_string());
     let jar = jar.remove(Cookie::build("rr_mobile_auth").path(cookie_path).build());
     let updated_jar = jar.add(cookie);
-    if is_mobile_auth {
+    if let Some(mval) = mobile_cookie_val {
         let code = format!("m_{}", uuid::Uuid::new_v4().simple());
         if let Ok(mut map) = mobile_handoff_store().lock() {
-            map.insert(code.clone(), session_value.clone());
+            prune_mobile_handoff_store(&mut map);
+            map.insert(code.clone(), (session_value, std::time::Instant::now()));
         }
-        return Redirect::to(&format!("rustrecipes://auth/callback?code={code}")).into_response();
+        let redirect_url = if mval != "1" {
+            let encoded_state: String =
+                url::form_urlencoded::byte_serialize(mval.as_bytes()).collect();
+            format!("rustrecipes://auth/callback?code={code}&state={encoded_state}")
+        } else {
+            format!("rustrecipes://auth/callback?code={code}")
+        };
+        return (updated_jar, Redirect::to(&redirect_url)).into_response();
     }
     let (updated_jar, oauth_next) = mcp_oauth::take_oauth_next(updated_jar, state.app_base);
     let target = oauth_next.unwrap_or_else(|| format!("{}/", state.app_base));
     (updated_jar, Redirect::to(&target)).into_response()
 }
 
-fn mobile_handoff_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static STORE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
-        std::sync::OnceLock::new();
+const MOBILE_HANDOFF_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+const MOBILE_HANDOFF_MAX: usize = 500;
+
+fn prune_mobile_handoff_store(
+    map: &mut std::collections::HashMap<String, (String, std::time::Instant)>,
+) {
+    let now = std::time::Instant::now();
+    map.retain(|_, (_, created)| now.duration_since(*created) < MOBILE_HANDOFF_TTL);
+    while map.len() >= MOBILE_HANDOFF_MAX {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (_, created))| *created)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+}
+
+fn mobile_handoff_store()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>> {
+    static STORE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    > = std::sync::OnceLock::new();
     STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -1562,15 +1857,18 @@ async fn login_mobile_exchange(
     else {
         return Redirect::to(&target).into_response();
     };
-    let Some(session_value) = mobile_handoff_store()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(code))
+    let Some((session_value, created_at)) =
+        mobile_handoff_store().lock().ok().and_then(|mut map| {
+            prune_mobile_handoff_store(&mut map);
+            map.remove(code)
+        })
     else {
         warn!("Mobile auth exchange code missing or expired");
         return Redirect::to(&target).into_response();
     };
-    if session_value.is_empty() {
+    if session_value.is_empty()
+        || std::time::Instant::now().duration_since(created_at) >= MOBILE_HANDOFF_TTL
+    {
         return Redirect::to(&target).into_response();
     }
     let cookie_path = if state.app_base.is_empty() {
@@ -1648,6 +1946,14 @@ async fn login_oidc(
         challenge_hash,
     );
 
+    let nonce_token = uuid::Uuid::new_v4().to_string();
+    let nonce_cookie = Cookie::build(("oidc_nonce", nonce_token.clone()))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .build();
+
     let state_cookie = Cookie::build(("oidc_state", state_token.clone()))
         .path(cookie_path)
         .http_only(true)
@@ -1676,10 +1982,11 @@ async fn login_oidc(
         .append_pair("response_type", "code")
         .append_pair("scope", &config.scopes)
         .append_pair("state", &state_token)
+        .append_pair("nonce", &nonce_token)
         .append_pair("code_challenge", &code_challenge)
         .append_pair("code_challenge_method", "S256");
 
-    let mut updated_jar = jar.add(state_cookie).add(verifier_cookie);
+    let mut updated_jar = jar.add(state_cookie).add(nonce_cookie).add(verifier_cookie);
     if query.link.as_deref() == Some("1")
         && let Some(uid) = get_session_user_id(&updated_jar).await
     {
@@ -1691,8 +1998,10 @@ async fn login_oidc(
             .build();
         updated_jar = updated_jar.add(link_cookie);
     }
-    if query.mobile.as_deref() == Some("1") {
-        let mobile_cookie = Cookie::build(("rr_mobile_auth", "1"))
+    if is_mobile_flag(query.mobile.as_deref()) {
+        let mobile_val =
+            validate_mobile_state(query.mobile_state.as_deref()).unwrap_or_else(|| "1".to_string());
+        let mobile_cookie = Cookie::build(("rr_mobile_auth", mobile_val))
             .path(cookie_path)
             .http_only(true)
             .secure(is_cookie_secure())
@@ -1790,10 +2099,16 @@ fn resolve_startup_admin_credentials(
         let password_hash = match admin_password_hash_env.filter(|s| !s.trim().is_empty()) {
             Some(hash) => hash,
             None => {
+                let random_pw = if cfg!(test) {
+                    "test-admin-password-1234".to_string()
+                } else {
+                    uuid::Uuid::new_v4().simple().to_string()[..24].to_string()
+                };
                 warn!(
-                    "ADMIN_PASSWORD_HASH is not set. Creating a default temporary password 'admin'. Please set this in production!"
+                    "ADMIN_PASSWORD_HASH is not set. Generated a random 24-character temporary admin password (set ADMIN_PASSWORD_HASH in production!)."
                 );
-                bcrypt::hash("admin", bcrypt::DEFAULT_COST).unwrap()
+                let cost = if cfg!(test) { 4 } else { bcrypt::DEFAULT_COST };
+                bcrypt::hash(&random_pw, cost).unwrap()
             }
         };
         Ok((email, password_hash))
@@ -2075,7 +2390,7 @@ async fn login_oidc_callback(
         }
     };
 
-    if user_info.email_verified == Some(false) {
+    if user_info.email_verified != Some(true) {
         warn!("OIDC email is not verified: {:?}", user_info.email);
         return (
             jar,
@@ -2326,27 +2641,55 @@ pub(crate) async fn logout_oidc_backchannel(
         return backchannel_error_response("Malformed logout_token JWT");
     }
 
-    let payload_bytes =
-        match base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, parts[1])
-            .or_else(|_| {
-                base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE, parts[1])
-            }) {
-            Ok(b) => b,
-            Err(_) => {
-                warn!("Failed to base64url-decode OIDC logout_token payload");
-                return backchannel_error_response("Invalid logout_token payload encoding");
+    // Verify JWT signature against IdP JWKS (rejects alg: none, invalid sig, wrong iss/aud/exp)
+    let Some(ref issuer_url) = config.issuer_url else {
+        warn!("OIDC back-channel logout rejected: issuer_url not configured for JWKS verification");
+        return backchannel_error_response(
+            "OIDC issuer_url is required for logout_token verification",
+        );
+    };
+    let doc = match fetch_oidc_discovery(issuer_url).await {
+        Ok(d) => d,
+        Err(e) => {
+            warn!("OIDC back-channel logout discovery failed: {e}");
+            return backchannel_error_response("Failed to fetch OIDC discovery document");
+        }
+    };
+    let Some(ref jwks_uri) = doc.jwks_uri else {
+        warn!("OIDC back-channel logout rejected: discovery missing jwks_uri");
+        return backchannel_error_response("OIDC provider discovery missing jwks_uri");
+    };
+    let jwks = match fetch_oidc_jwks(jwks_uri).await {
+        Ok(k) => k,
+        Err(e) => {
+            warn!("OIDC back-channel logout JWKS fetch failed: {e}");
+            return backchannel_error_response("Failed to fetch OIDC JWKS");
+        }
+    };
+    let claims: OidcLogoutTokenClaims =
+        match verify_jwt_with_jwks(&token, &jwks, Some(issuer_url), &config.client_id) {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("OIDC logout_token JWT verification failed: {e}");
+                return backchannel_error_response("Invalid logout_token signature or claims");
             }
         };
 
-    let claims: OidcLogoutTokenClaims = match serde_json::from_slice(&payload_bytes) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("Failed to parse OIDC logout_token JSON claims: {:?}", e);
-            return backchannel_error_response("Invalid logout_token claims JSON");
-        }
-    };
-
     // OIDC Back-Channel Logout 1.0 Section 2.6 validations:
+    // 0. Require jti and reject replays.
+    let Some(jti) = claims
+        .jti
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return backchannel_error_response("logout_token missing required jti claim");
+    };
+    if !record_logout_jti(jti) {
+        warn!("OIDC logout_token rejected: replayed jti '{jti}'");
+        return backchannel_error_response("logout_token jti already processed");
+    }
+
     // 1. Verify that the Logout Token doesn't contain a nonce Claim.
     if claims.nonce.is_some() {
         warn!("OIDC logout_token rejected: contains prohibited nonce claim");
@@ -2474,14 +2817,19 @@ async fn main() {
     let _ = std::fs::create_dir_all("data/uploads");
     let _ = std::fs::create_dir_all("frontend/dist");
 
-    // Generate a random key for signed cookies if not provided
-    // In production, SESSION_SECRET should be set so sessions persist across restarts
+    // Derive 64-byte cookie Key via domain-separated SHA-512 KDF.
+    // Fail startup if SESSION_SECRET is set and shorter than 32 bytes.
     let key = if let Ok(secret) = std::env::var("SESSION_SECRET") {
-        let mut key_bytes = [0u8; 64];
         let secret_bytes = secret.as_bytes();
-        let len = std::cmp::min(secret_bytes.len(), 64);
-        key_bytes[..len].copy_from_slice(&secret_bytes[..len]);
-        Key::from(&key_bytes)
+        if !cfg!(test) && secret_bytes.len() < 32 {
+            panic!("SESSION_SECRET must be at least 32 bytes long");
+        }
+        use sha2::Sha512;
+        let mut hasher = Sha512::new();
+        hasher.update(b"rustrecipes-cookie-key-v1:");
+        hasher.update(secret_bytes);
+        let digest = hasher.finalize();
+        Key::from(&digest)
     } else {
         warn!(
             "SESSION_SECRET not set. Using a random key for signed cookies. Sessions will be invalidated on server restart."
@@ -2733,7 +3081,7 @@ async fn main() {
             post(logout_oidc_backchannel),
         )
         .route("/register", get(register_form).post(register_submit))
-        .route("/logout", get(logout).post(logout))
+        .route("/logout", post(logout))
         .route("/export", get(export_data_page))
         .route("/spa", get(redirect_to_app))
         .route("/spa/", get(redirect_to_app))
@@ -2790,7 +3138,12 @@ async fn main() {
     let addr = SocketAddr::from(([0, 0, 0, 0], 3000));
     info!("Server starting at http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .unwrap();
 }
 
 async fn redirect_to_app(State(state): State<AppState>) -> impl IntoResponse {
@@ -2891,12 +3244,28 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
         "Referrer-Policy",
         axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
-    headers.insert(
-        "Content-Security-Policy",
-        axum::http::HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
-        ),
-    );
+    let is_uploads = path.contains("/uploads/") || path.contains("/data/uploads/");
+    let is_docs = path.ends_with("/api/docs");
+    if is_uploads {
+        headers.insert(
+            "Content-Security-Policy",
+            axum::http::HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+    } else if is_docs {
+        headers.insert(
+            "Content-Security-Policy",
+            axum::http::HeaderValue::from_static(
+                "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+            ),
+        );
+    } else {
+        headers.insert(
+            "Content-Security-Policy",
+            axum::http::HeaderValue::from_static(
+                "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://maxcdn.bootstrapcdn.com https://cdn.jsdelivr.net; script-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+            ),
+        );
+    }
     headers.insert(
         "Strict-Transport-Security",
         axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
@@ -2925,28 +3294,31 @@ async fn add_security_headers(req: Request, next: Next) -> Response {
 
 async fn csrf_header_check(req: Request, next: Next) -> Result<Response, StatusCode> {
     let path = req.uri().path();
-    if path.ends_with("/logout/oidc/backchannel")
+    let has_bearer = req
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Bearer ") || v.starts_with("bearer "));
+
+    if has_bearer
+        || path.ends_with("/logout/oidc/backchannel")
         || path.ends_with("/oidc/backchannel-logout")
         || path.ends_with("/login/oidc/backchannel-logout")
         || path.ends_with("/auth/oidc/backchannel-logout")
         || path.ends_with("/oauth/register")
         || path.ends_with("/oauth/token")
         || path.ends_with("/oauth/revoke")
-        || (path.ends_with("/mcp")
-            && req
-                .headers()
-                .get(axum::http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .map(|v| v.starts_with("Bearer "))
-                .unwrap_or(false))
     {
         return Ok(next.run(req).await);
     }
 
-    if req.method() == axum::http::Method::POST
-        || req.method() == axum::http::Method::PUT
-        || req.method() == axum::http::Method::DELETE
-    {
+    if matches!(
+        req.method(),
+        &axum::http::Method::POST
+            | &axum::http::Method::PUT
+            | &axum::http::Method::DELETE
+            | &axum::http::Method::PATCH
+    ) {
         let headers = req.headers();
         let origin = headers
             .get(axum::http::header::ORIGIN)
@@ -2955,35 +3327,49 @@ async fn csrf_header_check(req: Request, next: Next) -> Result<Response, StatusC
             .get(axum::http::header::REFERER)
             .and_then(|v| v.to_str().ok());
         let host = headers
-            .get(axum::http::header::HOST)
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(axum::http::header::HOST))
             .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(',').next().unwrap_or(s).trim())
             .unwrap_or("");
+        let has_session_cookie = headers
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|s| s.contains("admin_session="));
 
-        let mut matched = false;
-
-        let is_allowed = |val: &str| {
-            (!host.is_empty() && val.contains(host))
-                || val.contains("localhost")
-                || val.contains("127.0.0.1")
-                || val.contains("[::1]")
+        let matches_host = |val: &str| -> bool {
+            if host.is_empty() {
+                return false;
+            }
+            let Ok(parsed) = url::Url::parse(val) else {
+                return false;
+            };
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return false;
+            }
+            let Some(parsed_host) = parsed.host_str() else {
+                return false;
+            };
+            let parsed_host_port = match parsed.port() {
+                Some(p) => format!("{parsed_host}:{p}"),
+                None => parsed_host.to_string(),
+            };
+            parsed_host_port.eq_ignore_ascii_case(host) || parsed_host.eq_ignore_ascii_case(host)
         };
 
-        if let Some(o) = origin {
-            if is_allowed(o) {
-                matched = true;
-            }
+        let matched = if let Some(o) = origin {
+            matches_host(o)
         } else if let Some(r) = referer {
-            if is_allowed(r) {
-                matched = true;
-            }
+            matches_host(r)
         } else {
-            // For simple clients or APIs without headers (like standard token actions) we let it proceed
-            matched = true;
-        }
+            // Reject cookie-authenticated mutating requests missing both Origin and Referer.
+            !has_session_cookie
+        };
 
         if !matched {
             warn!(
-                "Blocked potential CSRF request. Origin ({:?}) and Referer ({:?}) did not match allowed host domains (Host header: {:?}).",
+                "Blocked potential CSRF request. Origin ({:?}) and Referer ({:?}) did not match Host header ({:?}).",
                 origin, referer, host
             );
             return Err(StatusCode::FORBIDDEN);
@@ -3081,7 +3467,7 @@ mod oauth_tests {
                 post(logout_oidc_backchannel),
             )
             .route("/register", get(register_form).post(register_submit))
-            .route("/logout", get(logout).post(logout))
+            .route("/logout", post(logout))
             .route("/export", get(export_data_page))
             .route("/spa", get(redirect_to_app))
             .route("/spa/", get(redirect_to_app))
@@ -3099,7 +3485,7 @@ mod oauth_tests {
                     &format!("{}/api/v1", base),
                     api::router(state.clone()).with_state(state.clone()),
                 )
-                .route(&format!("{}", base), get(default_index))
+                .route(base, get(default_index))
                 .route(&format!("{}/", base), get(default_index))
                 .route(&format!("{}/meal-plan", base), get(default_index))
                 .route(&format!("{}/meal-plan/", base), get(default_index));
@@ -3181,13 +3567,25 @@ mod oauth_tests {
         assert!(location.contains("state="));
         assert!(location.contains("prompt=select_account"));
 
-        let cookie_header = response
+        let cookies: Vec<String> = response
             .headers()
-            .get("set-cookie")
-            .unwrap()
-            .to_str()
-            .unwrap();
-        assert!(cookie_header.contains("oauth_state="));
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_string)
+            .collect();
+        assert!(
+            cookies.iter().any(|c| c.contains("oauth_state=")),
+            "expected oauth_state cookie, got: {cookies:?}"
+        );
+        assert!(
+            cookies.iter().any(|c| c.contains("oauth_nonce=")),
+            "expected oauth_nonce cookie"
+        );
+        assert!(
+            cookies.iter().any(|c| c.contains("oauth_verifier=")),
+            "expected oauth_verifier cookie"
+        );
     }
 
     #[tokio::test]
@@ -3710,12 +4108,27 @@ mod oauth_tests {
     }
 
     #[tokio::test]
-    async fn test_logout_get() {
+    async fn test_logout_get_rejected_and_post_succeeds() {
         let app = build_test_app(None, None).await;
 
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/logout")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::METHOD_NOT_ALLOWED);
+
         let req = Request::builder()
-            .method("GET")
+            .method("POST")
             .uri("/logout")
+            .header("host", "localhost:3000")
+            .header("origin", "http://localhost:3000")
             .body(Body::empty())
             .unwrap();
 
@@ -4026,7 +4439,8 @@ mod oauth_tests {
             .unwrap();
         assert_eq!(res_bad_bc.status(), StatusCode::BAD_REQUEST);
 
-        // 4. Send valid OIDC back-channel logout token
+        // 4. Unsigned / forged OIDC back-channel logout token must be rejected (400)
+        // because JWKS signature verification is required (H-6).
         let valid_logout_token = build_mock_jwt(&serde_json::json!({
             "iss": "https://id.example.com",
             "sub": "oidc-user-bc-1",
@@ -4050,7 +4464,7 @@ mod oauth_tests {
             )
             .await
             .unwrap();
-        assert_eq!(res_bc.status(), StatusCode::OK);
+        assert_eq!(res_bc.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             res_bc
                 .headers()
@@ -4061,7 +4475,7 @@ mod oauth_tests {
             "no-store"
         );
 
-        // 5. Verify the user's browser session is now invalidated
+        // 5. Session remains active after rejected unsigned logout_token
         let res_me_after = app
             .oneshot(
                 Request::builder()
@@ -4075,6 +4489,32 @@ mod oauth_tests {
             .unwrap();
         let me_after_bytes = res_me_after.into_body().collect().await.unwrap().to_bytes();
         let me_after_json: serde_json::Value = serde_json::from_slice(&me_after_bytes).unwrap();
-        assert!(me_after_json["user"].is_null());
+        assert!(!me_after_json["user"].is_null());
+
+        // 6. JTI replay tracking rejects duplicate jti values
+        let jti_test = format!("jti-test-{}", uuid::Uuid::new_v4());
+        assert!(record_logout_jti(&jti_test));
+        assert!(!record_logout_jti(&jti_test));
+    }
+
+    #[test]
+    fn test_mobile_state_validation_and_mfa_lockout() {
+        assert_eq!(
+            validate_mobile_state(Some("abc-123_XYZ")),
+            Some("abc-123_XYZ".to_string())
+        );
+        assert!(validate_mobile_state(Some("bad state!")).is_none());
+        assert!(validate_mobile_state(Some(&"a".repeat(129))).is_none());
+        assert!(validate_mobile_state(Some("")).is_none());
+
+        let cid = create_mfa_challenge("u1", "local", None, None);
+        assert!(peek_mfa_challenge(&cid).is_some());
+        for _ in 0..4 {
+            record_mfa_challenge_failure(&cid);
+            assert!(peek_mfa_challenge(&cid).is_some());
+        }
+        // 5th failure invalidates challenge
+        record_mfa_challenge_failure(&cid);
+        assert!(peek_mfa_challenge(&cid).is_none());
     }
 }

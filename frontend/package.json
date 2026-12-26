@@ -10,7 +10,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@simplewebauthn/browser": "^14.0.0",
     "@types/papaparse": "^5.5.2",
     "chart.js": "^4.6.1",
     "lucide-react": "^1.63.0",

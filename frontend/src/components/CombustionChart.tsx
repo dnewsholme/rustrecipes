@@ -12,7 +12,7 @@ import {
 } from 'chart.js';
 import { Line } from 'react-chartjs-2';
 import { Activity, Download, RotateCcw, TrendingUp, Upload, Clock, X, FileText, GitCompare } from 'lucide-react';
-import { resolveMediaUrl } from '../api';
+import { resolveUploadUrl } from '../api';
 import type { CookLogEntry } from '../types';
 import { printNativeHtml } from '../utils/nativeBle';
 
@@ -95,6 +95,15 @@ interface CombustionPhaseSummary {
 }
 
 type ZoomPhase = 'all' | 'cook' | 'rest' | 'stall';
+
+function escapeHtml(s: string): string {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -420,9 +429,14 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
     setError(null);
     setZoomPhase('all');
 
-    const fullUrl = resolveMediaUrl(csvUrl);
+    const fullUrl = resolveUploadUrl(csvUrl);
+    if (!fullUrl) {
+      setError('Invalid or untrusted CSV URL');
+      setLoading(false);
+      return;
+    }
 
-    fetch(fullUrl, { credentials: 'include' })
+    fetch(fullUrl, { credentials: 'same-origin' })
       .then((res) => {
         if (!res.ok) throw new Error('Failed to load CSV file');
         return res.text();
@@ -842,8 +856,13 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
 
   const handleLoadPreviousComparison = async () => {
     if (!previousCsvUrl) return;
+    const safeUrl = resolveUploadUrl(previousCsvUrl);
+    if (!safeUrl) {
+      setError('Invalid or untrusted previous cook CSV URL');
+      return;
+    }
     try {
-      const res = await fetch(resolveMediaUrl(previousCsvUrl), { credentials: 'include' });
+      const res = await fetch(safeUrl, { credentials: 'same-origin' });
       if (!res.ok) throw new Error('Failed to load previous cook CSV');
       const text = await res.text();
       const parsed = parseCombustionCsv(text);
@@ -856,11 +875,28 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
   const handleExportReport = () => {
     const chart = chartRef.current;
     if (!chart || typeof chart.toBase64Image !== 'function' || !annotations) return;
-    const imgUrl = chart.toBase64Image('image/png', 1);
+    const rawImgUrl = String(chart.toBase64Image('image/png', 1) || '');
+    const safeImgUrl = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(rawImgUrl) ? rawImgUrl : '';
     const fmtT = (c: number) =>
       tempUnit === 'f' ? `${((c * 9) / 5 + 32).toFixed(1)}°F` : `${c.toFixed(1)}°C`;
     const latest = cookLogs && cookLogs.length > 0 ? cookLogs[0] : null;
-    const reportHtml = `<!doctype html><html><head><title>Cook Report - ${recipeTitle || 'Recipe'}</title>
+    const rawTitle = recipeTitle || 'Cook Report';
+    const safeTitle = escapeHtml(rawTitle);
+    const safeDocTitle = escapeHtml(`Cook Report - ${recipeTitle || 'Recipe'}`);
+    const safeGeneratedAt = escapeHtml(new Date().toLocaleDateString());
+    const safeRating = latest?.rating != null ? escapeHtml(String(latest.rating)) : '';
+    const safeNote = latest?.note ? escapeHtml(latest.note) : '';
+    const safeCookDur = escapeHtml(formatDuration(annotations.cookDurationSec));
+    const safeRestDur = annotations.restDurationSec != null ? escapeHtml(formatDuration(annotations.restDurationSec)) : '';
+    const safePeakCore = escapeHtml(fmtT(annotations.peakCoreC));
+    const safePullCore = annotations.pullCoreC != null ? escapeHtml(fmtT(annotations.pullCoreC)) : '';
+    const safeCarryover =
+      annotations.carryoverC != null
+        ? escapeHtml(
+            `+${(tempUnit === 'f' ? (annotations.carryoverC * 9) / 5 : annotations.carryoverC).toFixed(1)}°${tempUnit.toUpperCase()}`
+          )
+        : '';
+    const reportHtml = `<!doctype html><html><head><meta charset="utf-8"><title>${safeDocTitle}</title>
       <style>
         body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;color:#111827;padding:0 1rem}
         h1{margin:0 0 .25rem} .sub{color:#6b7280;margin-bottom:1.25rem;font-size:.9rem}
@@ -870,26 +906,30 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         img{width:100%;border:1px solid #e5e7eb;border-radius:8px;background:#0f172a}
         @media print{button{display:none}}
       </style></head><body>
-      <h1>${(recipeTitle || 'Cook Report').replace(/</g, '&lt;')}</h1>
-      <div class="sub">Combustion Predictive Thermometer Cook Report · Generated ${new Date().toLocaleDateString()}</div>
+      <h1>${safeTitle}</h1>
+      <div class="sub">Combustion Predictive Thermometer Cook Report · Generated ${safeGeneratedAt}</div>
       <div class="grid">
-        <div class="card"><div class="lbl">Cook Time</div><div class="val">${formatDuration(annotations.cookDurationSec)}</div></div>
-        ${annotations.restDurationSec != null ? `<div class="card"><div class="lbl">Rest Time</div><div class="val">${formatDuration(annotations.restDurationSec)}</div></div>` : ''}
-        <div class="card"><div class="lbl">Peak Core</div><div class="val">${fmtT(annotations.peakCoreC)}</div></div>
-        ${annotations.pullCoreC != null ? `<div class="card"><div class="lbl">Pull Temp</div><div class="val">${fmtT(annotations.pullCoreC)}</div></div>` : ''}
-        ${annotations.carryoverC != null ? `<div class="card"><div class="lbl">Carryover</div><div class="val">+${(tempUnit === 'f' ? (annotations.carryoverC * 9) / 5 : annotations.carryoverC).toFixed(1)}°${tempUnit.toUpperCase()}</div></div>` : ''}
+        <div class="card"><div class="lbl">Cook Time</div><div class="val">${safeCookDur}</div></div>
+        ${safeRestDur ? `<div class="card"><div class="lbl">Rest Time</div><div class="val">${safeRestDur}</div></div>` : ''}
+        <div class="card"><div class="lbl">Peak Core</div><div class="val">${safePeakCore}</div></div>
+        ${safePullCore ? `<div class="card"><div class="lbl">Pull Temp</div><div class="val">${safePullCore}</div></div>` : ''}
+        ${safeCarryover ? `<div class="card"><div class="lbl">Carryover</div><div class="val">${safeCarryover}</div></div>` : ''}
       </div>
-      <img src="${imgUrl}" alt="Combustion Chart" />
-      ${latest ? `<div style="margin-top:1rem;padding:.75rem;border:1px solid #e5e7eb;border-radius:8px"><strong>Latest Cook Log</strong>${latest.rating ? ` · ${latest.rating}/5 ★` : ''}${latest.note ? `<p style="margin:.4rem 0 0">${latest.note.replace(/</g, '&lt;')}</p>` : ''}</div>` : ''}
+      ${safeImgUrl ? `<img src="${safeImgUrl}" alt="Combustion Chart" />` : ''}
+      ${latest ? `<div style="margin-top:1rem;padding:.75rem;border:1px solid #e5e7eb;border-radius:8px"><strong>Latest Cook Log</strong>${safeRating ? ` · ${safeRating}/5 ★` : ''}${safeNote ? `<p style="margin:.4rem 0 0">${safeNote}</p>` : ''}</div>` : ''}
       <div style="margin-top:1.25rem"><button onclick="window.print()" style="padding:.5rem 1rem;cursor:pointer">Print / Save PDF</button></div>
       </body></html>`;
     if (printNativeHtml(reportHtml, `Cook Report - ${recipeTitle || 'Recipe'}`)) {
       return;
     }
-    const win = window.open('', '_blank', 'width=860,height=680');
-    if (!win) return;
-    win.document.write(reportHtml);
-    win.document.close();
+    const blob = new Blob([reportHtml], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const win = window.open(blobUrl, '_blank', 'noopener,noreferrer,width=860,height=680');
+    if (!win) {
+      URL.revokeObjectURL(blobUrl);
+      return;
+    }
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
   };
 
   const handleExportPng = () => {

@@ -20,6 +20,7 @@ import {
   cacheMealPlan,
   cacheRecipesList,
   cacheShoppingList,
+  clearOfflineStorage,
   clearSyncQueue,
   describeSyncAction,
   enqueueSyncAction,
@@ -32,6 +33,7 @@ import {
   isNetworkError,
   removeCachedRecipe,
   removeSyncAction,
+  setCurrentOfflineUserId,
 } from './utils/offlineSync';
 import {
   base64ToFile,
@@ -276,8 +278,17 @@ export const App: React.FC = () => {
     }
   });
   const defaultUnit = prefs.default_unit;
+  const prevUserIdRef = React.useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
+    const nextUserId = auth.user?.id ?? null;
+    if (prevUserIdRef.current !== undefined && prevUserIdRef.current !== nextUserId) {
+      void clearOfflineStorage();
+      setRecentIds([]);
+    }
+    prevUserIdRef.current = nextUserId;
+    setCurrentOfflineUserId(nextUserId);
+
     if (auth.user) {
       api.getUserPreferences()
         .then((loaded) => {
@@ -396,7 +407,7 @@ export const App: React.FC = () => {
       setMealPlanIds(new Set(meals.map((m) => m.recipe_id)));
       const todayIso = new Date().toISOString().slice(0, 10);
       const todaysMeal = meals.find((m: any) => typeof m.date === 'string' && m.date.startsWith(todayIso) && m.recipe_id);
-      if (todaysMeal) {
+      if (todaysMeal && /^[A-Za-z0-9_-]+$/.test(String(todaysMeal.recipe_id))) {
         const mealTitle = (todaysMeal as any).recipe_title || (todaysMeal as any).title || 'Meal Plan';
         const recentRaw = localStorage.getItem('rr_last_recipe_shortcut');
         const shortcuts: Array<{ id: string; title: string; path: string; kind?: string }> = [
@@ -405,7 +416,14 @@ export const App: React.FC = () => {
         if (recentRaw) {
           try {
             const parsed = JSON.parse(recentRaw);
-            if (parsed?.id && parsed?.title && parsed?.path) shortcuts.push(parsed);
+            if (
+              parsed?.id &&
+              parsed?.title &&
+              typeof parsed?.path === 'string' &&
+              /^\/recipe\/[A-Za-z0-9_-]+$/.test(parsed.path)
+            ) {
+              shortcuts.push(parsed);
+            }
           } catch {}
         }
         syncNativeDynamicShortcuts(shortcuts);
@@ -1209,6 +1227,10 @@ export const App: React.FC = () => {
         onOpenImport={() => setImportModalOpen(true)}
         onLogout={async () => {
           await api.logout();
+          await clearOfflineStorage();
+          setCurrentOfflineUserId(null);
+          setRecentIds([]);
+          setPrefs(DEFAULT_USER_PREFERENCES);
           setAuth({ ...auth, user: null });
           navigateTo('recipes');
         }}

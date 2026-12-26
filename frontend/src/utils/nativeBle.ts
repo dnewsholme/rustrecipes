@@ -622,19 +622,18 @@ export function promptNativeBiometricLogin(): Promise<{
     return Promise.resolve({ success: false, message: 'Biometric sign-in is unavailable in this app version.' });
   }
   return new Promise((resolve) => {
-    const prev = window.__rrNativeBleEvent;
-    window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
-      if (ev.type === 'biometricLoginResult') {
-        window.__rrNativeBleEvent = prev;
-        resolve({ success: ev.success, message: ev.message, token: ev.token });
-        return;
-      }
-      prev?.(ev);
-    };
+    let settled = false;
+    const unsubscribe = subscribeNativeBridgeEvent((ev: NativeBleEvent) => {
+      if (settled || ev.type !== 'biometricLoginResult') return;
+      settled = true;
+      unsubscribe();
+      resolve({ success: ev.success, message: ev.message, token: ev.token });
+    });
     try {
       bridge.promptBiometricLogin?.();
     } catch {
-      window.__rrNativeBleEvent = prev;
+      settled = true;
+      unsubscribe();
       resolve({ success: false, message: 'Failed to launch biometric prompt.' });
     }
   });
@@ -830,7 +829,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
   let deviceName = 'Combustion Probe';
   let connecting = false;
 
-  window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
+  const unsubscribe = subscribeNativeBridgeEvent((ev: NativeBleEvent) => {
     if (stopped) return;
     if (ev.type === 'error') {
       opts.onError(ev.message);
@@ -920,7 +919,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     if (ev.type === 'diag') {
       opts.onDiag?.(ev.level, ev.op, ev.detail);
     }
-  };
+  });
 
   opts.onStatus(
     opts.passiveOnly
@@ -931,14 +930,12 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
 
   return () => {
     stopped = true;
+    unsubscribe();
     try {
       bridge.stopScan();
       bridge.disconnect();
     } catch {
       // Ignore cleanup errors
-    }
-    if (window.__rrNativeBleEvent) {
-      delete window.__rrNativeBleEvent;
     }
   };
 }
@@ -966,7 +963,7 @@ export function startNativeMeatNetScan(opts: {
   bridge.ensurePermissions();
   let stopped = false;
 
-  window.__rrNativeBleEvent = (ev: NativeBleEvent) => {
+  const unsubscribe = subscribeNativeBridgeEvent((ev: NativeBleEvent) => {
     if (stopped) return;
     if (ev.type === 'error') {
       opts.onError(ev.message);
@@ -982,20 +979,18 @@ export function startNativeMeatNetScan(opts: {
         payload: base64ToDataView(mfgB64),
       });
     }
-  };
+  });
 
   bridge.startScan(undefined);
 
   return {
     stop: () => {
       stopped = true;
+      unsubscribe();
       try {
         bridge.stopScan();
       } catch {
         // Ignore
-      }
-      if (window.__rrNativeBleEvent) {
-        delete window.__rrNativeBleEvent;
       }
     },
   };

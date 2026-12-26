@@ -129,8 +129,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Skip uncached API endpoints and always let the browser fetch manifest.json fresh
-  if (url.pathname.includes('/api/') || url.pathname.endsWith('/manifest.json')) {
+  // Never cache non-SPA server-rendered HTML or auth/admin/api/oauth endpoints
+  if (
+    url.pathname.includes('/api/') ||
+    url.pathname.includes('/admin') ||
+    url.pathname.includes('/login') ||
+    url.pathname.includes('/oauth') ||
+    url.pathname.endsWith('/manifest.json')
+  ) {
     return;
   }
 

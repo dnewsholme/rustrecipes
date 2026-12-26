@@ -23,7 +23,7 @@ import {
   History,
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
-import { api, resolveMediaUrl } from '../api';
+import { api, resolveMediaUrl, resolveUploadUrl, sanitizeExternalUrl } from '../api';
 import {
   cacheRecipeDetail,
   enqueueSyncAction,
@@ -244,10 +244,12 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       setRecipe(data);
       cacheRecipeDetail(data);
       try {
-        const recent = { id: 'recent_recipe', title: data.title, path: `/recipe/${data.id}`, kind: 'recipe' };
-        localStorage.setItem('rr_last_recipe_shortcut', JSON.stringify(recent));
-        const items: Array<{ id: string; title: string; path: string; kind?: string }> = [recent];
-        syncNativeDynamicShortcuts(items);
+        if (/^[A-Za-z0-9_-]+$/.test(String(data.id))) {
+          const recent = { id: 'recent_recipe', title: data.title, path: `/recipe/${data.id}`, kind: 'recipe' };
+          localStorage.setItem('rr_last_recipe_shortcut', JSON.stringify(recent));
+          const items: Array<{ id: string; title: string; path: string; kind?: string }> = [recent];
+          syncNativeDynamicShortcuts(items);
+        }
       } catch {}
 
       if (data.leaven_type && data.leaven_amount !== null && data.leaven_amount !== undefined) {
@@ -416,18 +418,22 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
       if (match[1]) {
         // Link: [label](url)
         const label = match[2];
-        const href = match[3];
-        nodes.push(
-          <a
-            key={`${prefix}-link-${idx}`}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: 'var(--accent)', textDecoration: 'underline' }}
-          >
-            {label}
-          </a>
-        );
+        const safeHref = sanitizeExternalUrl(match[3]);
+        if (safeHref) {
+          nodes.push(
+            <a
+              key={`${prefix}-link-${idx}`}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: 'var(--accent)', textDecoration: 'underline' }}
+            >
+              {label}
+            </a>
+          );
+        } else {
+          nodes.push(<span key={`${prefix}-link-txt-${idx}`}>{label}</span>);
+        }
       } else if (match[4]) {
         // Bold: **bold** or __bold__
         const boldText = match[5] || match[6];
@@ -1359,17 +1365,21 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 {Math.round(recipe.overall_hydration * 100)}% Hydration
               </span>
             )}
-            {recipe.source_url && (
-              <a
-                href={recipe.source_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: 'var(--accent)', textDecoration: 'none' }}
-              >
-                <span>Source</span>
-                <ExternalLink size={14} />
-              </a>
-            )}
+            {(() => {
+              const safeSourceUrl = sanitizeExternalUrl(recipe.source_url);
+              if (!safeSourceUrl) return null;
+              return (
+                <a
+                  href={safeSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: 'var(--accent)', textDecoration: 'none' }}
+                >
+                  <span>Source</span>
+                  <ExternalLink size={14} />
+                </a>
+              );
+            })()}
             {youtubeId && (
               <button
                 id="recipe-video-badge"
@@ -1906,18 +1916,29 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               </div>
               <h2 style={{ fontSize: '1.25rem', fontWeight: 700 }}>Recipe Video</h2>
             </div>
-            {(recipe.video_url || (recipe.source_url && (recipe.source_url.includes('youtube') || recipe.source_url.includes('youtu.be')))) && (
-              <a
-                href={recipe.video_url || recipe.source_url || `https://www.youtube.com/watch?v=${youtubeId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-secondary btn-sm"
-                style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-              >
-                <ExternalLink size={14} />
-                <span>Open in YouTube</span>
-              </a>
-            )}
+            {(() => {
+              const candidateVideoUrl =
+                recipe.video_url ||
+                (recipe.source_url && (recipe.source_url.includes('youtube') || recipe.source_url.includes('youtu.be'))
+                  ? recipe.source_url
+                  : youtubeId
+                    ? `https://www.youtube.com/watch?v=${youtubeId}`
+                    : null);
+              const safeVideoUrl = sanitizeExternalUrl(candidateVideoUrl);
+              if (!safeVideoUrl) return null;
+              return (
+                <a
+                  href={safeVideoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary btn-sm"
+                  style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                >
+                  <ExternalLink size={14} />
+                  <span>Open in YouTube</span>
+                </a>
+              );
+            })()}
           </div>
           <div
             style={{
@@ -2169,14 +2190,20 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                               >
                                 {expandedCookChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
                               </button>
-                              <a
-                                href={resolveMediaUrl(entry.combustion_csv)}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ color: 'var(--accent)', fontSize: '0.75rem' }}
-                              >
-                                CSV
-                              </a>
+                              {(() => {
+                                const safeCsvUrl = resolveUploadUrl(entry.combustion_csv);
+                                if (!safeCsvUrl) return null;
+                                return (
+                                  <a
+                                    href={safeCsvUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{ color: 'var(--accent)', fontSize: '0.75rem' }}
+                                  >
+                                    CSV
+                                  </a>
+                                );
+                              })()}
                             </>
                           )}
                         </div>

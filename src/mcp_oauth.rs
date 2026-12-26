@@ -27,15 +27,37 @@ pub const OAUTH_ACCESS_TTL_SECS: i64 = 3600; // 1 hour
 pub const OAUTH_REFRESH_TTL_SECS: i64 = 30 * 24 * 3600; // 30 days
 pub const OAUTH_CODE_TTL_SECS: i64 = 600; // 10 minutes
 pub const OAUTH_NEXT_COOKIE: &str = "oauth_next";
+pub const OAUTH_CSRF_COOKIE: &str = "oauth_csrf";
 pub const SUPPORTED_SCOPES: [&str; 2] = ["mcp", "recipes"];
 
+pub(crate) fn is_safe_host_header(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
 fn request_origin(headers: &HeaderMap) -> String {
+    if !cfg!(test) {
+        for env_key in ["PUBLIC_ORIGIN", "WEBAUTHN_RP_ORIGIN"] {
+            if let Ok(val) = std::env::var(env_key)
+                && let Ok(parsed) = url::Url::parse(val.trim())
+                && matches!(parsed.scheme(), "http" | "https")
+                && let Some(host) = parsed.host_str()
+            {
+                let port_part = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+                return format!("{}://{}{}", parsed.scheme(), host, port_part);
+            }
+        }
+    }
+
     let host = headers
         .get("x-forwarded-host")
         .or_else(|| headers.get(header::HOST))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').next().unwrap_or(s).trim())
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_safe_host_header(s))
         .unwrap_or("localhost:3000");
 
     let proto = headers
@@ -182,6 +204,17 @@ pub struct RegisterClientRequest {
 
 /// `POST /oauth/register` (RFC 7591 Dynamic Client Registration)
 pub async fn register_client(body: Bytes) -> Response {
+    let dcr_enabled = std::env::var("OAUTH_DCR_ENABLED")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+        .unwrap_or(true);
+    if !dcr_enabled {
+        return oauth_error(
+            StatusCode::FORBIDDEN,
+            "access_denied",
+            "Dynamic client registration is disabled",
+        );
+    }
+
     let payload: RegisterClientRequest = match serde_json::from_slice(&body) {
         Ok(p) => p,
         Err(e) => {
@@ -355,6 +388,7 @@ fn validate_authorize_params(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn consent_html(
     action_url: &str,
     client: &storage::OAuthClient,
@@ -363,6 +397,7 @@ fn consent_html(
     code_challenge: &str,
     scope: &str,
     state: &str,
+    csrf_token: &str,
 ) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -397,6 +432,7 @@ fn consent_html(
       <div><span class="label">Client ID:</span> {client_id}</div>
     </div>
     <form method="POST" action="{action_url}">
+      <input type="hidden" name="csrf_token" value="{csrf_attr}">
       <input type="hidden" name="client_id" value="{client_id_attr}">
       <input type="hidden" name="redirect_uri" value="{redirect_uri_attr}">
       <input type="hidden" name="code_challenge" value="{challenge_attr}">
@@ -421,6 +457,7 @@ fn consent_html(
         challenge_attr = html_escape::encode_double_quoted_attribute(code_challenge),
         scope_attr = html_escape::encode_double_quoted_attribute(scope),
         state_attr = html_escape::encode_double_quoted_attribute(state),
+        csrf_attr = html_escape::encode_double_quoted_attribute(csrf_token),
     )
 }
 
@@ -455,7 +492,17 @@ pub async fn authorize_get(
     let user_email = storage::find_user_by_id(&user_id)
         .map(|u| u.email)
         .unwrap_or(user_id);
-    let action_url = format!("{}/oauth/authorize", state.app_base.trim_end_matches('/'));
+    let base = state.app_base.trim_end_matches('/');
+    let cookie_path = if base.is_empty() { "/" } else { base };
+    let csrf_token = uuid::Uuid::new_v4().to_string();
+    let csrf_cookie = Cookie::build((OAUTH_CSRF_COOKIE, csrf_token.clone()))
+        .path(cookie_path)
+        .http_only(true)
+        .secure(crate::is_cookie_secure())
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::minutes(10))
+        .build();
+    let action_url = format!("{base}/oauth/authorize");
     let html = consent_html(
         &action_url,
         &client,
@@ -464,12 +511,14 @@ pub async fn authorize_get(
         &challenge,
         &scope,
         params.state.as_deref().unwrap_or(""),
+        &csrf_token,
     );
-    Html(html).into_response()
+    (jar.add(csrf_cookie), Html(html)).into_response()
 }
 
 #[derive(Deserialize)]
 pub struct AuthorizeDecisionForm {
+    csrf_token: Option<String>,
     client_id: Option<String>,
     redirect_uri: Option<String>,
     code_challenge: Option<String>,
@@ -490,6 +539,30 @@ pub async fn authorize_post(
         return Redirect::to(&login_url).into_response();
     };
 
+    let base = state.app_base.trim_end_matches('/');
+    let cookie_path = if base.is_empty() { "/" } else { base };
+    let stored_csrf = jar.get(OAUTH_CSRF_COOKIE).map(|c| c.value().to_string());
+    let jar = jar.remove(
+        Cookie::build((OAUTH_CSRF_COOKIE, ""))
+            .path(cookie_path)
+            .max_age(time::Duration::seconds(0))
+            .build(),
+    );
+    let provided_csrf = form.csrf_token.as_deref().unwrap_or("");
+    if stored_csrf.as_deref().is_none_or(|expected| {
+        expected.is_empty() || !storage::ct_eq(expected.as_bytes(), provided_csrf.as_bytes())
+    }) {
+        return (
+            jar,
+            oauth_error(
+                StatusCode::FORBIDDEN,
+                "invalid_request",
+                "Invalid or missing CSRF token",
+            ),
+        )
+            .into_response();
+    }
+
     let params = AuthorizeParams {
         response_type: Some("code".to_string()),
         client_id: form.client_id,
@@ -501,7 +574,7 @@ pub async fn authorize_post(
     };
     let (client, redirect_uri, challenge, scope) = match validate_authorize_params(&params) {
         Ok(v) => v,
-        Err(resp) => return resp,
+        Err(resp) => return (jar, resp).into_response(),
     };
 
     let oauth_state = form.state.unwrap_or_default();
@@ -510,7 +583,7 @@ pub async fn authorize_post(
         if !oauth_state.is_empty() {
             pairs.push(("state", &oauth_state));
         }
-        return redirect_with_params(&redirect_uri, &pairs);
+        return (jar, redirect_with_params(&redirect_uri, &pairs)).into_response();
     }
 
     match storage::create_oauth_auth_code(
@@ -531,14 +604,18 @@ pub async fn authorize_post(
             if !oauth_state.is_empty() {
                 pairs.push(("state", &oauth_state));
             }
-            redirect_with_params(&redirect_uri, &pairs)
+            (jar, redirect_with_params(&redirect_uri, &pairs)).into_response()
         }
         Err(e) => {
             tracing::error!("Failed to create OAuth auth code: {e}");
-            redirect_with_params(
-                &redirect_uri,
-                &[("error", "server_error"), ("state", &oauth_state)],
+            (
+                jar,
+                redirect_with_params(
+                    &redirect_uri,
+                    &[("error", "server_error"), ("state", &oauth_state)],
+                ),
             )
+                .into_response()
         }
     }
 }
@@ -656,9 +733,19 @@ pub async fn token(headers: HeaderMap, body: Bytes) -> Response {
                     "Authorization code was not issued to this client",
                 );
             }
-            if let Some(ref ru) = req.redirect_uri
-                && ru.trim() != code_rec.redirect_uri
-            {
+            let Some(ru) = req
+                .redirect_uri
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return oauth_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "Missing redirect_uri",
+                );
+            };
+            if ru != code_rec.redirect_uri {
                 return oauth_error(
                     StatusCode::BAD_REQUEST,
                     "invalid_grant",
@@ -875,8 +962,10 @@ mod tests {
     async fn test_oauth_discovery_dcr_pkce_refresh_revoke_and_mcp() {
         let state = test_state();
         let user = storage::find_user_by_email("oauth@example.com").unwrap();
-        let cookie_jar = PrivateCookieJar::new(state.key.clone())
-            .add(Cookie::new("admin_session", user.id.clone()));
+        let sess_tok = format!("sess_{}", uuid::Uuid::new_v4());
+        storage::create_user_session(&sess_tok, &user.id, "local", "", "");
+        let cookie_jar =
+            PrivateCookieJar::new(state.key.clone()).add(Cookie::new("admin_session", sess_tok));
         let cookie_header = cookie_jar
             .into_response()
             .headers()
@@ -1015,13 +1104,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(consent.status(), StatusCode::OK);
+        let csrf_cookie = consent
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with("oauth_csrf="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
         let html_bytes = consent.into_body().collect().await.unwrap().to_bytes();
         let html = String::from_utf8(html_bytes.to_vec()).unwrap();
         assert!(html.contains("Gemini"));
         assert!(!html.contains("<script"));
+        let csrf_token = html
+            .split(r#"name="csrf_token" value=""#)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string();
 
-        // 6. POST /oauth/authorize approve issues code
+        // 6. POST /oauth/authorize approve issues code (requires matching CSRF token)
         let approve_body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf_token", &csrf_token)
             .append_pair("client_id", &client_id)
             .append_pair("redirect_uri", "https://oauth.example.com/callback")
             .append_pair("code_challenge", &challenge)
@@ -1036,7 +1145,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/oauth/authorize")
-                    .header(header::COOKIE, &cookie_header)
+                    .header(header::COOKIE, format!("{cookie_header}; {csrf_cookie}"))
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(approve_body))
                     .unwrap(),

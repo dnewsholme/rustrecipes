@@ -9,17 +9,66 @@ export const OFFLINE_SYNC_QUEUE_KEY = 'rustrecipes_offline_sync_queue_v1';
 export const OFFLINE_SYNC_EVENT = 'rustrecipes-sync-changed';
 const MAX_RETRIES = 3;
 
+let currentOfflineUserId: string | null = null;
+
+export function setCurrentOfflineUserId(userId: string | null): void {
+  currentOfflineUserId = userId || null;
+}
+
+export function getCurrentOfflineUserId(): string | null {
+  return currentOfflineUserId;
+}
+
+/**
+ * Clears user-scoped SW caches and localStorage keys on logout or user switch.
+ */
+export async function clearOfflineStorage(): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const keysToRemove: string[] = [
+        'rustrecipes_offline_shopping_queue',
+        'recent_recipes',
+        'rr_last_recipe_shortcut',
+        'user_prefs_v1',
+      ];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('rustrecipes_offline_')) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of new Set(keysToRemove)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  emitSyncChanged(0);
+
+  try {
+    if (typeof caches !== 'undefined') {
+      await Promise.all([
+        caches.delete('rustrecipes-data-v1'),
+        caches.delete('rustrecipes-shared-csv'),
+      ]);
+    }
+  } catch {
+    // ignore cache errors
+  }
+}
+
 export type OfflineSyncAction =
-  | { id: string; ts: number; retries: number; type: 'recipe_create'; tempId: string; input: RecipeInput }
-  | { id: string; ts: number; retries: number; type: 'recipe_update'; recipeId: string; input: RecipeInput }
-  | { id: string; ts: number; retries: number; type: 'recipe_delete'; recipeId: string }
-  | { id: string; ts: number; retries: number; type: 'recipe_favorite'; recipeId: string }
-  | { id: string; ts: number; retries: number; type: 'recipe_notes'; recipeId: string; notes: string }
-  | { id: string; ts: number; retries: number; type: 'meal_plan_add'; recipeIds: string[] }
-  | { id: string; ts: number; retries: number; type: 'meal_plan_toggle'; recipeId: string }
-  | { id: string; ts: number; retries: number; type: 'meal_plan_assign'; recipeId: string; dayOfWeek: string | null }
-  | { id: string; ts: number; retries: number; type: 'meal_plan_remove'; recipeId: string }
-  | { id: string; ts: number; retries: number; type: 'meal_plan_clear' };
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'recipe_create'; tempId: string; input: RecipeInput }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'recipe_update'; recipeId: string; input: RecipeInput }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'recipe_delete'; recipeId: string }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'recipe_favorite'; recipeId: string }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'recipe_notes'; recipeId: string; notes: string }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'meal_plan_add'; recipeIds: string[] }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'meal_plan_toggle'; recipeId: string }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'meal_plan_assign'; recipeId: string; dayOfWeek: string | null }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'meal_plan_remove'; recipeId: string }
+  | { id: string; ts: number; retries: number; userId?: string | null; type: 'meal_plan_clear' };
 
 export type OfflineSyncActionInput =
   | { type: 'recipe_create'; tempId: string; input: RecipeInput }
@@ -114,11 +163,18 @@ export function isNetworkError(err: unknown): boolean {
   );
 }
 
+function isSnapshotForCurrentUser(snapshotUserId: unknown): boolean {
+  if (!currentOfflineUserId) return true;
+  if (typeof snapshotUserId !== 'string' || !snapshotUserId) return false;
+  return snapshotUserId === currentOfflineUserId;
+}
+
 export function cacheRecipesList(recipes: Recipe[], total?: number): void {
   const payload = {
     recipes,
     total: typeof total === 'number' ? total : recipes.length,
     updatedAt: Date.now(),
+    userId: currentOfflineUserId,
   };
   safeSetItem(OFFLINE_RECIPES_KEY, JSON.stringify(payload));
 }
@@ -129,6 +185,7 @@ export function getCachedRecipesList(): { recipes: Recipe[]; total: number; upda
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.recipes)) return null;
+    if (!isSnapshotForCurrentUser(parsed.userId)) return null;
     return {
       recipes: parsed.recipes as Recipe[],
       total: typeof parsed.total === 'number' ? parsed.total : parsed.recipes.length,
@@ -143,7 +200,7 @@ export function cacheRecipeDetail(recipe: Recipe): void {
   if (!recipe?.id) return;
   safeSetItem(
     `${OFFLINE_RECIPE_DETAIL_PREFIX}${recipe.id}`,
-    JSON.stringify({ recipe, updatedAt: Date.now() })
+    JSON.stringify({ recipe, updatedAt: Date.now(), userId: currentOfflineUserId })
   );
 }
 
@@ -153,7 +210,7 @@ export function getCachedRecipeDetail(id: string): { recipe: Recipe; updatedAt: 
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed?.recipe?.id) {
+      if (parsed?.recipe?.id && isSnapshotForCurrentUser(parsed.userId)) {
         return {
           recipe: parsed.recipe as Recipe,
           updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
@@ -193,7 +250,10 @@ export function upsertCachedRecipe(recipe: Recipe): void {
 }
 
 export function cacheMealPlan(meals: MealPlanItem[]): void {
-  safeSetItem(OFFLINE_MEAL_PLAN_KEY, JSON.stringify({ meals, updatedAt: Date.now() }));
+  safeSetItem(
+    OFFLINE_MEAL_PLAN_KEY,
+    JSON.stringify({ meals, updatedAt: Date.now(), userId: currentOfflineUserId })
+  );
 }
 
 export function getCachedMealPlan(): { meals: MealPlanItem[]; updatedAt: number } | null {
@@ -202,6 +262,7 @@ export function getCachedMealPlan(): { meals: MealPlanItem[]; updatedAt: number 
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.meals)) return null;
+    if (!isSnapshotForCurrentUser(parsed.userId)) return null;
     return {
       meals: parsed.meals as MealPlanItem[],
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
@@ -212,7 +273,10 @@ export function getCachedMealPlan(): { meals: MealPlanItem[]; updatedAt: number 
 }
 
 export function cacheShoppingList(items: ShoppingListItem[]): void {
-  safeSetItem(OFFLINE_SHOPPING_LIST_KEY, JSON.stringify({ items, updatedAt: Date.now() }));
+  safeSetItem(
+    OFFLINE_SHOPPING_LIST_KEY,
+    JSON.stringify({ items, updatedAt: Date.now(), userId: currentOfflineUserId })
+  );
 }
 
 export function getCachedShoppingList(): { items: ShoppingListItem[]; updatedAt: number } | null {
@@ -221,6 +285,7 @@ export function getCachedShoppingList(): { items: ShoppingListItem[]; updatedAt:
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.items)) return null;
+    if (!isSnapshotForCurrentUser(parsed.userId)) return null;
     return {
       items: parsed.items as ShoppingListItem[],
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
@@ -324,6 +389,7 @@ export function enqueueSyncAction(actionInput: OfflineSyncActionInput): OfflineS
     id: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     ts: Date.now(),
     retries: 0,
+    userId: currentOfflineUserId,
   } as OfflineSyncAction;
 
   let queue = getPendingSyncQueue();
@@ -409,6 +475,10 @@ export async function flushOfflineSyncQueue(
 
     for (let i = 0; i < queue.length; i++) {
       const action = queue[i];
+      // Discard queued mutations whose userId does not match the currently logged-in user
+      if (!currentOfflineUserId || !action.userId || action.userId !== currentOfflineUserId) {
+        continue;
+      }
       try {
         await runAction(action, executor, idMap);
         synced += 1;

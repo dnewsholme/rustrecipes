@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowLeft, ExternalLink, Link2, Trash2, Upload } from 'lucide-react';
 import type { Recipe, RecentCookLogEntry } from '../types';
-import { api, resolveMediaUrl } from '../api';
+import { api, resolveUploadUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
 import { showToast } from './Toast';
 import { base64ToFile, consumePendingSharedFile } from '../utils/nativeBle';
@@ -661,16 +661,20 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                         <ExternalLink size={13} /> Recipe
                       </button>
                     )}
-                    {entry.combustion_csv && (
-                      <a
-                        href={resolveMediaUrl(entry.combustion_csv)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-ghost btn-sm"
-                      >
-                        CSV
-                      </a>
-                    )}
+                    {(() => {
+                      const safeCsvUrl = resolveUploadUrl(entry.combustion_csv);
+                      if (!safeCsvUrl) return null;
+                      return (
+                        <a
+                          href={safeCsvUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-ghost btn-sm"
+                        >
+                          CSV
+                        </a>
+                      );
+                    })()}
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"

@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Recipe, RecentCookLogEntry, UserCookStats } from '../types';
-import { api, resolveMediaUrl } from '../api';
+import { api, resolveMediaUrl, resolveUploadUrl } from '../api';
 import { showToast } from './Toast';
 
 const CombustionChart = React.lazy(() =>
@@ -1189,11 +1189,15 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                   <ExternalLink size={13} /> Recipe
                                 </button>
                               )}
-                              {entry.combustion_csv && (
-                                <a href={resolveMediaUrl(entry.combustion_csv)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
-                                  CSV
-                                </a>
-                              )}
+                              {(() => {
+                                const safeCsvUrl = resolveUploadUrl(entry.combustion_csv);
+                                if (!safeCsvUrl) return null;
+                                return (
+                                  <a href={safeCsvUrl} target="_blank" rel="noopener noreferrer" className="btn btn-ghost btn-sm">
+                                    CSV
+                                  </a>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm"

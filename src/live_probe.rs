@@ -10,6 +10,8 @@ use tokio::sync::Notify;
 
 const MAX_READINGS_PER_PROBE: usize = 3600;
 const JOURNAL_FLUSH_INTERVAL_SECS: u64 = 2;
+pub const MAX_PROBES_PER_SCOPE: usize = 10;
+pub const MAX_PROBES_GLOBAL: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveProbeReading {
@@ -37,6 +39,8 @@ pub struct LiveProbeReading {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveProbeSnapshot {
+    #[serde(default)]
+    pub owner_scope: String,
     pub probe_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<String>,
@@ -78,6 +82,8 @@ pub struct LiveProbeStateResponse {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum JournalEntry {
     Meta {
+        #[serde(default)]
+        owner_scope: String,
         probe_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recipe_id: Option<String>,
@@ -108,10 +114,12 @@ impl PersistCursor {
     }
 }
 
+type ProbeKey = (String, String);
+
 struct InnerState {
     seq: u64,
-    probes: HashMap<String, LiveProbeSnapshot>,
-    cursors: HashMap<String, PersistCursor>,
+    probes: HashMap<ProbeKey, LiveProbeSnapshot>,
+    cursors: HashMap<ProbeKey, PersistCursor>,
 }
 
 pub struct LiveProbeHub {
@@ -120,9 +128,18 @@ pub struct LiveProbeHub {
     persist_dir: Option<PathBuf>,
 }
 
-fn journal_filename(probe_id: &str) -> String {
-    let mut safe = String::with_capacity(probe_id.len());
-    for ch in probe_id.chars() {
+fn fnv1a_hash(input: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn sanitize_part(raw: &str) -> String {
+    let mut safe = String::with_capacity(raw.len());
+    for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
             safe.push(ch);
         } else {
@@ -132,22 +149,18 @@ fn journal_filename(probe_id: &str) -> String {
     if safe.is_empty() {
         safe.push_str("default");
     }
-    // Include a short stable hash suffix if sanitization altered the probe ID
-    // so distinct IDs can never collide on disk.
-    if safe != probe_id {
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in probe_id.as_bytes() {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-        format!("{safe}-{h:016x}.ndjson")
-    } else {
-        format!("{safe}.ndjson")
-    }
+    safe
 }
 
-fn journal_path(dir: &Path, probe_id: &str) -> PathBuf {
-    dir.join(journal_filename(probe_id))
+fn journal_filename(owner_scope: &str, probe_id: &str) -> String {
+    let safe_scope = sanitize_part(owner_scope);
+    let safe_probe = sanitize_part(probe_id);
+    let h = fnv1a_hash(&format!("{owner_scope}\0{probe_id}"));
+    format!("{safe_scope}__{safe_probe}-{h:016x}.ndjson")
+}
+
+fn journal_path(dir: &Path, owner_scope: &str, probe_id: &str) -> PathBuf {
+    dir.join(journal_filename(owner_scope, probe_id))
 }
 
 fn append_journal_entries(path: &Path, entries: &[JournalEntry]) {
@@ -179,6 +192,7 @@ fn rewrite_journal_file(path: &Path, snap: &LiveProbeSnapshot) {
     let tmp_path = path.with_extension("ndjson.tmp");
     let mut buf = String::new();
     let meta = JournalEntry::Meta {
+        owner_scope: snap.owner_scope.clone(),
         probe_id: snap.probe_id.clone(),
         recipe_id: snap.recipe_id.clone(),
         started_at_sec: snap.started_at_sec,
@@ -205,18 +219,16 @@ fn rewrite_journal_file(path: &Path, snap: &LiveProbeSnapshot) {
     }
 }
 
-fn remove_journal_file(dir: &Path, probe_id: &str) {
-    if probe_id == "*" || probe_id.trim().is_empty() {
-        if let Ok(rd) = fs::read_dir(dir) {
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("ndjson") {
-                    let _ = fs::remove_file(p);
-                }
-            }
-        }
+fn remove_journal_file(dir: &Path, owner_scope: &str, probe_id: &str) {
+    let _ = fs::remove_file(journal_path(dir, owner_scope, probe_id));
+}
+
+fn normalize_probe_id(probe_id: &str) -> String {
+    let trimmed = probe_id.trim();
+    if trimmed.is_empty() {
+        "default".to_string()
     } else {
-        let _ = fs::remove_file(journal_path(dir, probe_id));
+        trimmed.to_string()
     }
 }
 
@@ -263,6 +275,7 @@ impl LiveProbeHub {
             let Ok(file) = fs::File::open(&path) else {
                 continue;
             };
+            let mut owner_scope = String::new();
             let mut probe_id: Option<String> = None;
             let mut recipe_id: Option<String> = None;
             let mut started_at_sec: u64 = 0;
@@ -275,11 +288,15 @@ impl LiveProbeHub {
                 }
                 match serde_json::from_str::<JournalEntry>(&line) {
                     Ok(JournalEntry::Meta {
+                        owner_scope: os,
                         probe_id: pid,
                         recipe_id: rid,
                         started_at_sec: s,
                         updated_at_sec: u,
                     }) => {
+                        if !os.is_empty() {
+                            owner_scope = os;
+                        }
                         probe_id = Some(pid);
                         if rid.is_some() {
                             recipe_id = rid;
@@ -309,6 +326,10 @@ impl LiveProbeHub {
                 }
             }
 
+            // Skip legacy unscoped journal files to avoid cross-tenant leaks
+            if owner_scope.trim().is_empty() {
+                continue;
+            }
             if readings.len() > MAX_READINGS_PER_PROBE {
                 let overflow = readings.len() - MAX_READINGS_PER_PROBE;
                 readings.drain(0..overflow);
@@ -321,6 +342,7 @@ impl LiveProbeHub {
                 updated_at_sec = Self::now_secs();
             }
             restored.push(LiveProbeSnapshot {
+                owner_scope,
                 probe_id: pid,
                 recipe_id,
                 latest,
@@ -336,12 +358,15 @@ impl LiveProbeHub {
         }
         let mut guard = self.inner.write().expect("live probe lock poisoned");
         for snap in restored {
+            if guard.probes.len() >= MAX_PROBES_GLOBAL {
+                break;
+            }
             guard.seq += 1;
-            let pid = snap.probe_id.clone();
+            let key = (snap.owner_scope.clone(), snap.probe_id.clone());
             let updated = snap.updated_at_sec;
-            guard.probes.insert(pid.clone(), snap);
+            guard.probes.insert(key.clone(), snap);
             guard.cursors.insert(
-                pid,
+                key,
                 PersistCursor {
                     last_flushed_sec: updated,
                     pending_readings: Vec::new(),
@@ -372,13 +397,40 @@ impl LiveProbeHub {
             .unwrap_or(0)
     }
 
-    pub fn push(&self, mut reading: LiveProbeReading) -> u64 {
-        let now = Self::now_secs();
-        if reading.probe_id.trim().is_empty() {
-            reading.probe_id = "default".to_string();
+    fn check_insert_capacity(
+        guard: &InnerState,
+        owner_scope: &str,
+        key: &ProbeKey,
+    ) -> Result<(), String> {
+        if guard.probes.contains_key(key) {
+            return Ok(());
         }
+        if guard.probes.len() >= MAX_PROBES_GLOBAL {
+            return Err("Global live probe session limit reached".to_string());
+        }
+        let scope_count = guard
+            .probes
+            .keys()
+            .filter(|(s, _)| s == owner_scope)
+            .count();
+        if scope_count >= MAX_PROBES_PER_SCOPE {
+            return Err(format!(
+                "Maximum of {MAX_PROBES_PER_SCOPE} active live probes per household reached"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn push(&self, owner_scope: &str, mut reading: LiveProbeReading) -> Result<u64, String> {
+        let now = Self::now_secs();
+        reading.probe_id = normalize_probe_id(&reading.probe_id);
         let pid = reading.probe_id.clone();
+        let scope = owner_scope.to_string();
+        let key = (scope.clone(), pid.clone());
+
         let mut guard = self.inner.write().expect("live probe lock poisoned");
+        Self::check_insert_capacity(&guard, &scope, &key)?;
+
         let seq = guard.seq + 1;
         guard.seq = seq;
 
@@ -395,8 +447,9 @@ impl LiveProbeHub {
             };
             let entry = guard
                 .probes
-                .entry(pid.clone())
+                .entry(key.clone())
                 .or_insert_with(|| LiveProbeSnapshot {
+                    owner_scope: scope.clone(),
                     probe_id: pid.clone(),
                     recipe_id: reading.recipe_id.clone(),
                     latest: reading.clone(),
@@ -432,21 +485,20 @@ impl LiveProbeHub {
         let mut compact_snap: Option<(PathBuf, LiveProbeSnapshot)> = None;
 
         if let Some(dir) = self.persist_dir.as_ref() {
-            let path = journal_path(dir, &pid);
+            let path = journal_path(dir, &scope, &pid);
             let cursor = guard
                 .cursors
-                .entry(pid.clone())
+                .entry(key.clone())
                 .or_insert_with(PersistCursor::new);
             if recipe_changed {
                 cursor.meta_dirty = true;
             }
             if drained {
-                // Rare: only happens once per hour at 1Hz when hitting MAX_READINGS_PER_PROBE.
                 cursor.pending_readings.clear();
                 cursor.meta_dirty = false;
                 cursor.header_written = true;
                 cursor.last_flushed_sec = now;
-                if let Some(snap) = guard.probes.get(&pid).cloned() {
+                if let Some(snap) = guard.probes.get(&key).cloned() {
                     compact_snap = Some((path, snap));
                 }
             } else {
@@ -459,6 +511,7 @@ impl LiveProbeHub {
                     let mut entries = Vec::with_capacity(cursor.pending_readings.len() + 1);
                     if !cursor.header_written || cursor.meta_dirty {
                         entries.push(JournalEntry::Meta {
+                            owner_scope: scope.clone(),
                             probe_id: pid.clone(),
                             recipe_id: recipe_id_snap,
                             started_at_sec,
@@ -486,21 +539,25 @@ impl LiveProbeHub {
             append_journal_entries(&path, &entries);
         }
         self.notify.notify_waiters();
-        seq
+        Ok(seq)
     }
 
     /// Merges a batch of readings (e.g. from Catch Up / Sync Logs) idempotently,
     /// preserving the earliest cook `started_at_sec` and compacting the NDJSON journal once.
-    pub fn push_batch(&self, probe_id: &str, mut batch: Vec<LiveProbeReading>) -> u64 {
+    pub fn push_batch(
+        &self,
+        owner_scope: &str,
+        probe_id: &str,
+        mut batch: Vec<LiveProbeReading>,
+    ) -> Result<u64, String> {
         if batch.is_empty() {
-            return self.inner.read().expect("live probe lock poisoned").seq;
+            return Ok(self.inner.read().expect("live probe lock poisoned").seq);
         }
         let now = Self::now_secs();
-        let pid = if probe_id.trim().is_empty() {
-            "default".to_string()
-        } else {
-            probe_id.to_string()
-        };
+        let pid = normalize_probe_id(probe_id);
+        let scope = owner_scope.to_string();
+        let key = (scope.clone(), pid.clone());
+
         for r in &mut batch {
             if r.probe_id.trim().is_empty() {
                 r.probe_id = pid.clone();
@@ -510,6 +567,8 @@ impl LiveProbeHub {
             }
         }
         let mut guard = self.inner.write().expect("live probe lock poisoned");
+        Self::check_insert_capacity(&guard, &scope, &key)?;
+
         guard.seq += 1;
         let seq = guard.seq;
 
@@ -526,8 +585,9 @@ impl LiveProbeHub {
 
         let entry = guard
             .probes
-            .entry(pid.clone())
+            .entry(key.clone())
             .or_insert_with(|| LiveProbeSnapshot {
+                owner_scope: scope.clone(),
                 probe_id: pid.clone(),
                 recipe_id: batch.iter().find_map(|r| r.recipe_id.clone()),
                 latest: batch[0].clone(),
@@ -574,10 +634,10 @@ impl LiveProbeHub {
         let compact_snap = self
             .persist_dir
             .as_ref()
-            .map(|dir| (journal_path(dir, &pid), entry.clone()));
+            .map(|dir| (journal_path(dir, &scope, &pid), entry.clone()));
         if compact_snap.is_some() {
             guard.cursors.insert(
-                pid.clone(),
+                key,
                 PersistCursor {
                     last_flushed_sec: now,
                     pending_readings: Vec::new(),
@@ -592,23 +652,37 @@ impl LiveProbeHub {
             rewrite_journal_file(&path, &snap);
         }
         self.notify.notify_waiters();
-        seq
+        Ok(seq)
     }
 
-    pub fn clear(&self, probe_id: &str) -> u64 {
+    pub fn clear(&self, owner_scope: &str, probe_id: &str) -> u64 {
         let mut guard = self.inner.write().expect("live probe lock poisoned");
         guard.seq += 1;
         let seq = guard.seq;
+        let removed_ids: Vec<String>;
         if probe_id == "*" || probe_id.trim().is_empty() {
-            guard.probes.clear();
-            guard.cursors.clear();
+            removed_ids = guard
+                .probes
+                .keys()
+                .filter(|(s, _)| s == owner_scope)
+                .map(|(_, id)| id.clone())
+                .collect();
+            guard.probes.retain(|(s, _), _| s != owner_scope);
+            guard.cursors.retain(|(s, _), _| s != owner_scope);
         } else {
-            guard.probes.remove(probe_id);
-            guard.cursors.remove(probe_id);
+            let key = (owner_scope.to_string(), probe_id.to_string());
+            if guard.probes.remove(&key).is_some() {
+                removed_ids = vec![probe_id.to_string()];
+            } else {
+                removed_ids = Vec::new();
+            }
+            guard.cursors.remove(&key);
         }
         drop(guard);
         if let Some(dir) = self.persist_dir.as_deref() {
-            remove_journal_file(dir, probe_id);
+            for pid in removed_ids {
+                remove_journal_file(dir, owner_scope, &pid);
+            }
         }
         self.notify.notify_waiters();
         seq
@@ -619,52 +693,62 @@ impl LiveProbeHub {
     pub fn prune_stale(&self, max_age_secs: u64) -> (usize, Vec<String>) {
         let now = Self::now_secs();
         let mut guard = self.inner.write().expect("live probe lock poisoned");
-        let stale_ids: Vec<String> = guard
+        let stale_keys: Vec<ProbeKey> = guard
             .probes
             .iter()
             .filter(|(_, p)| now.saturating_sub(p.updated_at_sec) >= max_age_secs)
-            .map(|(id, _)| id.clone())
+            .map(|(k, _)| k.clone())
             .collect();
-        if stale_ids.is_empty() {
+        if stale_keys.is_empty() {
             return (0, Vec::new());
         }
-        let mut details = Vec::with_capacity(stale_ids.len());
-        for id in &stale_ids {
-            if let Some(p) = guard.probes.remove(id) {
+        let mut details = Vec::with_capacity(stale_keys.len());
+        for key in &stale_keys {
+            if let Some(p) = guard.probes.remove(key) {
                 let age_hrs = now.saturating_sub(p.updated_at_sec) / 3600;
                 details.push(format!(
-                    "Pruned stale live session '{id}' ({} reading(s), idle ~{age_hrs}h)",
+                    "Pruned stale live session '{}' ({} reading(s), idle ~{age_hrs}h)",
+                    p.probe_id,
                     p.readings.len()
                 ));
             }
-            guard.cursors.remove(id);
+            guard.cursors.remove(key);
         }
         guard.seq += 1;
         drop(guard);
         if let Some(dir) = self.persist_dir.as_deref() {
-            for id in &stale_ids {
-                remove_journal_file(dir, id);
+            for (scope, id) in &stale_keys {
+                remove_journal_file(dir, scope, id);
             }
         }
         self.notify.notify_waiters();
-        (stale_ids.len(), details)
+        (stale_keys.len(), details)
     }
 
-    pub fn snapshot(&self, probe_id: Option<&str>) -> LiveProbeStateResponse {
-        self.snapshot_since(probe_id, None)
+    pub fn snapshot(&self, owner_scope: &str, probe_id: Option<&str>) -> LiveProbeStateResponse {
+        self.snapshot_since(owner_scope, probe_id, None)
     }
 
     pub fn snapshot_since(
         &self,
+        owner_scope: &str,
         probe_id: Option<&str>,
         after_ts: Option<f64>,
     ) -> LiveProbeStateResponse {
         let guard = self.inner.read().expect("live probe lock poisoned");
         let mut probes: Vec<LiveProbeSnapshot> = match probe_id {
-            Some(id) if !id.trim().is_empty() => {
-                guard.probes.get(id).cloned().into_iter().collect()
-            }
-            _ => guard.probes.values().cloned().collect(),
+            Some(id) if !id.trim().is_empty() => guard
+                .probes
+                .get(&(owner_scope.to_string(), id.trim().to_string()))
+                .cloned()
+                .into_iter()
+                .collect(),
+            _ => guard
+                .probes
+                .iter()
+                .filter(|((s, _), _)| s == owner_scope)
+                .map(|(_, v)| v.clone())
+                .collect(),
         };
         for p in &mut probes {
             p.last_updated_at = Some(crate::logs::format_unix_secs_rfc3339(p.updated_at_sec, 0));
@@ -679,14 +763,15 @@ impl LiveProbeHub {
         }
     }
 
-    pub fn take_for_archive(&self, probe_id: &str) -> Option<LiveProbeSnapshot> {
+    pub fn take_for_archive(&self, owner_scope: &str, probe_id: &str) -> Option<LiveProbeSnapshot> {
+        let key = (owner_scope.to_string(), probe_id.to_string());
         let mut guard = self.inner.write().expect("live probe lock poisoned");
-        let snap = guard.probes.remove(probe_id)?;
-        guard.cursors.remove(probe_id);
+        let snap = guard.probes.remove(&key)?;
+        guard.cursors.remove(&key);
         guard.seq += 1;
         drop(guard);
         if let Some(dir) = self.persist_dir.as_deref() {
-            remove_journal_file(dir, probe_id);
+            remove_journal_file(dir, owner_scope, probe_id);
         }
         self.notify.notify_waiters();
         Some(snap)
@@ -694,6 +779,7 @@ impl LiveProbeHub {
 
     pub async fn wait_for_update(
         &self,
+        owner_scope: &str,
         since: u64,
         wait_secs: u64,
         probe_id: Option<&str>,
@@ -707,7 +793,7 @@ impl LiveProbeHub {
                 let _ = tokio::time::timeout(Duration::from_secs(clamped), notified).await;
             }
         }
-        self.snapshot_since(probe_id, after_ts)
+        self.snapshot_since(owner_scope, probe_id, after_ts)
     }
 }
 
@@ -749,51 +835,77 @@ mod tests {
     }
 
     #[test]
-    fn test_hub_push_snapshot_archive_clear() {
+    fn test_hub_push_snapshot_archive_clear_and_isolation() {
         let hub = LiveProbeHub::new_in_memory();
-        let seq1 = hub.push(sample_reading("probe-1", 22.5, 0.0));
+        let seq1 = hub
+            .push("hh_a", sample_reading("probe-1", 22.5, 0.0))
+            .unwrap();
         assert_eq!(seq1, 1);
-        let snap = hub.snapshot(Some("probe-1"));
-        assert_eq!(snap.probes.len(), 1);
-        assert_eq!(snap.probes[0].readings.len(), 1);
+        hub.push("hh_b", sample_reading("probe-1", 99.0, 0.0))
+            .unwrap();
 
-        let csv = readings_to_csv(&snap.probes[0].readings);
+        let snap_a = hub.snapshot("hh_a", Some("probe-1"));
+        assert_eq!(snap_a.probes.len(), 1);
+        assert_eq!(snap_a.probes[0].latest.core_c, 22.5);
+
+        // Clearing "*" in hh_a must NOT clear hh_b
+        hub.clear("hh_a", "*");
+        assert!(hub.snapshot("hh_a", Some("probe-1")).probes.is_empty());
+        assert_eq!(hub.snapshot("hh_b", Some("probe-1")).probes.len(), 1);
+
+        let csv = readings_to_csv(&hub.snapshot("hh_b", Some("probe-1")).probes[0].readings);
         assert!(csv.contains("VirtualCoreTemperature"));
-        assert!(csv.contains("22.50"));
+        assert!(csv.contains("99.00"));
 
-        let archived = hub.take_for_archive("probe-1");
+        assert!(hub.take_for_archive("hh_a", "probe-1").is_none());
+        let archived = hub.take_for_archive("hh_b", "probe-1");
         assert!(archived.is_some());
-        assert!(hub.snapshot(Some("probe-1")).probes.is_empty());
+        assert!(hub.snapshot("hh_b", Some("probe-1")).probes.is_empty());
+    }
 
-        hub.clear("*");
+    #[test]
+    fn test_hub_enforces_per_scope_probe_cap() {
+        let hub = LiveProbeHub::new_in_memory();
+        for i in 0..MAX_PROBES_PER_SCOPE {
+            assert!(
+                hub.push("hh_cap", sample_reading(&format!("p-{i}"), 50.0, 0.0))
+                    .is_ok()
+            );
+        }
+        assert!(
+            hub.push("hh_cap", sample_reading("p-overflow", 50.0, 0.0))
+                .is_err()
+        );
+        // Different scope still has capacity
+        assert!(
+            hub.push("hh_other", sample_reading("p-0", 50.0, 0.0))
+                .is_ok()
+        );
     }
 
     #[test]
     fn test_journal_persists_hydrates_and_cleans_up_on_archive() {
         let dir = std::env::temp_dir().join(format!("rr-live-journal-{}", uuid::Uuid::new_v4()));
         let hub1 = LiveProbeHub::with_persist_dir(dir.clone());
-        hub1.push(sample_reading("probe/weird", 22.5, 1_700_000_000.0));
+        hub1.push("hh_1", sample_reading("probe/weird", 22.5, 1_700_000_000.0))
+            .unwrap();
         let mut second = sample_reading("probe/weird", 24.0, 1_700_000_005.0);
         second.recipe_id = Some("r2".to_string());
-        hub1.push(second);
+        hub1.push("hh_1", second).unwrap();
 
-        // Simulate server restart: new hub loads from disk.
         let hub2 = LiveProbeHub::with_persist_dir(dir.clone());
         hub2.hydrate_from_disk();
-        let snap = hub2.snapshot(Some("probe/weird"));
+        let snap = hub2.snapshot("hh_1", Some("probe/weird"));
         assert_eq!(snap.probes.len(), 1);
         assert_eq!(snap.probes[0].readings.len(), 2);
         assert_eq!(snap.probes[0].recipe_id.as_deref(), Some("r2"));
         assert_eq!(snap.probes[0].latest.core_c, 24.0);
         assert!(snap.probes[0].started_at_sec > 0);
+        assert!(hub2.snapshot("hh_2", Some("probe/weird")).probes.is_empty());
 
-        // Archiving removes the journal file from disk.
-        let archived = hub2.take_for_archive("probe/weird");
+        let archived = hub2.take_for_archive("hh_1", "probe/weird");
         assert!(archived.is_some());
-        assert!(
-            !journal_path(&dir, "probe/weird").exists(),
-            "journal file should be removed after archive"
-        );
+        assert!(!journal_path(&dir, "hh_1", "probe/weird").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -801,22 +913,25 @@ mod tests {
     #[test]
     fn test_push_batch_dedup_earliest_start_and_snapshot_since() {
         let hub = LiveProbeHub::new_in_memory();
-        hub.push(sample_reading("p1", 30.0, 1_700_000_100.0));
+        hub.push("hh_1", sample_reading("p1", 30.0, 1_700_000_100.0))
+            .unwrap();
         hub.push_batch(
+            "hh_1",
             "p1",
             vec![
                 sample_reading("p1", 20.0, 1_700_000_010.0),
                 sample_reading("p1", 25.0, 1_700_000_050.0),
-                sample_reading("p1", 30.5, 1_700_000_100.0), // overwrites duplicate ts
+                sample_reading("p1", 30.5, 1_700_000_100.0),
             ],
-        );
-        let full = hub.snapshot(Some("p1"));
+        )
+        .unwrap();
+        let full = hub.snapshot("hh_1", Some("p1"));
         assert_eq!(full.probes.len(), 1);
         assert_eq!(full.probes[0].readings.len(), 3);
         assert_eq!(full.probes[0].started_at_sec, 1_700_000_010);
         assert_eq!(full.probes[0].latest.core_c, 30.5);
 
-        let delta = hub.snapshot_since(Some("p1"), Some(1_700_000_050.0));
+        let delta = hub.snapshot_since("hh_1", Some("p1"), Some(1_700_000_050.0));
         assert_eq!(delta.probes[0].readings.len(), 1);
         assert_eq!(delta.probes[0].readings[0].core_c, 30.5);
         assert!(delta.probes[0].last_updated_at.is_some());
@@ -826,20 +941,25 @@ mod tests {
     fn test_prune_stale_removes_old_sessions_and_journals() {
         let dir = std::env::temp_dir().join(format!("rr-live-prune-{}", uuid::Uuid::new_v4()));
         let hub = LiveProbeHub::with_persist_dir(dir.clone());
-        hub.push(sample_reading("old-probe", 22.0, 1_700_000_000.0));
-        hub.push(sample_reading("fresh-probe", 25.0, 1_700_000_100.0));
+        hub.push("hh_1", sample_reading("old-probe", 22.0, 1_700_000_000.0))
+            .unwrap();
+        hub.push("hh_1", sample_reading("fresh-probe", 25.0, 1_700_000_100.0))
+            .unwrap();
         {
             let mut guard = hub.inner.write().unwrap();
-            if let Some(p) = guard.probes.get_mut("old-probe") {
+            if let Some(p) = guard
+                .probes
+                .get_mut(&("hh_1".to_string(), "old-probe".to_string()))
+            {
                 p.updated_at_sec = LiveProbeHub::now_secs().saturating_sub(25 * 3600);
             }
         }
         let (removed, details) = hub.prune_stale(24 * 3600);
         assert_eq!(removed, 1);
         assert_eq!(details.len(), 1);
-        assert!(hub.snapshot(Some("old-probe")).probes.is_empty());
-        assert!(!journal_path(&dir, "old-probe").exists());
-        assert_eq!(hub.snapshot(Some("fresh-probe")).probes.len(), 1);
+        assert!(hub.snapshot("hh_1", Some("old-probe")).probes.is_empty());
+        assert!(!journal_path(&dir, "hh_1", "old-probe").exists());
+        assert_eq!(hub.snapshot("hh_1", Some("fresh-probe")).probes.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

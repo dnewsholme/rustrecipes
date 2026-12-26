@@ -12,6 +12,31 @@ interface LoginModalProps {
   onLoginSuccess: (user: any) => void;
 }
 
+const LOGIN_ERROR_MESSAGES: Record<string, string> = {
+  invalid_credentials: 'Invalid email or password.',
+  sso_failed: 'Single sign-on failed. Please try again.',
+  sso_disabled: 'Single sign-on is disabled on this server.',
+  oidc_error: 'OpenID sign-in failed. Please try again.',
+  google_error: 'Google sign-in failed. Please try again.',
+  account_disabled: 'This account has been disabled.',
+  mfa_required: 'Two-factor authentication code required.',
+  mfa_invalid: 'Invalid verification code.',
+  session_expired: 'Your session expired. Please sign in again.',
+  registration_closed: 'New account registration is disabled.',
+  state_mismatch: 'Sign-in state could not be verified. Please try again.',
+};
+
+function sanitizeLoginError(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  return LOGIN_ERROR_MESSAGES[trimmed] || 'Authentication failed. Please try again.';
+}
+
+function isSafeRelativeRedirect(url: string): boolean {
+  return url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\');
+}
+
 export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'login', onClose, onLoginSuccess }) => {
   const [tab, setTab] = useState<'login' | 'register'>(initialTab);
   const [email, setEmail] = useState('');
@@ -25,7 +50,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(() => {
     const err = new URLSearchParams(window.location.search).get('error');
-    return err ? err : null;
+    return sanitizeLoginError(err);
   });
   const [config, setConfig] = useState(auth.config);
   const [hasBiometricLogin] = useState(() => getNativeBiometricState().hasSavedLogin);
@@ -57,7 +82,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ auth, initialTab = 'logi
     const base = getAppBase();
     try {
       const res = await api.verifyMfa(totpCode.trim());
-      if (res.redirect_to) {
+      if (res.redirect_to && isSafeRelativeRedirect(res.redirect_to)) {
         window.location.assign(res.redirect_to);
         return;
       }

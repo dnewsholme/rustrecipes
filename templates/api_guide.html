@@ -45,11 +45,12 @@
             </div>
             <div>
                 <label for="api-token-input" style="display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-secondary);">Bearer API Token (or use Session Cookie)</label>
-                <div style="position: relative;">
-                    <input type="password" id="api-token-input" class="form-control" placeholder="Optional bearer token" style="width: 100%; font-family: monospace; font-size: 0.9rem; padding-right: 2.5rem;">
-                    <button onclick="toggleTokenVisibility()" style="position: absolute; right: 0.5rem; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 0.25rem;" title="Show/Hide Token">
+                <div style="position: relative; display: flex; gap: 0.4rem; align-items: center;">
+                    <input type="password" id="api-token-input" class="form-control" autocomplete="off" placeholder="Optional bearer token (kept in memory only)" style="width: 100%; font-family: monospace; font-size: 0.9rem; padding-right: 2.5rem;">
+                    <button type="button" onclick="toggleTokenVisibility()" style="position: absolute; right: 4.1rem; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 0.25rem;" title="Show/Hide Token">
                         <svg id="eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                     </button>
+                    <button type="button" id="clear-token-btn" onclick="clearApiToken()" class="btn" style="padding: 0.45rem 0.7rem; font-size: 0.8rem; background: var(--surface-hover); border: 1px solid var(--border-color); color: var(--text-secondary); flex-shrink: 0;" title="Clear Token">Clear</button>
                 </div>
             </div>
         </div>
@@ -441,20 +442,41 @@
 </div>
 
 <script>
-    // Local persistence for playground settings
+    const DEFAULT_BASE_URL = '{{ app_base }}/api/v1';
+
+    function isSameOriginUrl(val) {
+        try {
+            const parsed = new URL(val, window.location.origin);
+            return parsed.origin === window.location.origin && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+        } catch {
+            return false;
+        }
+    }
+
+    function clearApiToken() {
+        document.getElementById('api-token-input').value = '';
+        localStorage.removeItem('api_token');
+    }
+
+    // Remove any previously persisted token; keep bearer tokens in memory only
     document.addEventListener('DOMContentLoaded', () => {
+        localStorage.removeItem('api_token');
         const savedUrl = localStorage.getItem('api_base_url');
-        const savedToken = localStorage.getItem('api_token');
-        if (savedUrl) document.getElementById('base-url-input').value = savedUrl;
-        if (savedToken) document.getElementById('api-token-input').value = savedToken;
+        if (savedUrl && isSameOriginUrl(savedUrl)) {
+            document.getElementById('base-url-input').value = savedUrl;
+        } else if (savedUrl) {
+            localStorage.removeItem('api_base_url');
+        }
     });
 
     document.getElementById('base-url-input').addEventListener('change', (e) => {
-        localStorage.setItem('api_base_url', e.target.value);
-    });
-
-    document.getElementById('api-token-input').addEventListener('change', (e) => {
-        localStorage.setItem('api_token', e.target.value);
+        const val = e.target.value.trim();
+        if (val && isSameOriginUrl(val)) {
+            localStorage.setItem('api_base_url', val);
+        } else {
+            e.target.value = DEFAULT_BASE_URL;
+            localStorage.setItem('api_base_url', DEFAULT_BASE_URL);
+        }
     });
 
     function toggleTokenVisibility() {
@@ -524,6 +546,12 @@
         const queryString = params.toString() ? '?' + params.toString() : '';
         const url = `${baseUrl}${path}${queryString}`;
 
+        if (!isSameOriginUrl(url)) {
+            resultArea.style.display = 'block';
+            responsePre.textContent = 'Blocked: Base URL must be same-origin.';
+            return;
+        }
+
         btn.disabled = true;
         const oldText = btn.textContent;
         btn.textContent = 'Calling...';
@@ -540,7 +568,7 @@
             }
 
             const start = performance.now();
-            const res = await fetch(url, { method, headers, body });
+            const res = await fetch(url, { method, headers, body, credentials: 'same-origin' });
             const end = performance.now();
             const status = res.status;
             const statusText = res.statusText;
@@ -555,8 +583,23 @@
 
             const duration = (end - start).toFixed(0);
             const statusColor = status < 300 ? '#27ae60' : (status < 400 ? '#3498db' : '#e74c3c');
-            responsePre.innerHTML = `<div style="color: var(--text-secondary); margin-bottom: 0.5rem; font-family: sans-serif;">Status: <strong style="color: ${statusColor}">${status} ${statusText}</strong> • Latency: ${duration}ms</div>` + 
-                (typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+            const headerDiv = document.createElement('div');
+            headerDiv.style.color = 'var(--text-secondary)';
+            headerDiv.style.marginBottom = '0.5rem';
+            headerDiv.style.fontFamily = 'sans-serif';
+            headerDiv.appendChild(document.createTextNode('Status: '));
+            const statusStrong = document.createElement('strong');
+            statusStrong.style.color = statusColor;
+            statusStrong.textContent = `${status} ${statusText}`;
+            headerDiv.appendChild(statusStrong);
+            headerDiv.appendChild(document.createTextNode(` • Latency: ${duration}ms`));
+
+            const bodyText = document.createTextNode(
+                typeof data === 'string' ? data : JSON.stringify(data, null, 2)
+            );
+            responsePre.textContent = '';
+            responsePre.appendChild(headerDiv);
+            responsePre.appendChild(bodyText);
         } catch (e) {
             responsePre.textContent = 'Network or Execution Error: ' + e.message;
         } finally {

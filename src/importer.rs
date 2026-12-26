@@ -19,20 +19,62 @@ pub enum ImportError {
     AiFailed(String),
 }
 
-fn is_safe_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_safe_ip(ip: std::net::IpAddr) -> bool {
+    let ip = match ip {
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                std::net::IpAddr::V4(v4)
+            } else {
+                std::net::IpAddr::V6(v6)
+            }
+        }
+        other => other,
+    };
     match ip {
         std::net::IpAddr::V4(ipv4) => {
+            let octets = ipv4.octets();
+            let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+            let is_this_network = octets[0] == 0;
+            let is_doc = (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113);
+            let is_benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+            let is_reserved = octets[0] >= 240;
             !ipv4.is_loopback()
                 && !ipv4.is_private()
                 && !ipv4.is_link_local()
                 && !ipv4.is_unspecified()
                 && !ipv4.is_broadcast()
+                && !ipv4.is_multicast()
+                && !is_cgnat
+                && !is_this_network
+                && !is_doc
+                && !is_benchmark
+                && !is_reserved
         }
-        std::net::IpAddr::V6(ipv6) => !ipv6.is_loopback() && !ipv6.is_unspecified(),
+        std::net::IpAddr::V6(ipv6) => {
+            let segs = ipv6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00; // fc00::/7
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80; // fe80::/10
+            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8; // 2001:db8::/32
+            !ipv6.is_loopback()
+                && !ipv6.is_unspecified()
+                && !ipv6.is_multicast()
+                && !is_ula
+                && !is_link_local
+                && !is_doc
+        }
     }
 }
 
+#[cfg(test)]
 async fn validate_url_host(url_str: &str) -> Result<(), ImportError> {
+    validate_and_resolve_url(url_str).await.map(|_| ())
+}
+
+pub(crate) async fn validate_and_resolve_url(
+    url_str: &str,
+) -> Result<(url::Url, String, std::net::SocketAddr), ImportError> {
     let parsed = url::Url::parse(url_str)
         .map_err(|e| ImportError::FetchFailed(format!("Invalid URL: {}", e)))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -43,17 +85,27 @@ async fn validate_url_host(url_str: &str) -> Result<(), ImportError> {
     }
     let host = parsed
         .host_str()
-        .ok_or_else(|| ImportError::FetchFailed("Missing host in URL".to_string()))?;
+        .ok_or_else(|| ImportError::FetchFailed("Missing host in URL".to_string()))?
+        .to_string();
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
     let port = parsed
         .port()
         .unwrap_or_else(|| if parsed.scheme() == "https" { 443 } else { 80 });
 
     let addr_str = format!("{}:{}", host, port);
-    let addrs = tokio::net::lookup_host(&addr_str)
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(&addr_str)
         .await
-        .map_err(|e| ImportError::FetchFailed(format!("DNS lookup failed for {}: {}", host, e)))?;
+        .map_err(|e| ImportError::FetchFailed(format!("DNS lookup failed for {}: {}", host, e)))?
+        .collect();
 
-    for addr in addrs {
+    if addrs.is_empty() {
+        return Err(ImportError::FetchFailed(format!(
+            "DNS lookup returned no addresses for {}",
+            host
+        )));
+    }
+
+    for addr in &addrs {
         if !is_safe_ip(addr.ip()) {
             warn!(
                 "Blocked fetch request to unsafe host IP: {} (from host {})",
@@ -66,7 +118,104 @@ async fn validate_url_host(url_str: &str) -> Result<(), ImportError> {
         }
     }
 
-    Ok(())
+    Ok((parsed, host_unbracketed.to_string(), addrs[0]))
+}
+
+pub(crate) async fn ssrf_safe_get_bytes(
+    url_str: &str,
+    default_headers: Option<reqwest::header::HeaderMap>,
+    user_agent: Option<&str>,
+    timeout_secs: u64,
+    max_bytes: usize,
+    use_cookies: bool,
+) -> Result<(url::Url, Vec<u8>), ImportError> {
+    const MAX_REDIRECTS: usize = 5;
+    let mut current_url = url_str.to_string();
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let (parsed, resolve_host, pinned_addr) = validate_and_resolve_url(&current_url).await?;
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .resolve(&resolve_host, pinned_addr);
+        if let Some(ua) = user_agent {
+            builder = builder.user_agent(ua);
+        }
+        if let Some(ref hdrs) = default_headers {
+            builder = builder.default_headers(hdrs.clone());
+        }
+        if use_cookies {
+            builder = builder.cookie_store(true);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| ImportError::FetchFailed(e.to_string()))?;
+
+        let res = client
+            .get(parsed.as_str())
+            .send()
+            .await
+            .map_err(|e| ImportError::FetchFailed(e.to_string()))?;
+
+        if res.status().is_redirection() {
+            let loc = res
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    ImportError::FetchFailed("Redirect missing Location header".to_string())
+                })?;
+            let next_url = parsed
+                .join(loc)
+                .map_err(|e| ImportError::FetchFailed(format!("Invalid redirect URL: {e}")))?;
+            if !matches!(next_url.scheme(), "http" | "https") {
+                return Err(ImportError::FetchFailed(
+                    "Redirect to unsupported URL scheme blocked".to_string(),
+                ));
+            }
+            current_url = next_url.to_string();
+            continue;
+        }
+
+        if !res.status().is_success() {
+            warn!("Failed to fetch URL {}: Status {}", parsed, res.status());
+            return Err(ImportError::FetchFailed(res.status().to_string()));
+        }
+
+        if let Some(cl) = res.content_length()
+            && cl as usize > max_bytes
+        {
+            return Err(ImportError::FetchFailed(
+                "Response exceeds maximum allowed size".to_string(),
+            ));
+        }
+
+        let bytes = res
+            .bytes()
+            .await
+            .map_err(|e| ImportError::FetchFailed(e.to_string()))?;
+        if bytes.len() > max_bytes {
+            return Err(ImportError::FetchFailed(
+                "Response exceeds maximum allowed size".to_string(),
+            ));
+        }
+        return Ok((parsed, bytes.to_vec()));
+    }
+
+    Err(ImportError::FetchFailed("Too many redirects".to_string()))
+}
+
+fn is_youtube_host(url_str: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url_str) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtu.be")
+    )
 }
 
 /// Downloads an external recipe image (SSRF-validated), optimizes it to WebP
@@ -77,32 +226,26 @@ pub async fn cache_external_image(url: &str) -> Option<String> {
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return None;
     }
-    if let Err(e) = validate_url_host(trimmed).await {
-        warn!(
-            "Skipping external image cache for {} (SSRF check): {}",
-            trimmed, e
-        );
-        return None;
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
-    let res = client
-        .get(trimmed)
-        .header(
-            reqwest::header::USER_AGENT,
-            "Mozilla/5.0 (compatible; RecipeManager/1.0)",
-        )
-        .send()
-        .await
-        .ok()?;
-    if !res.status().is_success() {
-        return None;
-    }
-    let bytes = res.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+    let (_, bytes) = match ssrf_safe_get_bytes(
+        trimmed,
+        None,
+        Some("Mozilla/5.0 (compatible; RecipeManager/1.0)"),
+        10,
+        10 * 1024 * 1024,
+        false,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            warn!(
+                "Skipping external image cache for {} (SSRF check): {}",
+                trimmed, e
+            );
+            return None;
+        }
+    };
+    if bytes.is_empty() {
         return None;
     }
 
@@ -122,11 +265,10 @@ pub async fn cache_external_image(url: &str) -> Option<String> {
 }
 
 pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
-    if url.contains("youtube.com") || url.contains("youtu.be") {
+    if is_youtube_host(url) {
         return import_recipe_from_youtube(url).await;
     }
 
-    validate_url_host(url).await?;
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8".parse().unwrap());
     headers.insert("accept-language", "en-US,en;q=0.9".parse().unwrap());
@@ -144,26 +286,16 @@ pub async fn import_recipe_from_url(url: &str) -> Result<Recipe, ImportError> {
     headers.insert("sec-fetch-user", "?1".parse().unwrap());
     headers.insert("upgrade-insecure-requests", "1".parse().unwrap());
 
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-        .default_headers(headers)
-        .cookie_store(true)
-        .build()
-        .map_err(|e| ImportError::FetchFailed(e.to_string()))?;
-
-    let res = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| ImportError::FetchFailed(e.to_string()))?;
-    if !res.status().is_success() {
-        warn!("Failed to fetch URL {}: Status {}", url, res.status());
-        return Err(ImportError::FetchFailed(res.status().to_string()));
-    }
-    let body = res
-        .text()
-        .await
-        .map_err(|e| ImportError::FetchFailed(e.to_string()))?;
+    let (_, bytes) = ssrf_safe_get_bytes(
+        url,
+        Some(headers),
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+        20,
+        15 * 1024 * 1024,
+        true,
+    )
+    .await?;
+    let body = String::from_utf8_lossy(&bytes).into_owned();
 
     let (ld_recipe, og_image) = {
         let document = Html::parse_document(&body);
@@ -1089,20 +1221,44 @@ pub async fn import_paprika_archive(bytes: &[u8]) -> Vec<Recipe> {
 
     let mut imported = Vec::new();
 
+    const MAX_ZIP_ENTRIES: usize = 2_000;
+    const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+    let mut total_bytes: u64 = 0;
+
     let cursor = Cursor::new(bytes);
     if let Ok(mut archive) = ZipArchive::new(cursor) {
-        for i in 0..archive.len() {
-            if let Ok(mut file) = archive.by_index(i)
+        let entry_count = archive.len().min(MAX_ZIP_ENTRIES);
+        for i in 0..entry_count {
+            if total_bytes >= MAX_TOTAL_BYTES {
+                warn!("Paprika archive exceeded cumulative decompression limit");
+                break;
+            }
+            if let Ok(file) = archive.by_index(i)
                 && file
                     .name()
                     .map(|n| n.ends_with(".paprikarecipe"))
                     .unwrap_or(false)
             {
                 let mut compressed_data = Vec::new();
-                if file.read_to_end(&mut compressed_data).is_ok() {
-                    let mut gz = GzDecoder::new(Cursor::new(compressed_data));
-                    let mut json_str = String::new();
-                    if gz.read_to_string(&mut json_str).is_ok()
+                if file
+                    .take(MAX_ENTRY_BYTES + 1)
+                    .read_to_end(&mut compressed_data)
+                    .is_ok()
+                    && (compressed_data.len() as u64) <= MAX_ENTRY_BYTES
+                {
+                    let gz = GzDecoder::new(Cursor::new(compressed_data));
+                    let mut json_bytes = Vec::new();
+                    if gz
+                        .take(MAX_ENTRY_BYTES + 1)
+                        .read_to_end(&mut json_bytes)
+                        .is_ok()
+                        && (json_bytes.len() as u64) <= MAX_ENTRY_BYTES
+                        && let Ok(json_str) = String::from_utf8(json_bytes)
+                        && {
+                            total_bytes = total_bytes.saturating_add(json_str.len() as u64);
+                            total_bytes <= MAX_TOTAL_BYTES
+                        }
                         && let Ok(paprika) = serde_json::from_str::<PaprikaRecipe>(&json_str)
                     {
                         let mut id = slug::slugify(&paprika.name);
@@ -1138,17 +1294,17 @@ pub async fn import_paprika_archive(bytes: &[u8]) -> Vec<Recipe> {
                             use base64::Engine as _;
                             use base64::engine::general_purpose;
                             if let Ok(decoded_bytes) = general_purpose::STANDARD.decode(&b64) {
-                                // Process image: resize and compress
+                                // Skip invalid images instead of saving raw bytes
                                 let processed_data =
                                     match crate::storage::process_image(&decoded_bytes) {
                                         Ok(d) => d,
                                         Err(e) => {
-                                            warn!("Failed to process Paprika image: {:?}", e);
-                                            decoded_bytes // Fallback to original bytes
+                                            warn!("Skipping invalid Paprika image: {:?}", e);
+                                            continue;
                                         }
                                     };
 
-                                let new_filename = format!("{}.jpg", uuid::Uuid::new_v4());
+                                let new_filename = format!("{}.webp", uuid::Uuid::new_v4());
                                 let filepath = format!("data/uploads/{}", new_filename);
                                 if std::fs::write(&filepath, processed_data).is_ok() {
                                     final_image = Some(format!("uploads/{}", new_filename));
@@ -1616,6 +1772,7 @@ async fn fetch_youtube_transcript_json3(video_id: &str) -> Result<String, String
 
 pub async fn import_recipe_from_youtube(url: &str) -> Result<Recipe, ImportError> {
     let video_id = extract_youtube_id(url).ok_or(ImportError::ParseFailed)?;
+    let canonical_url = format!("https://www.youtube.com/watch?v={video_id}");
 
     info!("Fetching transcript for YouTube video: {}", video_id);
     let transcript_text = match fetch_youtube_transcript_json3(&video_id).await {
@@ -1629,21 +1786,21 @@ pub async fn import_recipe_from_youtube(url: &str) -> Result<Recipe, ImportError
         }
     };
 
-    // Extract title, description, and possible linked recipe URL from page HTML
-    let client = reqwest::Client::new();
+    // Extract title, description, and possible linked recipe URL from canonical YouTube HTML
     let mut page_text = format!("YouTube Video ID: {}\n", video_id);
     let mut recipe_link: Option<String> = None;
 
-    if let Ok(res) = client
-        .get(url)
-        .header(
-            reqwest::header::USER_AGENT,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        )
-        .send()
-        .await
-        && let Ok(body) = res.text().await
+    if let Ok((_, raw_bytes)) = ssrf_safe_get_bytes(
+        &canonical_url,
+        None,
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+        15,
+        10 * 1024 * 1024,
+        false,
+    )
+    .await
     {
+        let body = String::from_utf8_lossy(&raw_bytes).into_owned();
         let document = Html::parse_document(&body);
         let title_selector = Selector::parse("title").unwrap();
         if let Some(title_el) = document.select(&title_selector).next() {
@@ -2112,5 +2269,54 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_is_safe_ip_hardening() {
+        use std::net::IpAddr;
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.5",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "240.0.0.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_safe_ip(ip), "Expected {blocked} to be blocked");
+        }
+        assert!(is_safe_ip("8.8.8.8".parse().unwrap()));
+        assert!(is_safe_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_is_youtube_host_exact_match() {
+        assert!(is_youtube_host(
+            "https://www.youtube.com/watch?v=abc12345678"
+        ));
+        assert!(is_youtube_host("https://youtube.com/watch?v=abc12345678"));
+        assert!(is_youtube_host("https://m.youtube.com/watch?v=abc12345678"));
+        assert!(is_youtube_host("https://youtu.be/abc12345678"));
+        assert!(!is_youtube_host("http://127.0.0.1:8080/youtube.com"));
+        assert!(!is_youtube_host("https://evil.example/?x=youtube.com"));
+        assert!(!is_youtube_host(
+            "https://youtube.com.evil.example/watch?v=123"
+        ));
     }
 }

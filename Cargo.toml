@@ -18,7 +18,7 @@ reqwest = { version = "0.13.5", features = ["json", "cookies"] }
 scraper = "0.26.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-serde_yaml = "0.9.34"
+serde_yaml_ng = "0.10"
 slug = "0.1.6"
 tokio = { version = "1.53.1", features = ["full"] }
 tower-http = { version = "0.6.11", features = ["fs", "trace", "set-header", "compression-gzip", "compression-br"] }
@@ -30,7 +30,6 @@ axum-extra = { version = "0.12.6", features = ["cookie", "cookie-private"] }
 bcrypt = "0.19.3"
 image = { version = "0.25.10", features = ["webp"] }
 thiserror = "2.0.20"
-lazy_static = "1.5.0"
 tower = "0.5.3"
 rusqlite = { version = "0.44", features = ["bundled"] }
 time = "0.3.55"
@@ -39,6 +38,8 @@ url = "2.5.8"
 sha2 = "0.10.9"
 lettre = { version = "0.11", default-features = false, features = ["builder", "tokio1-rustls-tls", "smtp-transport", "hostname"] }
 totp-rs = { version = "5", features = ["gen_secret", "otpauth", "qr"] }
+jsonwebtoken = "9"
+aes-gcm = "0.10"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

@@ -24,13 +24,118 @@ fn bump_recipes_version() {
     RECIPES_VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
-lazy_static::lazy_static! {
-    static ref DB_POOL: Mutex<HashMap<String, Vec<rusqlite::Connection>>> =
-        Mutex::new(HashMap::new());
-    static ref HOUSEHOLD_SCOPE_CACHE: RwLock<HashMap<(String, String), String>> =
-        RwLock::new(HashMap::new());
-    static ref API_TOKEN_CACHE: RwLock<HashMap<(String, String), (String, Instant)>> =
-        RwLock::new(HashMap::new());
+fn db_pool() -> &'static Mutex<HashMap<String, Vec<rusqlite::Connection>>> {
+    static POOL: std::sync::OnceLock<Mutex<HashMap<String, Vec<rusqlite::Connection>>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn household_scope_cache() -> &'static RwLock<HashMap<(String, String), String>> {
+    static CACHE: std::sync::OnceLock<RwLock<HashMap<(String, String), String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+type ApiTokenCacheMap = RwLock<HashMap<(String, String), (String, Instant)>>;
+
+fn api_token_cache() -> &'static ApiTokenCacheMap {
+    static CACHE: std::sync::OnceLock<ApiTokenCacheMap> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Constant-time equality comparison for secrets/hashes.
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+const ENC_PREFIX: &str = "enc:v1:";
+
+fn derive_db_enc_key() -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let secret = std::env::var("DB_ENCRYPTION_KEY")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("SESSION_SECRET")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"rustrecipes-db-field-aead-v1:");
+    hasher.update(secret.as_bytes());
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    Some(key)
+}
+
+fn encrypt_secret_field(plaintext: &str) -> String {
+    if plaintext.is_empty() || plaintext.starts_with(ENC_PREFIX) {
+        return plaintext.to_string();
+    }
+    let Some(key_bytes) = derive_db_enc_key() else {
+        return plaintext.to_string();
+    };
+    use aes_gcm::{
+        Aes256Gcm, Nonce,
+        aead::{Aead, KeyInit},
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Ok(cipher) = Aes256Gcm::new_from_slice(&key_bytes) else {
+        return plaintext.to_string();
+    };
+    let nonce_uuid = uuid::Uuid::new_v4();
+    let nonce_bytes = &nonce_uuid.as_bytes()[..12];
+    let nonce = Nonce::from_slice(nonce_bytes);
+    let Ok(ciphertext) = cipher.encrypt(nonce, plaintext.as_bytes()) else {
+        return plaintext.to_string();
+    };
+    let mut combined = Vec::with_capacity(12 + ciphertext.len());
+    combined.extend_from_slice(nonce_bytes);
+    combined.extend_from_slice(&ciphertext);
+    format!("{ENC_PREFIX}{}", STANDARD.encode(combined))
+}
+
+fn decrypt_secret_field(stored: &str) -> String {
+    let Some(encoded) = stored.strip_prefix(ENC_PREFIX) else {
+        return stored.to_string(); // Legacy plaintext fallback
+    };
+    let Some(key_bytes) = derive_db_enc_key() else {
+        return String::new();
+    };
+    use aes_gcm::{
+        Aes256Gcm, Nonce,
+        aead::{Aead, KeyInit},
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Ok(combined) = STANDARD.decode(encoded) else {
+        return String::new();
+    };
+    if combined.len() < 12 {
+        return String::new();
+    }
+    let Ok(cipher) = Aes256Gcm::new_from_slice(&key_bytes) else {
+        return String::new();
+    };
+    let nonce = Nonce::from_slice(&combined[..12]);
+    cipher
+        .decrypt(nonce, &combined[12..])
+        .ok()
+        .and_then(|pt| String::from_utf8(pt).ok())
+        .unwrap_or_default()
+}
+
+fn is_encrypted_setting_key(key: &str) -> bool {
+    matches!(
+        key,
+        "smtp_password" | "gemini_api_key" | "oidc_client_secret" | "google_client_secret"
+    )
 }
 
 const MAX_IDLE_CONNS_PER_DB: usize = 8;
@@ -57,7 +162,7 @@ impl DerefMut for PooledConn {
 impl Drop for PooledConn {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take()
-            && let Ok(mut pool) = DB_POOL.lock()
+            && let Ok(mut pool) = db_pool().lock()
         {
             let conns = pool.entry(self.path.clone()).or_default();
             if conns.len() < MAX_IDLE_CONNS_PER_DB {
@@ -69,7 +174,7 @@ impl Drop for PooledConn {
 
 pub(crate) fn open_db() -> Result<PooledConn, rusqlite::Error> {
     let path = get_db_path();
-    if let Ok(mut pool) = DB_POOL.lock()
+    if let Ok(mut pool) = db_pool().lock()
         && let Some(conns) = pool.get_mut(&path)
         && let Some(conn) = conns.pop()
     {
@@ -81,7 +186,8 @@ pub(crate) fn open_db() -> Result<PooledConn, rusqlite::Error> {
     let conn = rusqlite::Connection::open(&path)?;
     let _ = conn.busy_timeout(Duration::from_secs(5));
     let _ = conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA foreign_keys = ON;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
          PRAGMA cache_size = -16000;
@@ -95,14 +201,27 @@ pub(crate) fn open_db() -> Result<PooledConn, rusqlite::Error> {
 
 fn invalidate_household_cache(user_id: &str) {
     let path = get_db_path();
-    if let Ok(mut cache) = HOUSEHOLD_SCOPE_CACHE.write() {
+    if let Ok(mut cache) = household_scope_cache().write() {
         cache.remove(&(path, user_id.to_string()));
     }
 }
 
 fn invalidate_api_token_cache_for_db() {
     let path = get_db_path();
-    if let Ok(mut cache) = API_TOKEN_CACHE.write() {
+    if let Ok(mut cache) = api_token_cache().write() {
+        cache.retain(|(p, _), _| p != &path);
+    }
+}
+
+fn drain_db_pool_and_caches() {
+    let path = get_db_path();
+    if let Ok(mut pool) = db_pool().lock() {
+        pool.remove(&path);
+    }
+    if let Ok(mut cache) = household_scope_cache().write() {
+        cache.retain(|(p, _), _| p != &path);
+    }
+    if let Ok(mut cache) = api_token_cache().write() {
         cache.retain(|(p, _), _| p != &path);
     }
 }
@@ -497,11 +616,13 @@ pub fn db_init(
             totp_secret TEXT NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 0,
             recovery_codes_json TEXT NOT NULL DEFAULT '[]',
+            last_totp_step INTEGER,
             created_at INTEGER NOT NULL,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )",
         [],
     )?;
+    let _ = conn.execute("ALTER TABLE user_mfa ADD COLUMN last_totp_step INTEGER", []);
 
     // #6 Shared households for meal plan & shopping list
     conn.execute(
@@ -521,6 +642,18 @@ pub fn db_init(
             role TEXT NOT NULL DEFAULT 'member',
             joined_at INTEGER NOT NULL,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(household_id) REFERENCES households(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS household_invites (
+            id TEXT PRIMARY KEY,
+            household_id TEXT NOT NULL,
+            target_user_id TEXT NOT NULL,
+            invited_by_user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
             FOREIGN KEY(household_id) REFERENCES households(id) ON DELETE CASCADE
         )",
         [],
@@ -1241,7 +1374,7 @@ fn read_recipe_file(path: &std::path::Path) -> Option<Recipe> {
         let frontmatter = parts[1];
         let markdown = parts[2].trim_start().to_string();
 
-        if let Ok(mut recipe) = serde_yaml::from_str::<Recipe>(frontmatter) {
+        if let Ok(mut recipe) = serde_yaml_ng::from_str::<Recipe>(frontmatter) {
             recipe.markdown = markdown;
             if let Some(img) = &mut recipe.image {
                 if img.starts_with("/uploads/") {
@@ -2967,7 +3100,8 @@ pub fn resolve_session_user_id(session_token: &str) -> Option<String> {
         return None;
     }
     if trimmed.starts_with("sess_") {
-        return resolve_user_session(trimmed);
+        let uid = resolve_user_session(trimmed)?;
+        return find_user_by_id(&uid).map(|u| u.id);
     }
     if trimmed.starts_with("oidc_sess_") {
         let conn = open_db().ok()?;
@@ -2988,12 +3122,22 @@ pub fn resolve_session_user_id(session_token: &str) -> Option<String> {
                 "UPDATE user_sessions SET last_seen_at = ?1 WHERE token = ?2 AND last_seen_at < ?3",
                 rusqlite::params![now, trimmed, now - 60],
             );
-            Some(user_id)
+            find_user_by_id(&user_id).map(|u| u.id)
         } else {
             None
         }
     } else {
-        Some(trimmed.to_string())
+        None
+    }
+}
+
+pub fn revoke_all_user_sessions(user_id: &str) {
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute("DELETE FROM user_sessions WHERE user_id = ?1", [user_id]);
+        let _ = conn.execute(
+            "UPDATE oidc_sessions SET revoked = 1 WHERE user_id = ?1",
+            [user_id],
+        );
     }
 }
 
@@ -3212,8 +3356,23 @@ pub fn delete_user(id: &str) -> Result<(), std::io::Error> {
     tx.execute("DELETE FROM user_passkeys WHERE user_id = ?1", [id])
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
-    // Delete user's OIDC sessions
+    // Delete user's OIDC sessions, web sessions, MFA, preferences, linked accounts, invites, etc.
     let _ = tx.execute("DELETE FROM oidc_sessions WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM user_mfa WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM user_linked_accounts WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM user_preferences WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM user_recipe_notes WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM recipe_cook_logs WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM saved_shopping_lists WHERE user_id = ?1", [id]);
+    let _ = tx.execute(
+        "DELETE FROM household_invites WHERE target_user_id = ?1 OR invited_by_user_id = ?1",
+        [id],
+    );
+    let _ = tx.execute("DELETE FROM household_members WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM households WHERE id NOT IN (SELECT DISTINCT household_id FROM household_members)", []);
+    let _ = tx.execute("DELETE FROM oauth_tokens WHERE user_id = ?1", [id]);
+    let _ = tx.execute("DELETE FROM oauth_auth_codes WHERE user_id = ?1", [id]);
 
     // Delete user's API tokens
     let _ = tx.execute("DELETE FROM user_api_tokens WHERE user_id = ?1", [id]);
@@ -3223,7 +3382,10 @@ pub fn delete_user(id: &str) -> Result<(), std::io::Error> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
     tx.commit()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    invalidate_household_cache(id);
+    invalidate_api_token_cache_for_db();
+    Ok(())
 }
 
 pub fn update_user_password(id: &str, password_hash: &str) -> Result<(), std::io::Error> {
@@ -3248,20 +3410,31 @@ pub fn update_user_admin(id: &str, is_admin: bool) -> Result<usize, std::io::Err
 
 pub fn get_setting(key: &str) -> Option<String> {
     let conn = open_db().ok()?;
-    conn.query_row(
-        "SELECT value FROM system_settings WHERE key = ?1",
-        [key],
-        |row| row.get(0),
-    )
-    .ok()
+    let val: String = conn
+        .query_row(
+            "SELECT value FROM system_settings WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if is_encrypted_setting_key(key) {
+        Some(decrypt_secret_field(&val))
+    } else {
+        Some(val)
+    }
 }
 
 pub fn set_setting(key: &str, value: &str) -> Result<(), std::io::Error> {
+    let stored = if is_encrypted_setting_key(key) {
+        encrypt_secret_field(value)
+    } else {
+        value.to_string()
+    };
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "INSERT INTO system_settings (key, value, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
-        rusqlite::params![key, value],
+        rusqlite::params![key, stored],
     )
     .map(|_| ())
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
@@ -3616,6 +3789,9 @@ pub fn restore_db_backup(filename: &str) -> Result<BackupFileInfo, std::io::Erro
     std::fs::copy(&backup_path, &tmp_path)?;
     std::fs::rename(&tmp_path, &db_path)?;
 
+    // Drain pooled connections and caches before atomically replacing DB
+    drain_db_pool_and_caches();
+
     // Clean up any stale WAL/SHM sidecar files after atomic replace
     let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
     let shm_path = PathBuf::from(format!("{}-shm", db_path.display()));
@@ -3645,8 +3821,18 @@ pub fn import_all_recipes_zip(
     let mut failed = 0usize;
     let mut errors = Vec::new();
 
-    for i in 0..archive.len() {
-        let mut entry = match archive.by_index(i) {
+    const MAX_ZIP_ENTRIES: usize = 2_000;
+    const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+    let mut total_bytes: u64 = 0;
+
+    let entry_count = archive.len().min(MAX_ZIP_ENTRIES);
+    for i in 0..entry_count {
+        if total_bytes >= MAX_TOTAL_BYTES {
+            errors.push("Archive exceeded cumulative decompression limit (100 MB)".to_string());
+            break;
+        }
+        let entry = match archive.by_index(i) {
             Ok(e) => e,
             Err(e) => {
                 failed += 1;
@@ -3668,12 +3854,31 @@ pub fn import_all_recipes_zip(
         if !name.ends_with(".json") {
             continue;
         }
-        let mut contents = String::new();
-        if let Err(e) = entry.read_to_string(&mut contents) {
+        let mut raw_buf = Vec::new();
+        if let Err(e) = entry.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut raw_buf) {
             failed += 1;
             errors.push(format!("{name}: failed to read ({e})"));
             continue;
         }
+        if (raw_buf.len() as u64) > MAX_ENTRY_BYTES {
+            failed += 1;
+            errors.push(format!("{name}: entry exceeds 10 MB decompressed limit"));
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(raw_buf.len() as u64);
+        if total_bytes > MAX_TOTAL_BYTES {
+            failed += 1;
+            errors.push("Archive exceeded cumulative decompression limit (100 MB)".to_string());
+            break;
+        }
+        let contents = match String::from_utf8(raw_buf) {
+            Ok(s) => s,
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("{name}: invalid UTF-8 ({e})"));
+                continue;
+            }
+        };
         let mut recipe: Recipe = match serde_json::from_str(&contents) {
             Ok(r) => r,
             Err(e) => {
@@ -3908,7 +4113,7 @@ pub fn find_user_by_api_token(raw_token: &str) -> Option<crate::models::User> {
     }
     let token_hash = hash_api_token(trimmed);
     let cache_key = (get_db_path(), token_hash.clone());
-    if let Ok(cache) = API_TOKEN_CACHE.read()
+    if let Ok(cache) = api_token_cache().read()
         && let Some((uid, cached_at)) = cache.get(&cache_key)
         && cached_at.elapsed() < API_TOKEN_CACHE_TTL
     {
@@ -3926,7 +4131,7 @@ pub fn find_user_by_api_token(raw_token: &str) -> Option<crate::models::User> {
         "UPDATE user_api_tokens SET last_used_at = datetime('now', 'localtime') WHERE id = ?1",
         [&token_id],
     );
-    if let Ok(mut cache) = API_TOKEN_CACHE.write() {
+    if let Ok(mut cache) = api_token_cache().write() {
         cache.insert(cache_key, (user_id.clone(), Instant::now()));
     }
     find_user_by_id(&user_id)
@@ -3975,6 +4180,22 @@ pub fn create_oauth_client(
 ) -> Result<(OAuthClient, Option<String>), std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let created_at = unix_now_secs();
+    // Prune unused OAuth clients older than 90 days before enforcing cap
+    let cutoff = created_at - (90 * 24 * 3600);
+    let _ = conn.execute(
+        "DELETE FROM oauth_clients WHERE created_at < ?1 AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_tokens)",
+        [cutoff],
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM oauth_clients", [], |r| r.get(0))
+        .unwrap_or(0);
+    if count >= 100 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Maximum number of registered OAuth clients (100) reached",
+        ));
+    }
     let client_id = format!("rm_client_{}", uuid::Uuid::new_v4().as_simple());
     let needs_secret = token_endpoint_auth_method != "none";
     let raw_secret = if needs_secret {
@@ -3989,7 +4210,6 @@ pub fn create_oauth_client(
     let secret_hash = raw_secret.as_deref().map(hash_api_token);
     let redirect_uris_json = serde_json::to_string(redirect_uris)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let created_at = unix_now_secs();
     let name = if client_name.trim().is_empty() {
         "MCP Client".to_string()
     } else {
@@ -4050,7 +4270,9 @@ pub fn verify_oauth_client_secret(client: &OAuthClient, provided_secret: Option<
     match &client.client_secret_hash {
         None => true,
         Some(expected_hash) => match provided_secret {
-            Some(s) if !s.is_empty() => hash_api_token(s) == *expected_hash,
+            Some(s) if !s.is_empty() => {
+                ct_eq(hash_api_token(s).as_bytes(), expected_hash.as_bytes())
+            }
             _ => false,
         },
     }
@@ -4183,7 +4405,9 @@ pub fn issue_oauth_token_pair(
     })
 }
 
-pub fn find_user_by_oauth_access_token(raw_token: &str) -> Option<crate::models::User> {
+pub fn find_user_by_oauth_access_token_with_scopes(
+    raw_token: &str,
+) -> Option<(crate::models::User, Vec<String>)> {
     let trimmed = raw_token.trim();
     if trimmed.is_empty() {
         return None;
@@ -4192,14 +4416,24 @@ pub fn find_user_by_oauth_access_token(raw_token: &str) -> Option<crate::models:
     let now = unix_now_secs();
     let conn = open_db().ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    let user_id: String = conn
+    let (user_id, scope_str): (String, String) = conn
         .query_row(
-            "SELECT user_id FROM oauth_tokens WHERE access_token_hash = ?1 AND access_expires_at >= ?2",
+            "SELECT user_id, scope FROM oauth_tokens WHERE access_token_hash = ?1 AND access_expires_at >= ?2",
             rusqlite::params![&token_hash, now],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .ok()?;
-    find_user_by_id(&user_id)
+    let user = find_user_by_id(&user_id)?;
+    let scopes: Vec<String> = scope_str
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+    Some((user, scopes))
+}
+
+#[allow(dead_code)]
+pub fn find_user_by_oauth_access_token(raw_token: &str) -> Option<crate::models::User> {
+    find_user_by_oauth_access_token_with_scopes(raw_token).map(|(u, _)| u)
 }
 
 pub fn rotate_oauth_refresh_token(
@@ -5267,7 +5501,7 @@ pub struct HouseholdInfo {
 pub fn resolve_household_scope(user_id: &str) -> String {
     let path = get_db_path();
     let cache_key = (path.clone(), user_id.to_string());
-    if let Ok(cache) = HOUSEHOLD_SCOPE_CACHE.read()
+    if let Ok(cache) = household_scope_cache().read()
         && let Some(scope) = cache.get(&cache_key)
     {
         return scope.clone();
@@ -5283,7 +5517,7 @@ pub fn resolve_household_scope(user_id: &str) -> String {
             .ok()
         })
         .unwrap_or_else(|| user_id.to_string());
-    if let Ok(mut cache) = HOUSEHOLD_SCOPE_CACHE.write() {
+    if let Ok(mut cache) = household_scope_cache().write() {
         cache.insert(cache_key, scope.clone());
     }
     scope
@@ -5398,10 +5632,46 @@ pub fn leave_household(user_id: &str) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-pub fn add_household_member_by_email(
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PendingHouseholdInvite {
+    pub id: String,
+    pub household_id: String,
+    pub household_name: String,
+    pub invited_by_email: String,
+    pub created_at: String,
+}
+
+pub fn list_pending_household_invites(user_id: &str) -> Vec<PendingHouseholdInvite> {
+    let Ok(conn) = open_db() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT i.id, i.household_id, h.name, COALESCE(u.email, i.invited_by_user_id), i.created_at \
+         FROM household_invites i \
+         JOIN households h ON h.id = i.household_id \
+         LEFT JOIN users u ON u.id = i.invited_by_user_id \
+         WHERE i.target_user_id = ?1 \
+         ORDER BY i.created_at DESC",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([user_id], |row| {
+        Ok(PendingHouseholdInvite {
+            id: row.get(0)?,
+            household_id: row.get(1)?,
+            household_name: row.get(2)?,
+            invited_by_email: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })
+    .map(|iter| iter.flatten().collect())
+    .unwrap_or_default()
+}
+
+pub fn create_household_invite_by_email(
     actor_user_id: &str,
     email: &str,
-) -> Result<HouseholdInfo, std::io::Error> {
+) -> Result<(HouseholdInfo, String), std::io::Error> {
     let clean_email = email.trim().to_lowercase();
     if clean_email.is_empty() {
         return Err(std::io::Error::new(
@@ -5411,18 +5681,24 @@ pub fn add_household_member_by_email(
     }
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    let household_id: String = conn
+    let (household_id, actor_role): (String, String) = conn
         .query_row(
-            "SELECT household_id FROM household_members WHERE user_id = ?1",
+            "SELECT household_id, role FROM household_members WHERE user_id = ?1",
             [actor_user_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                "Create a household first before adding members",
+                "Create a household first before inviting members",
             )
         })?;
+    if actor_role != "owner" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Only the household owner can invite members",
+        ));
+    }
     let target_user_id: String = conn
         .query_row(
             "SELECT id FROM users WHERE LOWER(email) = ?1",
@@ -5435,15 +5711,76 @@ pub fn add_household_member_by_email(
                 format!("No registered user found with email '{clean_email}'"),
             )
         })?;
+    let invite_id = format!("hhi_{}", uuid::Uuid::new_v4().as_simple());
+    let created_at = crate::logs::format_unix_secs_rfc3339(unix_now_secs() as u64, 0);
+    // Avoid duplicate pending invites from the same household to the same user
+    let _ = conn.execute(
+        "DELETE FROM household_invites WHERE household_id = ?1 AND target_user_id = ?2",
+        rusqlite::params![&household_id, &target_user_id],
+    );
+    conn.execute(
+        "INSERT INTO household_invites (id, household_id, target_user_id, invited_by_user_id, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![&invite_id, &household_id, &target_user_id, actor_user_id, &created_at],
+    )
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let hh = get_user_household(actor_user_id).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "failed to load household")
+    })?;
+    Ok((hh, invite_id))
+}
+
+pub fn accept_household_invite(
+    user_id: &str,
+    invite_id: &str,
+) -> Result<HouseholdInfo, std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let household_id: String = conn
+        .query_row(
+            "SELECT household_id FROM household_invites WHERE id = ?1 AND target_user_id = ?2",
+            rusqlite::params![invite_id, user_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::NotFound, "Invite not found"))?;
     let now = unix_now_secs();
     conn.execute(
         "INSERT OR REPLACE INTO household_members (user_id, household_id, role, joined_at) VALUES (?1, ?2, 'member', ?3)",
-        rusqlite::params![&target_user_id, &household_id, now],
+        rusqlite::params![user_id, &household_id, now],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    invalidate_household_cache(&target_user_id);
-    get_user_household(actor_user_id)
+    let _ = conn.execute(
+        "DELETE FROM household_invites WHERE id = ?1 AND target_user_id = ?2",
+        rusqlite::params![invite_id, user_id],
+    );
+    invalidate_household_cache(user_id);
+    get_user_household(user_id)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "failed to load household"))
+}
+
+pub fn decline_household_invite(user_id: &str, invite_id: &str) -> Result<(), std::io::Error> {
+    let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let deleted = conn
+        .execute(
+            "DELETE FROM household_invites WHERE id = ?1 AND target_user_id = ?2",
+            rusqlite::params![invite_id, user_id],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    if deleted == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Invite not found",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn add_household_member_by_email(
+    actor_user_id: &str,
+    email: &str,
+) -> Result<HouseholdInfo, std::io::Error> {
+    let (hh, _invite_id) = create_household_invite_by_email(actor_user_id, email)?;
+    Ok(hh)
 }
 
 pub fn remove_household_member(
@@ -5452,15 +5789,21 @@ pub fn remove_household_member(
 ) -> Result<Option<HouseholdInfo>, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    let household_id: String = conn
+    let (household_id, actor_role): (String, String) = conn
         .query_row(
-            "SELECT household_id FROM household_members WHERE user_id = ?1",
+            "SELECT household_id, role FROM household_members WHERE user_id = ?1",
             [actor_user_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "You are not in a household")
         })?;
+    if target_user_id != actor_user_id && actor_role != "owner" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Only the household owner can remove other members",
+        ));
+    }
     let deleted = conn
         .execute(
             "DELETE FROM household_members WHERE household_id = ?1 AND user_id = ?2",
@@ -5828,21 +6171,25 @@ pub struct UserMfaRecord {
     pub totp_secret: String,
     pub enabled: bool,
     pub recovery_codes: Vec<String>,
+    pub last_totp_step: Option<u64>,
 }
 
 pub fn get_user_mfa(user_id: &str) -> Option<UserMfaRecord> {
     let conn = open_db().ok()?;
     conn.query_row(
-        "SELECT user_id, totp_secret, enabled, recovery_codes_json FROM user_mfa WHERE user_id = ?1",
+        "SELECT user_id, totp_secret, enabled, recovery_codes_json, last_totp_step FROM user_mfa WHERE user_id = ?1",
         [user_id],
         |row| {
+            let stored_secret: String = row.get(1)?;
             let raw_codes: String = row.get(3)?;
+            let last_step: Option<i64> = row.get(4)?;
             let recovery_codes: Vec<String> = serde_json::from_str(&raw_codes).unwrap_or_default();
             Ok(UserMfaRecord {
                 user_id: row.get(0)?,
-                totp_secret: row.get(1)?,
+                totp_secret: decrypt_secret_field(&stored_secret),
                 enabled: row.get::<_, i64>(2)? != 0,
                 recovery_codes,
+                last_totp_step: last_step.map(|v| v as u64),
             })
         },
     )
@@ -5852,14 +6199,24 @@ pub fn get_user_mfa(user_id: &str) -> Option<UserMfaRecord> {
 pub fn save_user_mfa_pending(user_id: &str, totp_secret: &str) -> Result<(), std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let now = unix_now_secs();
+    let enc_secret = encrypt_secret_field(totp_secret);
     conn.execute(
-        "INSERT INTO user_mfa (user_id, totp_secret, enabled, recovery_codes_json, created_at) \
-         VALUES (?1, ?2, 0, '[]', ?3) \
-         ON CONFLICT(user_id) DO UPDATE SET totp_secret = excluded.totp_secret, enabled = 0, recovery_codes_json = '[]', created_at = excluded.created_at",
-        rusqlite::params![user_id, totp_secret, now],
+        "INSERT INTO user_mfa (user_id, totp_secret, enabled, recovery_codes_json, last_totp_step, created_at) \
+         VALUES (?1, ?2, 0, '[]', NULL, ?3) \
+         ON CONFLICT(user_id) DO UPDATE SET totp_secret = excluded.totp_secret, enabled = 0, recovery_codes_json = '[]', last_totp_step = NULL, created_at = excluded.created_at",
+        rusqlite::params![user_id, enc_secret, now],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     Ok(())
+}
+
+pub fn update_user_mfa_last_step(user_id: &str, step: u64) {
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute(
+            "UPDATE user_mfa SET last_totp_step = ?1 WHERE user_id = ?2",
+            rusqlite::params![step as i64, user_id],
+        );
+    }
 }
 
 pub fn enable_user_mfa(
@@ -5887,8 +6244,11 @@ pub fn consume_recovery_code(user_id: &str, code: &str) -> bool {
     let Some(mut rec) = get_user_mfa(user_id) else {
         return false;
     };
-    let target_hash = crate::mfa::hash_recovery_code(code);
-    if let Some(pos) = rec.recovery_codes.iter().position(|h| h == &target_hash) {
+    if let Some(pos) = rec
+        .recovery_codes
+        .iter()
+        .position(|h| crate::mfa::verify_recovery_code(h, code))
+    {
         rec.recovery_codes.remove(pos);
         if let Ok(conn) = open_db() {
             let json =
@@ -7429,11 +7789,23 @@ pub fn delete_other_user_sessions(
 ) -> Result<usize, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let n = match keep_token {
-        Some(kt) => conn.execute(
-            "DELETE FROM user_sessions WHERE user_id = ?1 AND token != ?2",
-            rusqlite::params![user_id, kt],
-        ),
-        None => conn.execute("DELETE FROM user_sessions WHERE user_id = ?1", [user_id]),
+        Some(kt) => {
+            let _ = conn.execute(
+                "UPDATE oidc_sessions SET revoked = 1 WHERE user_id = ?1 AND session_id != ?2",
+                rusqlite::params![user_id, kt],
+            );
+            conn.execute(
+                "DELETE FROM user_sessions WHERE user_id = ?1 AND token != ?2",
+                rusqlite::params![user_id, kt],
+            )
+        }
+        None => {
+            let _ = conn.execute(
+                "UPDATE oidc_sessions SET revoked = 1 WHERE user_id = ?1",
+                [user_id],
+            );
+            conn.execute("DELETE FROM user_sessions WHERE user_id = ?1", [user_id])
+        }
     }
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     Ok(n)

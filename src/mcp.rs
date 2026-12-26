@@ -100,6 +100,26 @@ struct McpCaller {
     auth_method: &'static str,
 }
 
+fn can_view_recipe(caller: Option<&McpCaller>, recipe: &Recipe) -> bool {
+    if recipe.is_public {
+        return true;
+    }
+    let Some(c) = caller else {
+        return false;
+    };
+    c.is_admin || recipe.owner_id == c.id || storage::is_recipe_shared_with_user(&recipe.id, &c.id)
+}
+
+fn load_viewable_recipe_for_caller(caller: Option<&McpCaller>, id: &str) -> Option<Recipe> {
+    let uid = caller.map(|c| c.id.as_str());
+    let recipe = storage::read_recipe_for_user(id, uid)?;
+    if can_view_recipe(caller, &recipe) {
+        Some(recipe)
+    } else {
+        None
+    }
+}
+
 fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
     // 1. Bearer token (env API_TOKEN, user-scoped DB token, or OAuth access token)
     if let Some(auth) = headers
@@ -109,7 +129,7 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
         if let Some(token) = auth.strip_prefix("Bearer ").map(str::trim) {
             if !token.is_empty() {
                 if let Some(ref env_tok) = state.api_token {
-                    if token == env_tok {
+                    if storage::ct_eq(token.as_bytes(), env_tok.as_bytes()) {
                         let (admin_id, admin_email) = storage::list_users()
                             .into_iter()
                             .find(|u| u.is_admin)
@@ -145,25 +165,11 @@ fn resolve_caller(state: &AppState, headers: &HeaderMap) -> Option<McpCaller> {
         }
     }
 
-    // 2. Signed session cookie
+    // 2. Signed session cookie (legacy literal "true" is rejected)
     let jar: PrivateCookieJar = PrivateCookieJar::from_headers(headers, state.key.clone());
     if let Some(c) = jar.get("admin_session") {
         let val = c.value();
-        if val == "true" {
-            let (admin_id, admin_email) = storage::list_users()
-                .into_iter()
-                .find(|u| u.is_admin)
-                .map(|u| (u.id, u.email))
-                .unwrap_or_default();
-            if !admin_id.is_empty() {
-                return Some(McpCaller {
-                    id: admin_id,
-                    email: admin_email,
-                    is_admin: true,
-                    auth_method: "session_cookie",
-                });
-            }
-        } else if let Some(uid) = storage::resolve_session_user_id(val) {
+        if let Some(uid) = storage::resolve_session_user_id(val) {
             let (email, is_admin) = storage::find_user_by_id(&uid)
                 .map(|u| (u.email, u.is_admin))
                 .unwrap_or_else(|| (uid.clone(), storage::is_user_admin(&uid)));
@@ -951,8 +957,7 @@ async fn tools_call(
             let Some(id) = args.get("id").and_then(Value::as_str) else {
                 return Err(RpcError::params("Missing required argument: id"));
             };
-            let uid = caller.map(|c| c.id.as_str());
-            match storage::read_recipe_for_user(id, uid) {
+            match load_viewable_recipe_for_caller(caller, id) {
                 Some(r) => tool_text(&serde_json::to_value(r).unwrap_or(Value::Null)),
                 None => tool_error(format!("Recipe not found: {id}")),
             }
@@ -1146,6 +1151,9 @@ async fn tools_call(
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
                     return Err(RpcError::params("Missing required argument: id"));
                 };
+                if load_viewable_recipe_for_caller(Some(c), id).is_none() {
+                    return Ok(rpc_tool_not_found(id));
+                }
                 match storage::toggle_recipe_favorite(&c.id, id) {
                     Ok(fav) => tool_text(&json!({ "id": id, "favorite": fav })),
                     Err(e) => tool_error(format!("Failed to toggle favorite: {e}")),
@@ -1158,6 +1166,9 @@ async fn tools_call(
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
                     return Err(RpcError::params("Missing required argument: id"));
                 };
+                if load_viewable_recipe_for_caller(Some(c), id).is_none() {
+                    return Ok(rpc_tool_not_found(id));
+                }
                 let notes = storage::get_recipe_notes(&c.id, id).unwrap_or_default();
                 tool_text(&json!({ "id": id, "notes": notes }))
             }
@@ -1168,6 +1179,9 @@ async fn tools_call(
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
                     return Err(RpcError::params("Missing required argument: id"));
                 };
+                if load_viewable_recipe_for_caller(Some(c), id).is_none() {
+                    return Ok(rpc_tool_not_found(id));
+                }
                 let notes = args.get("notes").and_then(Value::as_str).unwrap_or("");
                 match storage::save_recipe_notes(&c.id, id, notes) {
                     Ok(_) => tool_text(&json!({ "saved": true, "id": id })),
@@ -1239,7 +1253,7 @@ async fn tools_call(
                     .unwrap_or_default();
                 let mut recipes = Vec::new();
                 for id in &ids {
-                    if let Some(r) = storage::read_recipe_for_user(id, Some(&c.id)) {
+                    if let Some(r) = load_viewable_recipe_for_caller(Some(c), id) {
                         recipes.push(r);
                     }
                 }
@@ -1508,16 +1522,18 @@ async fn tools_call(
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
                     return Err(RpcError::params("Missing required argument: id"));
                 };
-                if storage::read_recipe_for_user(id, Some(&c.id)).is_none() {
+                if load_viewable_recipe_for_caller(Some(c), id).is_none() {
                     return Ok(rpc_tool_not_found(id));
                 }
                 let rating = args.get("rating").and_then(Value::as_i64).map(|r| r as i32);
                 let note = args.get("note").and_then(Value::as_str).unwrap_or("");
+                let combustion_csv = args
+                    .get("combustion_csv")
+                    .and_then(Value::as_str)
+                    .filter(|s| crate::api::is_safe_upload_csv_path(s))
+                    .map(|s| s.to_string());
                 let meta = storage::CookLogMeta {
-                    combustion_csv: args
-                        .get("combustion_csv")
-                        .and_then(Value::as_str)
-                        .map(|s| s.to_string()),
+                    combustion_csv,
                     cook_duration_sec: args.get("cook_duration_sec").and_then(Value::as_i64),
                     rest_duration_sec: args.get("rest_duration_sec").and_then(Value::as_i64),
                     pull_temp_c: args
@@ -1553,7 +1569,8 @@ async fn tools_call(
         },
         "get_combustion_live" => match require_auth(caller) {
             Err(e) => e,
-            Ok(_) => {
+            Ok(c) => {
+                let scope = storage::resolve_household_scope(&c.id);
                 let hub = crate::live_probe::LiveProbeHub::global();
                 let probe_id = args.get("probe_id").and_then(Value::as_str);
                 let since = args.get("since").and_then(Value::as_u64);
@@ -1561,16 +1578,17 @@ async fn tools_call(
                 let snap = if let (Some(s), Some(w)) = (since, wait)
                     && w > 0
                 {
-                    hub.wait_for_update(s, w, probe_id, None).await
+                    hub.wait_for_update(&scope, s, w, probe_id, None).await
                 } else {
-                    hub.snapshot(probe_id)
+                    hub.snapshot(&scope, probe_id)
                 };
                 tool_text(&serde_json::to_value(snap).unwrap_or(Value::Null))
             }
         },
         "push_combustion_reading" => match require_auth(caller) {
             Err(e) => e,
-            Ok(_) => {
+            Ok(c) => {
+                let scope = storage::resolve_household_scope(&c.id);
                 let Some(core_c) = args.get("core_c").and_then(Value::as_f64) else {
                     return Err(RpcError::params("Missing required argument: core_c"));
                 };
@@ -1622,26 +1640,30 @@ async fn tools_call(
                         .unwrap_or(0.0)
                         .max(0.0),
                 };
-                let seq = crate::live_probe::LiveProbeHub::global().push(reading);
-                tool_text(&json!({ "ok": true, "seq": seq }))
+                match crate::live_probe::LiveProbeHub::global().push(&scope, reading) {
+                    Ok(seq) => tool_text(&json!({ "ok": true, "seq": seq })),
+                    Err(e) => tool_error(e),
+                }
             }
         },
         "clear_combustion_live" => match require_auth(caller) {
             Err(e) => e,
-            Ok(_) => {
+            Ok(c) => {
+                let scope = storage::resolve_household_scope(&c.id);
                 let probe_id = args
                     .get("probe_id")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("*");
-                let seq = crate::live_probe::LiveProbeHub::global().clear(probe_id);
+                let seq = crate::live_probe::LiveProbeHub::global().clear(&scope, probe_id);
                 tool_text(&json!({ "ok": true, "seq": seq, "action": "clear" }))
             }
         },
         "archive_combustion_live" => match require_auth(caller) {
             Err(e) => e,
             Ok(c) => {
+                let scope = storage::resolve_household_scope(&c.id);
                 let recipe_id = args
                     .get("recipe_id")
                     .and_then(Value::as_str)
@@ -1649,7 +1671,7 @@ async fn tools_call(
                     .filter(|s| !s.is_empty())
                     .unwrap_or("unassigned");
                 if recipe_id != "unassigned"
-                    && storage::read_recipe_for_user(recipe_id, Some(&c.id)).is_none()
+                    && load_viewable_recipe_for_caller(Some(c), recipe_id).is_none()
                 {
                     return Ok(rpc_tool_not_found(recipe_id));
                 }
@@ -1660,7 +1682,7 @@ async fn tools_call(
                     .filter(|s| !s.is_empty())
                     .unwrap_or("default");
                 let Some(snap) =
-                    crate::live_probe::LiveProbeHub::global().take_for_archive(probe_id)
+                    crate::live_probe::LiveProbeHub::global().take_for_archive(&scope, probe_id)
                 else {
                     return Ok(tool_error(format!(
                         "No live probe session found for probe_id: {probe_id}"

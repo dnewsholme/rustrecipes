@@ -130,6 +130,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   const [dragSectionKey, setDragSectionKey] = useState<ToggleableSection | null>(null);
   const [activeTab, setActiveTab] = useState<'general' | 'layout' | 'household' | 'security'>('general');
   const [household, setHousehold] = useState<any | null>(null);
+  const [pendingInvites, setPendingInvites] = useState<any[]>([]);
   const [loadingHousehold, setLoadingHousehold] = useState(false);
   const [hhName, setHhName] = useState('');
   const [hhCode, setHhCode] = useState('');
@@ -203,6 +204,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     try {
       const res = await api.getHousehold();
       setHousehold(res.household || null);
+      setPendingInvites(Array.isArray(res.pending_invites) ? res.pending_invites : []);
     } catch {
       // ignore
     } finally {
@@ -311,11 +313,37 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
     if (!memberEmail.trim()) return;
     try {
       const res = await api.addHouseholdMember(memberEmail.trim());
-      setHousehold(res.household);
+      if (res.household) setHousehold(res.household);
       setMemberEmail('');
-      showNotice('ok', 'Added user to your household.');
+      if (res.invited) {
+        showNotice('ok', 'Invitation sent.');
+        loadHousehold();
+      } else {
+        showNotice('ok', 'Added user to your household.');
+      }
     } catch (err: any) {
       showNotice('err', err.message || 'Could not add user to household.');
+    }
+  };
+
+  const handleAcceptInvite = async (inviteId: string) => {
+    try {
+      const res = await api.acceptHouseholdInvite(inviteId);
+      setHousehold(res.household || null);
+      setPendingInvites((prev) => prev.filter((inv) => inv.id !== inviteId));
+      showNotice('ok', 'Joined household.');
+    } catch (err: any) {
+      showNotice('err', err.message || 'Failed to accept invitation.');
+    }
+  };
+
+  const handleDeclineInvite = async (inviteId: string) => {
+    try {
+      await api.declineHouseholdInvite(inviteId);
+      setPendingInvites((prev) => prev.filter((inv) => inv.id !== inviteId));
+      showNotice('ok', 'Invitation declined.');
+    } catch (err: any) {
+      showNotice('err', err.message || 'Failed to decline invitation.');
     }
   };
 
@@ -1316,6 +1344,56 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
             Members of the same household automatically share shopping lists and meal plans.
           </p>
+
+          {pendingInvites.length > 0 && (
+            <div id="household-pending-invites" style={{ display: 'grid', gap: '0.5rem' }}>
+              <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                Pending Invitations ({pendingInvites.length})
+              </div>
+              {pendingInvites.map((inv: any) => (
+                <div
+                  key={inv.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
+                    flexWrap: 'wrap',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: '8px',
+                    background: 'var(--bg-primary)',
+                    border: '1px solid var(--border)',
+                    fontSize: '0.88rem',
+                  }}
+                >
+                  <div style={{ minWidth: 0, wordBreak: 'break-word' }}>
+                    <strong>{inv.household_name || inv.name || 'Household'}</strong>
+                    {inv.invited_by_email && (
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        Invited by {inv.invited_by_email}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.45rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleAcceptInvite(inv.id)}
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => handleDeclineInvite(inv.id)}
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {loadingHousehold ? (
             <div style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>Loading household...</div>

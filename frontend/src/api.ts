@@ -41,14 +41,103 @@ export function getAppBase(): string {
 
 export const getApiBase = (): string => `${getAppBase()}/api/v1`;
 
+/**
+ * Validates an external or relative navigation URL, allowing only `http:`, `https:`,
+ * or safe same-origin relative paths starting with `/` (and not `//`).
+ * Rejects `data:`, `javascript:`, `blob:`, `file:`, `intent:`, and control characters.
+ */
+export function sanitizeExternalUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return null;
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a Combustion CSV or other local upload URL, strictly allowing only
+ * same-origin `/uploads/...` paths (rejecting external origins, traversal, and other schemes).
+ */
+export function resolveUploadUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim().replace(/&amp;/g, '&');
+  if (!trimmed || /[\u0000-\u001F\u007F\\]/.test(trimmed)) return null;
+  if (trimmed.startsWith('data:') || trimmed.startsWith('javascript:') || trimmed.startsWith('blob:') || trimmed.startsWith('file:')) {
+    return null;
+  }
+
+  const appBase = getAppBase();
+  let path = trimmed;
+
+  // If an absolute URL is provided, require it to be same-origin
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const parsed = new URL(path);
+      if (!origin || parsed.origin !== origin) return null;
+      path = parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  // Strip query/hash for validation
+  path = path.split(/[?#]/)[0];
+  if (!path.startsWith('/')) path = '/' + path;
+  if (path.includes('..')) return null;
+
+  if (appBase && path.startsWith(appBase + '/')) {
+    path = path.slice(appBase.length);
+  } else if (path.startsWith('/recipes/')) {
+    path = path.slice('/recipes'.length);
+  }
+  if (path.startsWith('/data/uploads/')) {
+    path = path.replace('/data/uploads/', '/uploads/');
+  }
+
+  if (!path.startsWith('/uploads/')) {
+    if (
+      /\.csv$/i.test(path) ||
+      /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(path)
+    ) {
+      path = '/uploads' + path;
+    } else {
+      return null;
+    }
+  }
+
+  // Ensure no double slashes or traversal after normalization
+  if (path.startsWith('//') || path.includes('..')) return null;
+
+  return appBase ? `${appBase}${path}` : path;
+}
+
+const SAFE_IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i;
+
 export function resolveMediaUrl(url: string | null | undefined): string {
   if (!url) return '';
   const trimmed = url.trim().replace(/&amp;/g, '&');
-  if (!trimmed) return '';
+  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return '';
 
-  // Data URLs (e.g. data:image/png;base64,...)
-  if (trimmed.startsWith('data:')) {
-    return trimmed;
+  // Data URLs strictly limited to safe raster image base64 types
+  if (trimmed.toLowerCase().startsWith('data:')) {
+    return SAFE_IMAGE_DATA_URI_RE.test(trimmed) ? trimmed : '';
+  }
+
+  // Reject dangerous schemes explicitly
+  if (/^(javascript|vbscript|blob|file|intent):/i.test(trimmed)) {
+    return '';
   }
 
   const appBase = getAppBase();
@@ -406,7 +495,7 @@ export const api = {
     });
   },
 
-  async loginPasskeyFinish(payload: { auth_id: string; email: string; credential: any }): Promise<{ status: string }> {
+  async loginPasskeyFinish(payload: { auth_id: string; email?: string; credential: any }): Promise<{ status: string }> {
     return request('/auth/passkeys/login/finish', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -882,8 +971,8 @@ export const api = {
   },
 
   // #6 Shared Household
-  async getHousehold(): Promise<{ household: any | null }> {
-    return request<{ household: any | null }>('/household');
+  async getHousehold(): Promise<{ household: any | null; pending_invites?: any[] }> {
+    return request<{ household: any | null; pending_invites?: any[] }>('/household');
   },
 
   async createHousehold(name: string): Promise<{ household: any }> {
@@ -904,10 +993,27 @@ export const api = {
     await request<void>('/household/leave', { method: 'POST' });
   },
 
-  async addHouseholdMember(email: string): Promise<{ household: any }> {
-    return request<{ household: any }>('/household/members', {
+  async addHouseholdMember(
+    email: string
+  ): Promise<{ household: any; invited?: boolean; pending_invite_id?: string }> {
+    return request<{ household: any; invited?: boolean; pending_invite_id?: string }>(
+      '/household/members',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      }
+    );
+  },
+
+  async acceptHouseholdInvite(id: string): Promise<{ household: any }> {
+    return request<{ household: any }>(`/household/invites/${encodeURIComponent(id)}/accept`, {
       method: 'POST',
-      body: JSON.stringify({ email }),
+    });
+  },
+
+  async declineHouseholdInvite(id: string): Promise<void> {
+    await request<void>(`/household/invites/${encodeURIComponent(id)}/decline`, {
+      method: 'POST',
     });
   },
 

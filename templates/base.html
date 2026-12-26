@@ -995,43 +995,79 @@
 
         async function fetchPasskeys() {
             const container = document.getElementById('passkeys-list-container');
-            container.innerHTML = '<div style="font-size: 0.85rem; color: var(--text-secondary); text-align: center; padding: 1rem 0;">Loading keys...</div>';
+            container.textContent = '';
+            const statusEl = document.createElement('div');
+            statusEl.style.fontSize = '0.85rem';
+            statusEl.style.color = 'var(--text-secondary)';
+            statusEl.style.textAlign = 'center';
+            statusEl.style.padding = '1rem 0';
+            statusEl.textContent = 'Loading keys...';
+            container.appendChild(statusEl);
             try {
                 const res = await fetch('{{ app_base }}/api/v1/auth/passkeys');
                 if (!res.ok) throw new Error('Failed to load passkeys');
                 const keys = await res.json();
-                
-                if (keys.length === 0) {
-                    container.innerHTML = '<div style="font-size: 0.85rem; color: var(--text-secondary); text-align: center; padding: 1rem 0;">No registered passkeys yet.</div>';
+
+                container.textContent = '';
+                if (!Array.isArray(keys) || keys.length === 0) {
+                    statusEl.textContent = 'No registered passkeys yet.';
+                    container.appendChild(statusEl);
                     return;
                 }
 
-                container.innerHTML = keys.map(key => `
-                    <div style="display: flex; justify-content: space-between; align-items: center; background: var(--bg-color); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 0.75rem 1rem;">
-                        <div>
-                            <div style="font-size: 0.9rem; font-weight: 600; color: var(--text-color);">${escapePasskeyHtml(key.name)}</div>
-                            <div style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.15rem;">Registered: ${key.created_at}</div>
-                        </div>
-                        <button onclick="deletePasskey('${key.id}')" class="delete-passkey-item-btn" style="background: none; border: none; cursor: pointer; color: var(--danger); padding: 0.25rem; display: flex; align-items: center;" title="Delete Key">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                        </button>
-                    </div>
-                `).join('');
-            } catch (err) {
-                container.innerHTML = `<div style="font-size: 0.85rem; color: var(--danger); text-align: center; padding: 1rem 0;">Error loading keys: ${err.message}</div>`;
-            }
-        }
+                keys.forEach((key) => {
+                    const row = document.createElement('div');
+                    row.style.cssText = 'display: flex; justify-content: space-between; align-items: center; background: var(--bg-color); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 0.75rem 1rem;';
 
-        function escapePasskeyHtml(str) {
-            const div = document.createElement('div');
-            div.textContent = str;
-            return div.innerHTML;
+                    const info = document.createElement('div');
+                    const nameEl = document.createElement('div');
+                    nameEl.style.cssText = 'font-size: 0.9rem; font-weight: 600; color: var(--text-color);';
+                    nameEl.textContent = key.name || 'Passkey';
+                    const metaEl = document.createElement('div');
+                    metaEl.style.cssText = 'font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.15rem;';
+                    metaEl.textContent = `Registered: ${key.created_at || ''}`;
+                    info.appendChild(nameEl);
+                    info.appendChild(metaEl);
+
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'delete-passkey-item-btn';
+                    btn.title = 'Delete Key';
+                    btn.style.cssText = 'background: none; border: none; cursor: pointer; color: var(--danger); padding: 0.25rem; display: flex; align-items: center;';
+                    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                    svg.setAttribute('width', '18');
+                    svg.setAttribute('height', '18');
+                    svg.setAttribute('viewBox', '0 0 24 24');
+                    svg.setAttribute('fill', 'none');
+                    svg.setAttribute('stroke', 'currentColor');
+                    svg.setAttribute('stroke-width', '2');
+                    svg.setAttribute('stroke-linecap', 'round');
+                    svg.setAttribute('stroke-linejoin', 'round');
+                    const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+                    poly.setAttribute('points', '3 6 5 6 21 6');
+                    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                    path.setAttribute('d', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2');
+                    svg.appendChild(poly);
+                    svg.appendChild(path);
+                    btn.appendChild(svg);
+                    btn.addEventListener('click', () => deletePasskey(key.id));
+
+                    row.appendChild(info);
+                    row.appendChild(btn);
+                    container.appendChild(row);
+                });
+            } catch (err) {
+                container.textContent = '';
+                statusEl.style.color = 'var(--danger)';
+                statusEl.textContent = `Error loading keys: ${err.message}`;
+                container.appendChild(statusEl);
+            }
         }
 
         async function deletePasskey(keyId) {
             if (!confirm('Are you sure you want to delete this passkey?')) return;
             try {
-                const res = await fetch(`{{ app_base }}/api/v1/auth/passkeys/${keyId}`, { method: 'DELETE' });
+                const res = await fetch(`{{ app_base }}/api/v1/auth/passkeys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
                 if (!res.ok) throw new Error(await res.text());
                 showPasskeyAlert('Passkey deleted successfully', true);
                 fetchPasskeys();

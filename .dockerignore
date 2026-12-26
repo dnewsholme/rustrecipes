@@ -4,3 +4,13 @@ target/
 data/
 **/*.rs.bk
 .DS_Store
+geminiapikey.txt
+rustrecipes.yaml
+*.env
+.env*
+node_modules/
+frontend/node_modules/
+frontend/dist/
+coverage-playwright/
+playwright-report/
+test-results/
