@@ -39,6 +39,7 @@ interface MealPlanViewProps {
   onCountChange?: (count: number) => void;
   onMealsChange?: () => void;
   onNavigateToShopping: () => void;
+  onToast?: (msg: string, type?: 'ok' | 'err') => void;
 }
 
 export const MealPlanView: React.FC<MealPlanViewProps> = ({
@@ -48,6 +49,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   onCountChange,
   onMealsChange,
   onNavigateToShopping,
+  onToast,
 }) => {
   const [meals, setMeals] = useState<MealPlanItem[]>([]);
   const [availableRecipes, setAvailableRecipes] = useState<Recipe[]>(propRecipes || []);
@@ -56,6 +58,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   const [selectedSuggestionId, setSelectedSuggestionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [dragOverZone, setDragOverZone] = useState<string | null>(null);
   const [household, setHousehold] = useState<any | null>(null);
@@ -308,30 +311,61 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   };
 
   const handleSuggestWeek = async () => {
+    if (suggesting) return;
+    const orderedDays =
+      weekStartsOn === 'sunday'
+        ? (['Sunday', ...DAYS_OF_WEEK.slice(0, 6)] as const)
+        : DAYS_OF_WEEK;
     const usedDays = new Set(meals.map((m) => (m.day_of_week || '').toLowerCase()));
-    const emptyDays = DAYS_OF_WEEK.filter((d) => !usedDays.has(d.toLowerCase()));
-    if (emptyDays.length === 0) return;
-    const plannedIds = new Set(meals.map((m) => m.recipe_id));
-    const candidates = availableRecipes
-      .filter((r) => !plannedIds.has(r.id))
-      .map((r) => {
-        let score = 0;
-        if (r.favorite) score += 100;
-        if (r.avg_rating) score += r.avg_rating * 15;
-        if (!r.last_made_at) score += 40;
-        else if (Date.now() / 1000 - r.last_made_at < 7 * 86400) score -= 30;
-        score += Math.random() * 25;
-        return { r, score };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, emptyDays.length);
-    if (candidates.length === 0) return;
-    for (let i = 0; i < candidates.length; i++) {
-      await api.toggleMealPlan(candidates[i].r.id).catch(() => {});
-      await api.assignMealPlanDay(candidates[i].r.id, emptyDays[i]).catch(() => {});
+    const emptyDays = orderedDays.filter((d) => !usedDays.has(d.toLowerCase()));
+    if (emptyDays.length === 0) {
+      onToast?.('All days of the week already have meals planned.', 'ok');
+      return;
     }
-    await loadMeals();
-    onMealsChange?.();
+
+    setSuggesting(true);
+    try {
+      let pool = availableRecipes;
+      if (pool.length === 0) {
+        const res = await api.getRecipes();
+        pool = res.recipes || [];
+        setAvailableRecipes(pool);
+      }
+      const plannedIds = new Set(meals.map((m) => m.recipe_id));
+      const candidates = pool
+        .filter((r) => !plannedIds.has(r.id))
+        .map((r) => {
+          let score = 0;
+          if (r.favorite) score += 100;
+          if (r.avg_rating) score += r.avg_rating * 15;
+          if (!r.last_made_at) score += 40;
+          else if (Date.now() / 1000 - r.last_made_at < 7 * 86400) score -= 30;
+          score += Math.random() * 25;
+          return { r, score };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, emptyDays.length);
+      if (candidates.length === 0) {
+        onToast?.('No additional unplanned recipes available to suggest.', 'ok');
+        return;
+      }
+
+      await api.addToMealPlan(candidates.map((c) => c.r.id));
+      for (let i = 0; i < candidates.length; i++) {
+        await api.assignMealPlanDay(candidates[i].r.id, emptyDays[i]);
+      }
+      await loadMeals();
+      onToast?.(
+        `Added ${candidates.length} suggested meal${candidates.length === 1 ? '' : 's'} to your week`,
+        'ok'
+      );
+    } catch (err) {
+      console.error('Failed to suggest meal plan', err);
+      onToast?.('Failed to suggest meal plan. Please try again.', 'err');
+      await loadMeals().catch(() => {});
+    } finally {
+      setSuggesting(false);
+    }
   };
 
   const handleSyncToShoppingList = async () => {
@@ -733,11 +767,12 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
             type="button"
             id="meal-plan-suggest-btn"
             onClick={handleSuggestWeek}
+            disabled={suggesting}
             className="btn btn-secondary btn-sm no-print"
             title="Auto-fill empty days with favorites and least-recently-cooked recipes"
           >
             <Plus size={15} />
-            <span>Suggest Week</span>
+            <span>{suggesting ? 'Suggesting...' : 'Suggest Week'}</span>
           </button>
           {meals.length > 0 && (
             <>

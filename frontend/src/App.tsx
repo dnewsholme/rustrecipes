@@ -1931,6 +1931,7 @@ export const App: React.FC = () => {
             onCountChange={setMealPlanCount}
             onMealsChange={loadPlannedMeals}
             onNavigateToShopping={() => navigateTo('shopping-list')}
+            onToast={showToast}
           />
         )}
 

@@ -250,4 +250,18 @@ test.describe('Meal Planner', () => {
     await page.goto('/meal-plan');
     await expect(page.locator('#meal-day-unassigned').locator('.meal-plan-card', { hasText: recipeTitle })).toHaveCount(0);
   });
+
+  test('should suggest meals for empty days when clicking Suggest Week', async ({ page }) => {
+    await page.goto('/meal-plan');
+    await expect(page.locator('.meal-plan-card')).toHaveCount(0);
+
+    await page.locator('#meal-plan-suggest-btn').click();
+    await expect(page.locator('#meal-day-monday .meal-plan-card')).toHaveCount(1);
+    const suggestedCount = await page.locator('.meal-plan-card').count();
+    expect(suggestedCount).toBeGreaterThan(0);
+
+    // Reload and confirm the suggested meal persisted on the backend
+    await page.reload();
+    await expect(page.locator('#meal-day-monday .meal-plan-card')).toHaveCount(1);
+  });
 });
