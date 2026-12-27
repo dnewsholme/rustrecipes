@@ -15,6 +15,114 @@ use serde_json::{Value, json};
 
 use crate::{AppState, models::Recipe, storage};
 
+const DESSERT_TAGS: &[&str] = &[
+    "dessert",
+    "desserts",
+    "pudding",
+    "puddings",
+    "sweet",
+    "sweets",
+    "sweet treat",
+    "sweet treats",
+    "cake",
+    "cakes",
+    "cupcake",
+    "cupcakes",
+    "cookie",
+    "cookies",
+    "brownie",
+    "brownies",
+    "cheesecake",
+    "cheesecakes",
+    "ice cream",
+    "ice-cream",
+    "gelato",
+    "sorbet",
+    "tiramisu",
+    "mousse",
+    "crumble",
+    "crumbles",
+    "biscuit",
+    "biscuits",
+    "fudge",
+    "candy",
+    "confectionery",
+    "patisserie",
+    "scone",
+    "scones",
+    "flapjack",
+    "flapjacks",
+    "muffin",
+    "muffins",
+    "sweet pastry",
+    "dessert pie",
+    "sweet tart",
+    "fruit tart",
+    "lemon tart",
+    "chocolate tart",
+];
+
+const SAVORY_COURSE_TAGS: &[&str] = &[
+    "dinner",
+    "main",
+    "main course",
+    "entree",
+    "lunch",
+    "savory",
+    "savoury",
+    "starter",
+    "appetizer",
+    "side",
+    "soup",
+    "salad",
+];
+
+static DESSERT_TITLE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:cheesecakes?|brownies?|cupcakes?|tiramisu|panna cotta|cr[eè]me br[uû]l[eé]e|ice cream|gelato|sorbet|milkshakes?|sundaes?|parfaits?|meringues?|pavlova|macarons?|truffles?|fudge|flapjacks?|shortbread|gingerbread|lemon drizzle|victoria sponge|sponge cake|banana bread|sticky toffee pudding|bread and butter pudding|rice pudding|chocolate mousse|crumbles?|(?:apple|cherry|pecan|pumpkin|key lime|banoffee|blueberry|rhubarb|peach|lemon meringue|chocolate|berry) pie|(?:bakewell|treacle|lemon|chocolate|fruit|custard|jam|berry) tart|cookies?|scones?|doughnuts?|donuts?|churros?|profiteroles?|eclairs?|baklava|clafoutis|cobbler|affogato|cannoli|blondies?|rocky road|eton mess|trifle|tarte tatin|chocolate fondant|red velvet|cinnamon rolls?)\b",
+    )
+    .expect("valid dessert title regex")
+});
+
+static CAKE_TITLE_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bcakes?\b").expect("valid cake regex"));
+
+static SAVORY_CAKE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:fish|crab|potato|rice|oat|pan|corn|polenta|salmon|cod|tuna|bean|lentil|veggie|vegetable|chickpea)\s+cakes?\b|\boatcakes?\b|\bpancakes?\b",
+    )
+    .expect("valid savory cake regex")
+});
+
+pub(crate) fn is_dessert_recipe(recipe: &Recipe) -> bool {
+    let tags: Vec<String> = recipe
+        .tags
+        .iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tags
+        .iter()
+        .any(|t| t.contains("dessert") || DESSERT_TAGS.contains(&t.as_str()))
+    {
+        return true;
+    }
+    if tags
+        .iter()
+        .any(|t| SAVORY_COURSE_TAGS.contains(&t.as_str()))
+    {
+        return false;
+    }
+    let title = recipe.title.trim();
+    if DESSERT_TITLE_RE.is_match(title) {
+        return true;
+    }
+    if CAKE_TITLE_RE.is_match(title) && !SAVORY_CAKE_RE.is_match(title) {
+        return true;
+    }
+    false
+}
+
 /// MCP revisions supporting the `initialize` handshake, newest first.
 pub const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const PARSE_ERROR: i64 = -32700;
@@ -685,7 +793,7 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "suggest_meal_plan",
-            "description": "Suggest recipes for the week prioritizing favorites, highest-rated, and least-recently-made dishes.",
+            "description": "Suggest recipes for the week prioritizing favorites, highest-rated, and least-recently-made dishes (excludes desserts by default unless a tag filter is specified).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1477,7 +1585,7 @@ async fn tools_call(
                         if let Some(ref tf) = tag_filter {
                             r.tags.iter().any(|t| t.to_lowercase() == *tf)
                         } else {
-                            true
+                            !is_dessert_recipe(r)
                         }
                     })
                     .map(|r| {
@@ -2419,5 +2527,33 @@ mod tests {
         )
         .await;
         assert_eq!(cleared["result"]["isError"], false);
+    }
+
+    #[test]
+    fn test_is_dessert_recipe() {
+        let make = |title: &str, tags: &[&str]| Recipe {
+            id: "test-id".to_string(),
+            title: title.to_string(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+
+        assert!(is_dessert_recipe(&make("Mystery Dish", &["dessert"])));
+        assert!(is_dessert_recipe(&make("Mystery Dish", &["Pudding"])));
+        assert!(is_dessert_recipe(&make(
+            "Mystery Dish",
+            &["Chocolate Dessert"]
+        )));
+        assert!(is_dessert_recipe(&make("Chocolate Brownies", &[])));
+        assert!(is_dessert_recipe(&make("Apple Pie", &[])));
+        assert!(is_dessert_recipe(&make("Sticky Toffee Pudding", &[])));
+        assert!(is_dessert_recipe(&make("Victoria Sponge Cake", &[])));
+
+        assert!(!is_dessert_recipe(&make("Shepherd's Pie", &[])));
+        assert!(!is_dessert_recipe(&make("Yorkshire Pudding", &[])));
+        assert!(!is_dessert_recipe(&make("Sweet Potato Curry", &[])));
+        assert!(!is_dessert_recipe(&make("Crispy Fish Cakes", &[])));
+        assert!(!is_dessert_recipe(&make("Roast Chicken", &[])));
+        assert!(!is_dessert_recipe(&make("Chocolate Brownies", &["dinner"])));
     }
 }

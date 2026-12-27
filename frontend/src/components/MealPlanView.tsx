@@ -32,6 +32,93 @@ export const DAYS_OF_WEEK = [
   'Sunday',
 ] as const;
 
+const DESSERT_TAGS = new Set([
+  'dessert',
+  'desserts',
+  'pudding',
+  'puddings',
+  'sweet',
+  'sweets',
+  'sweet treat',
+  'sweet treats',
+  'cake',
+  'cakes',
+  'cupcake',
+  'cupcakes',
+  'cookie',
+  'cookies',
+  'brownie',
+  'brownies',
+  'cheesecake',
+  'cheesecakes',
+  'ice cream',
+  'ice-cream',
+  'gelato',
+  'sorbet',
+  'tiramisu',
+  'mousse',
+  'crumble',
+  'crumbles',
+  'biscuit',
+  'biscuits',
+  'fudge',
+  'candy',
+  'confectionery',
+  'patisserie',
+  'scone',
+  'scones',
+  'flapjack',
+  'flapjacks',
+  'muffin',
+  'muffins',
+  'sweet pastry',
+  'dessert pie',
+  'sweet tart',
+  'fruit tart',
+  'lemon tart',
+  'chocolate tart',
+]);
+
+const SAVORY_COURSE_TAGS = new Set([
+  'dinner',
+  'main',
+  'main course',
+  'entree',
+  'lunch',
+  'savory',
+  'savoury',
+  'starter',
+  'appetizer',
+  'side',
+  'soup',
+  'salad',
+]);
+
+const DESSERT_TITLE_RE =
+  /\b(?:cheesecakes?|brownies?|cupcakes?|tiramisu|panna cotta|cr[eè]me br[uû]l[eé]e|ice cream|gelato|sorbet|milkshakes?|sundaes?|parfaits?|meringues?|pavlova|macarons?|truffles?|fudge|flapjacks?|shortbread|gingerbread|lemon drizzle|victoria sponge|sponge cake|banana bread|sticky toffee pudding|bread and butter pudding|rice pudding|chocolate mousse|crumbles?|(?:apple|cherry|pecan|pumpkin|key lime|banoffee|blueberry|rhubarb|peach|lemon meringue|chocolate|berry) pie|(?:bakewell|treacle|lemon|chocolate|fruit|custard|jam|berry) tart|cookies?|scones?|doughnuts?|donuts?|churros?|profiteroles?|eclairs?|baklava|clafoutis|cobbler|affogato|cannoli|blondies?|rocky road|eton mess|trifle|tarte tatin|chocolate fondant|red velvet|cinnamon rolls?)\b/i;
+
+const CAKE_TITLE_RE = /\bcakes?\b/i;
+const SAVORY_CAKE_RE =
+  /\b(?:fish|crab|potato|rice|oat|pan|corn|polenta|salmon|cod|tuna|bean|lentil|veggie|vegetable|chickpea)\s+cakes?\b|\boatcakes?\b|\bpancakes?\b/i;
+
+export function isDessertRecipe(recipe: Pick<Recipe, 'title' | 'tags'>): boolean {
+  const tags = (recipe.tags || []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  if (tags.some((t) => t.includes('dessert') || DESSERT_TAGS.has(t))) {
+    return true;
+  }
+  if (tags.some((t) => SAVORY_COURSE_TAGS.has(t))) {
+    return false;
+  }
+  const title = (recipe.title || '').trim();
+  if (DESSERT_TITLE_RE.test(title)) {
+    return true;
+  }
+  if (CAKE_TITLE_RE.test(title) && !SAVORY_CAKE_RE.test(title)) {
+    return true;
+  }
+  return false;
+}
+
 interface MealPlanViewProps {
   recipes?: Recipe[];
   weekStartsOn?: 'monday' | 'sunday';
@@ -333,7 +420,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
       }
       const plannedIds = new Set(meals.map((m) => m.recipe_id));
       const candidates = pool
-        .filter((r) => !plannedIds.has(r.id))
+        .filter((r) => !plannedIds.has(r.id) && !isDessertRecipe(r))
         .map((r) => {
           let score = 0;
           if (r.favorite) score += 100;
@@ -769,7 +856,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
             onClick={handleSuggestWeek}
             disabled={suggesting}
             className="btn btn-secondary btn-sm no-print"
-            title="Auto-fill empty days with favorites and least-recently-cooked recipes"
+            title="Auto-fill empty days with favorites and least-recently-cooked recipes (excludes desserts)"
           >
             <Plus size={15} />
             <span>{suggesting ? 'Suggesting...' : 'Suggest Week'}</span>
@@ -1193,6 +1280,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
           .filter(
             (r) =>
               !plannedIds.has(r.id) &&
+              !isDessertRecipe(r) &&
               (r.avg_rating ?? 0) >= 4 &&
               (r.last_made_at ?? 0) > 0 &&
               (r.last_made_at ?? 0) < thirtyDaysAgo

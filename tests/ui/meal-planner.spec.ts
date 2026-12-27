@@ -264,4 +264,32 @@ test.describe('Meal Planner', () => {
     await page.reload();
     await expect(page.locator('#meal-day-monday .meal-plan-card')).toHaveCount(1);
   });
+
+  test('should exclude desserts when clicking Suggest Week', async ({ page }) => {
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: 'TEST Chocolate Brownie Sundae',
+        tags: ['dessert'],
+        ingredients: ['200g dark chocolate'],
+        markdown: 'Bake and serve.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const dessert = await createRes.json();
+
+    try {
+      await page.goto('/meal-plan');
+      await expect(page.locator('.meal-plan-card')).toHaveCount(0);
+
+      await page.locator('#meal-plan-suggest-btn').click();
+      await expect(page.locator('#meal-day-monday .meal-plan-card')).toHaveCount(1);
+      const count = await page.locator('.meal-plan-card').count();
+      expect(count).toBeGreaterThanOrEqual(1);
+      await expect(
+        page.locator('.meal-plan-card', { hasText: 'TEST Chocolate Brownie Sundae' })
+      ).toHaveCount(0);
+    } finally {
+      await page.request.delete(`/api/v1/recipes/${encodeURIComponent(dessert.id)}`);
+    }
+  });
 });
