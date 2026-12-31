@@ -109,7 +109,8 @@ jobs:
           docker rm -f recipemanager-bin-extract >/dev/null 2>&1 || true
           docker create --name recipemanager-bin-extract recipemanager-builder:ci >/dev/null
           docker cp recipemanager-bin-extract:/out/recipemanager ./recipemanager-bin
-          chmod +x ./recipemanager-bin
+          docker cp recipemanager-bin-extract:/out/hash_password ./hash_password-bin
+          chmod +x ./recipemanager-bin ./hash_password-bin
 
       - name: Run Playwright UI tests & generate V8 coverage report
         run: |
@@ -117,9 +118,14 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           (cd frontend && npm ci && npm run build)
+          ADMIN_PW="${ADMIN_PASSWORD:-admin}"
+          ADMIN_HASH="${ADMIN_PASSWORD_HASH:-$(./hash_password-bin "$ADMIN_PW" | grep '^\$2')}"
+          rm -f data/recipes.db data/recipes.db-wal data/recipes.db-shm
+          rm -rf playwright/.auth coverage-playwright/raw
           mkdir -p data/recipes data/uploads
           PW_EXIT=0
-          CI=true PW_COVERAGE=1 USE_BINARY=1 BINARY_PATH=./recipemanager-bin COOKIE_SECURE=false ADMIN_EMAIL=admin@example.com \
+          CI=true PW_COVERAGE=1 USE_BINARY=1 BINARY_PATH=./recipemanager-bin COOKIE_SECURE=false \
+            ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD="$ADMIN_PW" ADMIN_PASSWORD_HASH="$ADMIN_HASH" \
             npx playwright test --project=chromium --workers=1 || PW_EXIT=$?
           node scripts/playwright-coverage-report.mjs || true
           exit "$PW_EXIT"
