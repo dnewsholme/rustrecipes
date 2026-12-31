@@ -7273,4 +7273,598 @@ mod tests {
         let reset_res = app.oneshot(reset_req).await.unwrap();
         assert_eq!(reset_res.status(), StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn test_combustion_live_ingest_archive_and_clear() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state.clone());
+        let uid = format!("probe-api-{}", uuid::Uuid::new_v4().as_simple());
+        save_test_user(&uid, &format!("{uid}@example.com"));
+        let cookie = session_cookie(&state, &uid);
+        let probe_id = format!("p-{}", uuid::Uuid::new_v4().as_simple());
+        let base_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            - 120;
+
+        // Unauthorized rejected
+        let unauth = Request::builder()
+            .method("POST")
+            .uri("/combustion/live")
+            .header("Content-Type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(unauth).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Push batch readings
+        let push_body = serde_json::json!({
+            "probe_id": probe_id,
+            "readings": [
+                { "probe_id": probe_id, "timestamp_sec": base_ts as f64, "core_c": 45.0, "surface_c": 60.0, "ambient_c": 180.0 },
+                { "probe_id": probe_id, "timestamp_sec": (base_ts + 30) as f64, "core_c": 52.5, "surface_c": 68.0, "ambient_c": 182.0 }
+            ]
+        });
+        let push_req = Request::builder()
+            .method("POST")
+            .uri("/combustion/live")
+            .header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .body(Body::from(push_body.to_string()))
+            .unwrap();
+        let push_res = app.clone().oneshot(push_req).await.unwrap();
+        assert_eq!(push_res.status(), StatusCode::OK);
+
+        // GET with after_ts
+        let get_req = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/combustion/live?probe_id={probe_id}&after_ts={base_ts}"
+            ))
+            .header("Cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        let get_res = app.clone().oneshot(get_req).await.unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let get_json: serde_json::Value =
+            serde_json::from_slice(&get_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(get_json["probes"].as_array().unwrap().len(), 1);
+
+        // Archive to unassigned cook log
+        let arch_req = Request::builder()
+            .method("POST")
+            .uri("/combustion/live")
+            .header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "probe_id": probe_id, "action": "archive" }).to_string(),
+            ))
+            .unwrap();
+        let arch_res = app.clone().oneshot(arch_req).await.unwrap();
+        assert_eq!(arch_res.status(), StatusCode::OK);
+        let arch_json: serde_json::Value =
+            serde_json::from_slice(&arch_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let log_id = arch_json["cook_log"]["id"].as_str().unwrap().to_string();
+        if let Some(csv_url) = arch_json["csv_url"].as_str() {
+            let fname = csv_url.trim_start_matches("/uploads/");
+            let _ = std::fs::remove_file(std::path::Path::new("data/uploads").join(fname));
+        }
+
+        // Clear
+        let clear_req = Request::builder()
+            .method("POST")
+            .uri("/combustion/live")
+            .header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "probe_id": probe_id, "action": "clear" }).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(clear_req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let _ = storage::delete_cook_log(&log_id, &uid);
+        let _ = storage::delete_user(&uid);
+    }
+
+    #[tokio::test]
+    async fn test_password_mfa_unlink_and_cook_log_made_at_api() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state.clone());
+        let uid = format!("sec-api-{}", uuid::Uuid::new_v4().as_simple());
+        let email = format!("{uid}@example.com");
+        let pw_hash = bcrypt::hash("old-password-123", 4).unwrap();
+        storage::save_user(&crate::models::User {
+            id: uid.clone(),
+            email: email.clone(),
+            password_hash: pw_hash,
+            created_at: "".to_string(),
+            is_admin: false,
+        })
+        .unwrap();
+        let cookie = session_cookie(&state, &uid);
+
+        // Short password rejected
+        let short_req = Request::builder()
+            .method("POST")
+            .uri("/user/password")
+            .header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "current_password": "old-password-123", "new_password": "123" })
+                    .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(short_req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Wrong current password rejected
+        let wrong_req = Request::builder()
+            .method("POST")
+            .uri("/user/password")
+            .header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "current_password": "wrong-password", "new_password": "new-password-456" })
+                    .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(wrong_req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Valid password change
+        let ok_req = Request::builder()
+            .method("POST")
+            .uri("/user/password")
+            .header("Cookie", &cookie)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "current_password": "old-password-123", "new_password": "new-password-456" })
+                    .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(ok_req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        // MFA status -> setup -> invalid enable -> valid enable -> invalid disable -> recovery disable
+        let st_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/user/mfa/status")
+                    .header("Cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(st_res.status(), StatusCode::OK);
+
+        let setup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/user/mfa/setup")
+                    .header("Cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(setup_res.status(), StatusCode::OK);
+        let setup_json: serde_json::Value =
+            serde_json::from_slice(&setup_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let secret = setup_json["secret"].as_str().unwrap().to_string();
+
+        // Invalid code fails
+        let bad_en = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/user/mfa/enable")
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"code":"000000"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_en.status(), StatusCode::BAD_REQUEST);
+
+        // Valid TOTP code enables MFA
+        let totp = crate::mfa::build_totp(&secret, &email, "RustRecipes").unwrap();
+        let code = totp.generate_current().unwrap();
+        let good_en = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/user/mfa/enable")
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(serde_json::json!({ "code": code }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_en.status(), StatusCode::OK);
+        let en_json: serde_json::Value =
+            serde_json::from_slice(&good_en.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let recovery_code = en_json["recovery_codes"][0].as_str().unwrap().to_string();
+
+        // Invalid disable fails
+        let bad_dis = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/user/mfa/disable")
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"code":"not-a-valid-code"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_dis.status(), StatusCode::BAD_REQUEST);
+
+        // Recovery code disables MFA
+        let good_dis = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/user/mfa/disable")
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "code": recovery_code }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_dis.status(), StatusCode::OK);
+
+        // Linked account unlink (has password so allowed)
+        storage::link_account(&uid, "oidc", &format!("sub-{uid}"), &email).unwrap();
+        let acc_id = storage::list_linked_accounts(&uid)[0].id.clone();
+        let unlink_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/user/linked-accounts/{acc_id}"))
+                    .header("Cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlink_res.status(), StatusCode::NO_CONTENT);
+
+        // Cook log PATCH with made_at
+        let rid = format!("cook-date-{}", uuid::Uuid::new_v4().as_simple());
+        storage::save_recipe(&Recipe {
+            id: rid.clone(),
+            title: "Date Edit Soup".to_string(),
+            owner_id: uid.clone(),
+            is_public: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let log = storage::add_cook_log(&rid, &uid, Some(3), "Made it").unwrap();
+        let backdated = log.made_at - 5 * 86_400;
+
+        // Invalid made_at <= 0 rejected
+        let bad_date = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 4, "note": "bad", "made_at": -5 })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_date.status(), StatusCode::BAD_REQUEST);
+
+        // Valid made_at updates DB
+        let ok_date = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 5, "note": "Updated date", "made_at": backdated })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_date.status(), StatusCode::OK);
+        let updated_logs = storage::list_cook_logs(&rid, &uid);
+        assert_eq!(updated_logs[0].made_at, backdated);
+        assert_eq!(updated_logs[0].rating, Some(5));
+
+        let _ = storage::delete_recipe(&rid);
+        let _ = storage::delete_user(&uid);
+    }
+
+    #[tokio::test]
+    async fn test_admin_users_tags_export_import_backups_and_smtp() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state.clone());
+        let non_admin_id = format!("nonadmin-{}", uuid::Uuid::new_v4().as_simple());
+        save_test_user(&non_admin_id, &format!("{non_admin_id}@example.com"));
+        let non_admin_cookie = session_cookie(&state, &non_admin_id);
+
+        // Non-admin forbidden
+        let forbid = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/users")
+                    .header("Cookie", &non_admin_cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "email": "x@example.com", "password": "password123" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbid.status(), StatusCode::FORBIDDEN);
+
+        // Admin create user + duplicate check + role update
+        let new_email = format!("adm-new-{}@example.com", uuid::Uuid::new_v4().as_simple());
+        let create_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/users")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "email": new_email, "password": "password123", "is_admin": false })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res.status(), StatusCode::CREATED);
+        let created_json: serde_json::Value =
+            serde_json::from_slice(&create_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let created_id = created_json["id"].as_str().unwrap().to_string();
+
+        let dup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/users")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "email": new_email, "password": "password123" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(dup_res.status(), StatusCode::CREATED);
+
+        let role_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/admin/users/{created_id}/role"))
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"is_admin":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(role_res.status(), StatusCode::OK);
+
+        // Rename tag API (validation + success)
+        let bad_tag = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/tags/rename")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"from_tag":"","to_tag":"new"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_tag.status(), StatusCode::BAD_REQUEST);
+
+        let tag_a = format!("oldtag-{}", uuid::Uuid::new_v4().as_simple());
+        let tag_b = format!("newtag-{}", uuid::Uuid::new_v4().as_simple());
+        let rid = format!("tag-ren-{}", uuid::Uuid::new_v4().as_simple());
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+        storage::save_recipe(&Recipe {
+            id: rid.clone(),
+            title: "Tag Rename Test".to_string(),
+            owner_id: admin.id.clone(),
+            tags: vec![tag_a.clone()],
+            is_public: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let ren_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/tags/rename")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "from_tag": tag_a, "to_tag": tag_b }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ren_res.status(), StatusCode::OK);
+        assert!(storage::read_recipe(&rid).unwrap().tags.contains(&tag_b));
+
+        // Admin export ZIP
+        let exp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/export/recipes")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp_res.status(), StatusCode::OK);
+        let zip_bytes = exp_res.into_body().collect().await.unwrap().to_bytes();
+        assert!(zip_bytes.starts_with(b"PK"));
+
+        // Admin import ZIP: malformed rejected + valid round-trip accepted
+        let mp = |boundary: &str, data: &[u8]| {
+            let mut body = Vec::new();
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                b"Content-Disposition: form-data; name=\"file\"; filename=\"recipes.zip\"\r\n",
+            );
+            body.extend_from_slice(b"Content-Type: application/zip\r\n\r\n");
+            body.extend_from_slice(data);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            body
+        };
+        let bad_imp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/import/recipes")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header(
+                        "Content-Type",
+                        "multipart/form-data; boundary=----zipbound1",
+                    )
+                    .body(Body::from(mp("----zipbound1", b"not-a-zip")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_imp.status(), StatusCode::BAD_REQUEST);
+
+        let good_imp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/import/recipes")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header(
+                        "Content-Type",
+                        "multipart/form-data; boundary=----zipbound2",
+                    )
+                    .body(Body::from(mp("----zipbound2", &zip_bytes)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_imp.status(), StatusCode::OK);
+
+        // Admin download/restore backup error guards
+        let dl_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/backups/nonexistent-999.db")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            dl_bad.status() == StatusCode::NOT_FOUND || dl_bad.status() == StatusCode::BAD_REQUEST
+        );
+
+        let rs_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/backups/not-a-db.txt/restore")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rs_bad.status(), StatusCode::BAD_REQUEST);
+
+        // Admin test SMTP (disabled/unconfigured returns 200 with ok:false)
+        let smtp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/settings/smtp/test")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"to_email":"admin@example.com"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(smtp_res.status(), StatusCode::OK);
+        let smtp_json: serde_json::Value =
+            serde_json::from_slice(&smtp_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(smtp_json["ok"], false);
+
+        let _ = storage::delete_recipe(&rid);
+        let _ = storage::delete_user(&created_id);
+        let _ = storage::delete_user(&non_admin_id);
+    }
 }

@@ -962,4 +962,36 @@ mod tests {
         assert_eq!(hub.snapshot("hh_1", Some("fresh-probe")).probes.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_rewrite_journal_file_compacts_and_hydrates() {
+        let dir = std::env::temp_dir().join(format!("rr-live-rewrite-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = journal_path(&dir, "hh_rw", "p_rw");
+        let readings = vec![
+            sample_reading("p_rw", 20.0, 1_700_000_001.0),
+            sample_reading("p_rw", 35.5, 1_700_000_010.0),
+            sample_reading("p_rw", 52.0, 1_700_000_020.0),
+        ];
+        let snap_in = LiveProbeSnapshot {
+            owner_scope: "hh_rw".to_string(),
+            probe_id: "p_rw".to_string(),
+            recipe_id: None,
+            started_at_sec: 1_700_000_001,
+            updated_at_sec: 1_700_000_020,
+            last_updated_at: None,
+            latest: readings.last().cloned().unwrap(),
+            readings,
+        };
+        rewrite_journal_file(&path, &snap_in);
+        assert!(path.exists());
+
+        let hub = LiveProbeHub::with_persist_dir(dir.clone());
+        hub.hydrate_from_disk();
+        let snap = hub.snapshot("hh_rw", Some("p_rw"));
+        assert_eq!(snap.probes.len(), 1);
+        assert_eq!(snap.probes[0].readings.len(), 3);
+        assert_eq!(snap.probes[0].latest.core_c, 52.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

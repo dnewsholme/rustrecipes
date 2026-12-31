@@ -8409,4 +8409,182 @@ mod tests {
             "deleted private recipe must remain deleted after db_init"
         );
     }
+
+    #[test]
+    fn test_preferences_linked_accounts_and_export_user_data() {
+        let _ = db_init("", "admin@example.com");
+        let uid = format!("cov-user-{}", uuid::Uuid::new_v4().as_simple());
+        let email = format!("{uid}@example.com");
+        save_user(&crate::models::User {
+            id: uid.clone(),
+            email: email.clone(),
+            password_hash: "hash".to_string(),
+            created_at: "".to_string(),
+            is_admin: false,
+        })
+        .unwrap();
+
+        let prefs = UserPreferences {
+            default_unit: "METRIC".to_string(),
+            default_temp: "F".to_string(),
+            default_recipe_public: false,
+            auto_wakelock_cook: true,
+            auto_bakers_mode: true,
+            timer_sound: false,
+            shopping_group_by_aisle: false,
+            excluded_pantry: "  salt, pepper  ".to_string(),
+            allergens: "  dairy ".to_string(),
+            week_starts_on: "Sunday".to_string(),
+            default_sort: "least-recent".to_string(),
+            default_filter_tab: "favorites".to_string(),
+            show_featured_hero: false,
+            email_notifications: true,
+            hidden_sections: " nutrition ".to_string(),
+            section_order: " notes,ingredients ".to_string(),
+            mobile_nav_items: " home,plan ".to_string(),
+        };
+        let saved = save_user_preferences(&uid, &prefs).unwrap();
+        assert_eq!(saved.default_unit, "metric");
+        assert_eq!(saved.default_temp, "f");
+        assert_eq!(saved.week_starts_on, "sunday");
+        assert_eq!(saved.default_sort, "least-recent");
+        assert_eq!(saved.default_filter_tab, "favorites");
+        assert_eq!(saved.excluded_pantry, "salt, pepper");
+        assert_eq!(saved.allergens, "dairy");
+        assert!(!saved.default_recipe_public);
+        assert!(saved.auto_bakers_mode);
+
+        let loaded = get_user_preferences(&uid);
+        assert_eq!(loaded.default_unit, "metric");
+        assert_eq!(loaded.allergens, "dairy");
+
+        // Linked accounts
+        let prov_id = format!("oidc-{}", uuid::Uuid::new_v4().as_simple());
+        link_account(&uid, "oidc", &prov_id, &email).unwrap();
+        let linked = list_linked_accounts(&uid);
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].provider, "oidc");
+        assert_eq!(
+            find_user_by_linked_account("oidc", &prov_id).unwrap().id,
+            uid
+        );
+
+        // Cook log made_at update & export user data
+        let rid = format!("cov-exp-{}", uuid::Uuid::new_v4().as_simple());
+        save_recipe(&Recipe {
+            id: rid.clone(),
+            title: "Exported Soup".to_string(),
+            owner_id: uid.clone(),
+            is_public: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let log = add_cook_log(&rid, &uid, Some(4), "Initial note").unwrap();
+        let orig_ts = log.made_at;
+        let backdated = orig_ts - 3 * 86_400;
+        assert_eq!(
+            update_cook_log(&log.id, &uid, Some(5), "Backdated", Some(backdated)).unwrap(),
+            1
+        );
+        let logs = list_cook_logs(&rid, &uid);
+        assert_eq!(logs[0].made_at, backdated);
+        assert_eq!(logs[0].rating, Some(5));
+        assert_eq!(logs[0].note, "Backdated");
+
+        // Updating without made_at preserves existing made_at
+        assert_eq!(
+            update_cook_log(&log.id, &uid, Some(4), "Keep date", None).unwrap(),
+            1
+        );
+        assert_eq!(list_cook_logs(&rid, &uid)[0].made_at, backdated);
+
+        let exported = export_user_data(&uid).unwrap();
+        assert_eq!(exported.user_id, uid);
+        assert_eq!(exported.email.as_deref(), Some(email.as_str()));
+        assert!(exported.recipes.iter().any(|r| r.id == rid));
+        assert!(exported.cook_logs.iter().any(|c| c.id == log.id));
+        assert_eq!(exported.preferences.default_unit, "metric");
+
+        // API tokens, OAuth grants, recipe shares, and OIDC session revocation
+        let (tok, _raw) = create_user_api_token(&uid, "cov-token").unwrap();
+        assert!(list_user_api_tokens(&uid).iter().any(|t| t.id == tok.id));
+        let _ = list_oauth_grants_for_user(&uid);
+        assert!(list_recipe_shares(&rid).is_empty());
+
+        let _oidc_sess = create_oidc_session(&uid, Some(&prov_id), Some("sid-123"));
+        assert!(revoke_oidc_sessions(Some(&prov_id), Some("sid-123")) >= 1);
+
+        let _ = delete_recipe(&rid);
+        let _ = delete_user(&uid);
+    }
+
+    #[test]
+    fn test_household_lifecycle_and_invites() {
+        let _ = db_init("", "admin@example.com");
+        let owner_id = format!("hh-owner-{}", uuid::Uuid::new_v4().as_simple());
+        let member_id = format!("hh-mem-{}", uuid::Uuid::new_v4().as_simple());
+        let owner_email = format!("{owner_id}@example.com");
+        let member_email = format!("{member_id}@example.com");
+        for (id, email) in [(&owner_id, &owner_email), (&member_id, &member_email)] {
+            save_user(&crate::models::User {
+                id: id.clone(),
+                email: email.clone(),
+                password_hash: "hash".to_string(),
+                created_at: "".to_string(),
+                is_admin: false,
+            })
+            .unwrap();
+        }
+
+        let hh = create_household(&owner_id, "Test Home").unwrap();
+        assert_eq!(hh.name, "Test Home");
+        assert!(join_household_by_code(&member_id, "INVALID-CODE-999").is_err());
+
+        // Email invite -> list pending -> decline -> re-invite -> accept
+        assert!(create_household_invite_by_email(&owner_id, "").is_err());
+        assert!(create_household_invite_by_email(&owner_id, "nobody@example.com").is_err());
+        let (_hh2, inv1) = create_household_invite_by_email(&owner_id, &member_email).unwrap();
+        let pending = list_pending_household_invites(&member_id);
+        assert!(pending.iter().any(|i| i.id == inv1));
+        decline_household_invite(&member_id, &inv1).unwrap();
+        assert!(decline_household_invite(&member_id, &inv1).is_err());
+
+        let (_hh3, inv2) = create_household_invite_by_email(&owner_id, &member_email).unwrap();
+        let joined = accept_household_invite(&member_id, &inv2).unwrap();
+        assert_eq!(joined.id, hh.id);
+
+        // Non-owner cannot invite or remove other members
+        assert!(create_household_invite_by_email(&member_id, &owner_email).is_err());
+        assert!(remove_household_member(&member_id, &owner_id).is_err());
+
+        // Owner removes member, member re-joins by code, then leaves
+        let after_rm = remove_household_member(&owner_id, &member_id).unwrap();
+        assert!(after_rm.is_some());
+        assert!(remove_household_member(&owner_id, &member_id).is_err());
+
+        let rejoined = join_household_by_code(&member_id, &hh.invite_code).unwrap();
+        assert_eq!(rejoined.id, hh.id);
+        leave_household(&member_id).unwrap();
+        leave_household(&owner_id).unwrap();
+
+        let _ = delete_user(&member_id);
+        let _ = delete_user(&owner_id);
+    }
+
+    #[test]
+    fn test_restore_db_backup_validation_errors() {
+        let _ = db_init("", "admin@example.com");
+        assert!(restore_db_backup("not-a-db.txt").is_err());
+        assert!(restore_db_backup("../evil.db").is_err());
+        assert!(restore_db_backup("definitely-missing-backup-99999.db").is_err());
+
+        // Create a corrupt .db file in backups dir and verify validation rejects it
+        let bad_name = format!("corrupt-test-{}.db", uuid::Uuid::new_v4().as_simple());
+        let bad_path = backups_dir().join(&bad_name);
+        let _ = std::fs::create_dir_all(backups_dir());
+        std::fs::write(&bad_path, b"not a valid sqlite file").unwrap();
+        let res = restore_db_backup(&bad_name);
+        let _ = std::fs::remove_file(&bad_path);
+        assert!(res.is_err());
+    }
 }

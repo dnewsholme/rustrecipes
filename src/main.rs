@@ -4517,4 +4517,486 @@ mod oauth_tests {
         record_mfa_challenge_failure(&cid);
         assert!(peek_mfa_challenge(&cid).is_none());
     }
+
+    async fn build_non_destructive_app() -> (Router, AppState) {
+        unsafe {
+            std::env::set_var("ADMIN_EMAIL", "admin@example.com");
+        }
+        let rp_id = "localhost".to_string();
+        let rp_origin = url::Url::parse("http://localhost:3000").unwrap();
+        let webauthn_builder = webauthn_rs::WebauthnBuilder::new(&rp_id, &rp_origin).unwrap();
+        let webauthn = std::sync::Arc::new(webauthn_builder.build().unwrap());
+        let state = AppState {
+            key: axum_extra::extract::cookie::Key::generate(),
+            password_hash: "".to_string(),
+            app_base: "",
+            google_oauth: None,
+            oidc: None,
+            webauthn,
+            reg_states: std::sync::Arc::new(
+                std::sync::Mutex::new(std::collections::HashMap::new()),
+            ),
+            auth_states: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            api_token: None,
+            log_buffer: logs::LogBuffer::new(200),
+        };
+        storage::db_init(&state.password_hash, "admin@example.com").unwrap();
+        let app = Router::new()
+            .route("/login", get(login_form).post(login_submit))
+            .route("/register", post(register_submit))
+            .route("/login/mobile/exchange", get(login_mobile_exchange))
+            .route("/upload-image", post(upload_image))
+            .route("/upload-csv", post(upload_csv))
+            .route("/api/docs", get(|| async { StatusCode::OK }))
+            .route("/uploads/test.png", get(|| async { StatusCode::OK }))
+            .route("/assets/app.js", get(|| async { StatusCode::OK }))
+            .route("/api/v1/ok", post(|| async { StatusCode::OK }))
+            .fallback(spa_fallback)
+            .layer(axum::middleware::from_fn(csrf_header_check))
+            .layer(axum::middleware::from_fn(add_security_headers))
+            .with_state(state.clone());
+        (app, state)
+    }
+
+    #[tokio::test]
+    async fn test_security_headers_and_csrf_middleware() {
+        let (app, _state) = build_non_destructive_app().await;
+
+        // Default route gets strict CSP & security headers
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/history")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get("X-Content-Type-Options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(res.headers().get("X-Frame-Options").unwrap(), "SAMEORIGIN");
+        assert!(res.headers().get("Content-Security-Policy").is_some());
+
+        // /uploads/ gets sandbox CSP + immutable cache header
+        let up_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/uploads/test.png")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            up_res
+                .headers()
+                .get("Content-Security-Policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("sandbox")
+        );
+        assert!(up_res.headers().get("Cache-Control").is_some());
+
+        // /api/docs gets Swagger CSP
+        let docs_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/docs")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            docs_res
+                .headers()
+                .get("Content-Security-Policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("cdn.jsdelivr.net")
+        );
+
+        // /assets/ gets immutable cache header
+        let asset_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/app.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(asset_res.headers().get("Cache-Control").is_some());
+
+        // CSRF: mismatched Origin blocked with 403
+        let bad_csrf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ok")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "https://evil.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
+
+        // CSRF: matching Origin passes
+        let good_csrf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ok")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_csrf.status(), StatusCode::OK);
+
+        // CSRF: session cookie POST missing both Origin & Referer rejected
+        let missing_origin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ok")
+                    .header("Host", "localhost:3000")
+                    .header("Cookie", "admin_session=abc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+
+        // CSRF: Bearer token bypasses Origin check
+        let bearer_ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ok")
+                    .header("Authorization", "Bearer some-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_ok.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_register_login_and_mobile_exchange_handlers() {
+        let (app, _state) = build_non_destructive_app().await;
+        let email = format!("reg-cov-{}@example.com", uuid::Uuid::new_v4().as_simple());
+
+        // Short password rejected
+        let short_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/register")
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .body(Body::from(format!("email={email}&password=123")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(short_res.status(), StatusCode::BAD_REQUEST);
+
+        // Valid registration succeeds (redirect or 200)
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/register")
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .body(Body::from(format!("email={email}&password=password1234")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            reg_res.status() == StatusCode::SEE_OTHER
+                || reg_res.status() == StatusCode::FOUND
+                || reg_res.status() == StatusCode::OK
+        );
+
+        // Duplicate registration rejected
+        let dup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/register")
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .body(Body::from(format!("email={email}&password=password1234")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(dup_res.status().is_client_error());
+
+        // Login wrong password
+        let bad_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/login")
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .body(Body::from(format!("email={email}&password=wrong")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_login.status(), StatusCode::UNAUTHORIZED);
+
+        // Login valid password
+        let ok_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/login")
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .body(Body::from(format!("email={email}&password=password1234")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            ok_login.status() == StatusCode::SEE_OTHER || ok_login.status() == StatusCode::FOUND
+        );
+
+        // Mobile exchange: invalid token redirects cleanly without setting session cookie
+        let bad_ex = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/login/mobile/exchange?code=invalid-code-xyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(bad_ex.status() == StatusCode::SEE_OTHER || bad_ex.status() == StatusCode::FOUND);
+        assert!(
+            bad_ex
+                .headers()
+                .get(axum::http::header::SET_COOKIE)
+                .is_none()
+        );
+
+        // SPA fallback serves index for client routes and 404 for unknown /api/ routes
+        let api_404 = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(api_404.status(), StatusCode::NOT_FOUND);
+
+        if let Some(u) = storage::find_user_by_email(&email) {
+            let _ = storage::delete_user(&u.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_upload_image_and_csv_handlers() {
+        let (app, state) = build_non_destructive_app().await;
+        let _ = std::fs::create_dir_all("data/uploads");
+        let uid = format!("upl-user-{}", uuid::Uuid::new_v4().as_simple());
+        storage::save_user(&models::User {
+            id: uid.clone(),
+            email: format!("{uid}@example.com"),
+            password_hash: "hash".to_string(),
+            created_at: "".to_string(),
+            is_admin: false,
+        })
+        .unwrap();
+        let token = format!("sess_{}", uuid::Uuid::new_v4());
+        storage::create_user_session(&token, &uid, "test", "", "");
+        let cookie = axum_extra::extract::cookie::PrivateCookieJar::new(state.key.clone())
+            .add(Cookie::new("admin_session", token));
+        let cookie_hdr = axum::response::IntoResponse::into_response(cookie)
+            .headers()
+            .get(axum::http::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let make_mp = |boundary: &str, field: &str, fname: &str, ctype: &str, data: &[u8]| {
+            let mut body = Vec::new();
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{field}\"; filename=\"{fname}\"\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(format!("Content-Type: {ctype}\r\n\r\n").as_bytes());
+            body.extend_from_slice(data);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            body
+        };
+
+        // 1. SVG rejected
+        let b = "----testbound1";
+        let svg_body = make_mp(
+            b,
+            "file",
+            "evil.svg",
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+        );
+        let svg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload-image")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .header("Cookie", &cookie_hdr)
+                    .header("Content-Type", format!("multipart/form-data; boundary={b}"))
+                    .body(Body::from(svg_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(svg_res.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Invalid image bytes rejected
+        let bad_img = make_mp(b, "file", "bad.png", "image/png", b"not-a-png");
+        let bad_img_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload-image")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .header("Cookie", &cookie_hdr)
+                    .header("Content-Type", format!("multipart/form-data; boundary={b}"))
+                    .body(Body::from(bad_img))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_img_res.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Valid minimal 1x1 PNG accepted (and cleaned up)
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let good_img = make_mp(b, "file", "tiny.png", "image/png", png_bytes);
+        let good_img_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload-image")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .header("Cookie", &cookie_hdr)
+                    .header("Content-Type", format!("multipart/form-data; boundary={b}"))
+                    .body(Body::from(good_img))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_img_res.status(), StatusCode::OK);
+        let j: serde_json::Value =
+            serde_json::from_slice(&good_img_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        if let Some(p) = j["data"]["file_path"].as_str() {
+            let _ = std::fs::remove_file(format!("data/{p}"));
+            let fname = p.trim_start_matches("uploads/");
+            let _ = std::fs::remove_file(format!("data/uploads/thumbs/{fname}"));
+        }
+
+        // 4. CSV: binary bytes rejected
+        let bad_csv = make_mp(b, "file", "bad.csv", "text/csv", b"a,b\x00c");
+        let bad_csv_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload-csv")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .header("Cookie", &cookie_hdr)
+                    .header("Content-Type", format!("multipart/form-data; boundary={b}"))
+                    .body(Body::from(bad_csv))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_csv_res.status(), StatusCode::BAD_REQUEST);
+
+        // 5. CSV: valid UTF-8 CSV accepted (and cleaned up)
+        let good_csv = make_mp(b, "file", "probe.csv", "text/csv", b"time,core\n0,45.0\n");
+        let good_csv_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/upload-csv")
+                    .header("Host", "localhost:3000")
+                    .header("Origin", "http://localhost:3000")
+                    .header("Cookie", &cookie_hdr)
+                    .header("Content-Type", format!("multipart/form-data; boundary={b}"))
+                    .body(Body::from(good_csv))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_csv_res.status(), StatusCode::OK);
+        let cj: serde_json::Value =
+            serde_json::from_slice(&good_csv_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        if let Some(p) = cj["data"]["file_path"].as_str() {
+            let _ = std::fs::remove_file(format!("data/{p}"));
+        }
+
+        let _ = storage::delete_user(&uid);
+    }
 }

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './coverage';
 import { login } from './helpers';
 
 test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {

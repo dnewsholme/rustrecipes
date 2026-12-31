@@ -664,4 +664,25 @@ mod tests {
                 || login_fin.status() == StatusCode::UNPROCESSABLE_ENTITY
         );
     }
+
+    #[test]
+    fn test_prune_and_cap_evicts_expired_and_overflow() {
+        let mut map = std::collections::HashMap::new();
+        let now = std::time::Instant::now();
+        let expired = now - (PASSKEY_STATE_TTL + std::time::Duration::from_secs(10));
+        map.insert("expired".to_string(), ("u0".to_string(), 0u32, expired));
+        for i in 0..(PASSKEY_STATE_MAX_ENTRIES + 10) {
+            map.insert(
+                format!("fresh-{i}"),
+                (
+                    format!("u-{i}"),
+                    i as u32,
+                    now + std::time::Duration::from_millis(i as u64),
+                ),
+            );
+        }
+        prune_and_cap(&mut map);
+        assert!(!map.contains_key("expired"));
+        assert!(map.len() < PASSKEY_STATE_MAX_ENTRIES);
+    }
 }

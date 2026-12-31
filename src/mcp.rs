@@ -2560,4 +2560,72 @@ mod tests {
         assert!(!is_dessert_recipe(&make("Roast Chicken", &[])));
         assert!(!is_dessert_recipe(&make("Chocolate Brownies", &["dinner"])));
     }
+
+    #[tokio::test]
+    async fn test_mcp_suggest_meal_plan_and_update_cook_log_made_at() {
+        let state = mcp_test_state();
+        let token = state.api_token.clone().unwrap();
+        let auth = format!("Bearer {token}");
+        let app = Router::new()
+            .route("/mcp", post(handle_mcp).get(mcp_get_not_allowed))
+            .with_state(state);
+        let admin = storage::find_user_by_email("admin@example.com").unwrap();
+
+        let dessert_id = format!("mcp-des-{}", uuid::Uuid::new_v4().as_simple());
+        let dinner_id = format!("mcp-din-{}", uuid::Uuid::new_v4().as_simple());
+        storage::save_recipe(&Recipe {
+            id: dessert_id.clone(),
+            title: "MCP Strawberry Cheesecake".to_string(),
+            tags: vec!["dessert".to_string()],
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        })
+        .unwrap();
+        storage::save_recipe(&Recipe {
+            id: dinner_id.clone(),
+            title: "MCP Garlic Lemon Chicken".to_string(),
+            tags: vec!["dinner".to_string()],
+            owner_id: admin.id.clone(),
+            is_public: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let (_, res) = call_mcp(
+            &app,
+            Some(&auth),
+            json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": { "name": "suggest_meal_plan", "arguments": { "count": 50 } }
+            }),
+        )
+        .await;
+        assert_eq!(res["result"]["isError"], false);
+        let txt = res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!txt.contains("MCP Strawberry Cheesecake"));
+
+        let log = storage::add_cook_log(&dinner_id, &admin.id, Some(4), "Initial").unwrap();
+        let new_ts = log.made_at - 86_400 * 4;
+        let (_, upd) = call_mcp(
+            &app,
+            Some(&auth),
+            json!({
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": {
+                    "name": "update_cook_log",
+                    "arguments": { "log_id": log.id, "rating": 5, "note": "Backdated via MCP", "made_at": new_ts }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(upd["result"]["isError"], false);
+        assert_eq!(
+            storage::list_cook_logs(&dinner_id, &admin.id)[0].made_at,
+            new_ts
+        );
+
+        let _ = storage::delete_recipe(&dessert_id);
+        let _ = storage::delete_recipe(&dinner_id);
+    }
 }
