@@ -1892,7 +1892,11 @@ async fn tools_call(
                 };
                 let rating = args.get("rating").and_then(Value::as_i64).map(|v| v as i32);
                 let note = args.get("note").and_then(Value::as_str).unwrap_or("");
-                match storage::update_cook_log(log_id, &c.id, rating, note) {
+                let made_at = args
+                    .get("made_at")
+                    .and_then(Value::as_i64)
+                    .filter(|&t| t > 0);
+                match storage::update_cook_log(log_id, &c.id, rating, note, made_at) {
                     Ok(0) => tool_error(format!("Cook log not found: {log_id}")),
                     Ok(_) => tool_text(&json!({ "ok": true, "updated": log_id })),
                     Err(e) => tool_error(format!("Failed to update cook log: {e}")),

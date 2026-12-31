@@ -285,6 +285,45 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
     }
   };
 
+  const epochToDateInput = (epochSec: number): string => {
+    const d = new Date(epochSec * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const dateInputToEpoch = (dateStr: string, fallbackEpochSec: number): number => {
+    const parts = dateStr.split('-').map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return fallbackEpochSec;
+    const [y, m, d] = parts;
+    const orig = new Date(fallbackEpochSec * 1000);
+    if (orig.getFullYear() === y && orig.getMonth() === m - 1 && orig.getDate() === d) {
+      return fallbackEpochSec;
+    }
+    return Math.floor(new Date(y, m - 1, d, orig.getHours(), orig.getMinutes(), orig.getSeconds()).getTime() / 1000);
+  };
+
+  const handleUpdateCookDate = async (entry: RecentCookLogEntry, dateStr: string) => {
+    if (!dateStr) return;
+    const nextMadeAt = dateInputToEpoch(dateStr, entry.made_at);
+    if (nextMadeAt === entry.made_at) return;
+    setRecentCooks((prev) =>
+      prev.map((x) => (x.id === entry.id ? { ...x, made_at: nextMadeAt } : x))
+    );
+    try {
+      await api.updateCookLog(
+        entry.recipe_id,
+        entry.id,
+        entry.rating ?? null,
+        entry.note || '',
+        nextMadeAt
+      );
+      onToast?.(`Updated date made to ${new Date(nextMadeAt * 1000).toLocaleDateString()}.`, 'ok');
+    } catch (err) {
+      console.error('Failed to update cook date', err);
+      onToast?.('Failed to update date made.', 'err');
+      await loadRecentCooks();
+    }
+  };
+
   const handleToggle = async (recipeId: string) => {
     const updated = meals.map((m) =>
       m.recipe_id === recipeId ? { ...m, checked: !m.checked } : m
@@ -604,6 +643,27 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          {meal.checked && !meal.recipe_id.startsWith('manual:') && (() => {
+            const matchedCook = recentCooks.find((c) => c.recipe_id === meal.recipe_id);
+            if (!matchedCook) return null;
+            return (
+              <input
+                type="date"
+                className="input"
+                aria-label={`Date made for ${meal.title || meal.recipe_id}`}
+                title="Change date made"
+                value={epochToDateInput(matchedCook.made_at)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => handleUpdateCookDate(matchedCook, e.target.value)}
+                style={{
+                  padding: '0.2rem 0.4rem',
+                  fontSize: '0.78rem',
+                  minHeight: 28,
+                  width: 'auto',
+                }}
+              />
+            );
+          })()}
           <select
             className="input meal-day-select"
             aria-label="Assign day of week"
@@ -1244,9 +1304,20 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
                     )}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                      {new Date(entry.made_at * 1000).toLocaleDateString()}
-                    </span>
+                    <input
+                      type="date"
+                      className="input"
+                      aria-label={`Date made for ${entry.recipe_title}`}
+                      title="Change date made"
+                      value={epochToDateInput(entry.made_at)}
+                      onChange={(e) => handleUpdateCookDate(entry, e.target.value)}
+                      style={{
+                        padding: '0.18rem 0.4rem',
+                        fontSize: '0.78rem',
+                        minHeight: 28,
+                        width: 'auto',
+                      }}
+                    />
                     <button
                       type="button"
                       title="Delete from recently made"

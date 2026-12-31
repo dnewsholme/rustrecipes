@@ -5219,17 +5219,24 @@ pub fn update_cook_log(
     user_id: &str,
     rating: Option<i32>,
     note: &str,
+    made_at: Option<i64>,
 ) -> Result<usize, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let clamped_rating = rating.map(|r| r.clamp(1, 5));
     let clean_note = note.trim();
-    let updated = conn
-        .execute(
+    let updated = if let Some(ts) = made_at.filter(|&t| t > 0) {
+        conn.execute(
+            "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3 WHERE id = ?4 AND user_id = ?5",
+            rusqlite::params![clamped_rating, clean_note, ts, log_id, user_id],
+        )
+    } else {
+        conn.execute(
             "UPDATE recipe_cook_log SET rating = ?1, note = ?2 WHERE id = ?3 AND user_id = ?4",
             rusqlite::params![clamped_rating, clean_note, log_id, user_id],
         )
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    }
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     if updated > 0 {
         bump_recipes_version();
     }

@@ -870,13 +870,18 @@ export const api = {
     id: string,
     logId: string,
     rating: number | null,
-    note: string
+    note: string,
+    madeAt?: number
   ): Promise<void> {
+    const body: { rating: number | null; note: string; made_at?: number } = { rating, note };
+    if (madeAt != null && Number.isFinite(madeAt) && madeAt > 0) {
+      body.made_at = Math.floor(madeAt);
+    }
     await request<void>(
       `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,
       {
         method: 'PATCH',
-        body: JSON.stringify({ rating, note }),
+        body: JSON.stringify(body),
       }
     );
   },

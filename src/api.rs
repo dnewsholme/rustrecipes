@@ -4285,6 +4285,7 @@ async fn add_cook_log_api(
 struct UpdateCookLogRequest {
     rating: Option<i32>,
     note: Option<String>,
+    made_at: Option<i64>,
 }
 
 async fn update_cook_log_api(
@@ -4292,10 +4293,16 @@ async fn update_cook_log_api(
     Path((_id, log_id)): Path<(String, String)>,
     Json(payload): Json<UpdateCookLogRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    if let Some(ts) = payload.made_at
+        && ts <= 0
+    {
+        return Err(bad_request("'made_at' must be a positive unix timestamp"));
+    }
     let uid = user.id.clone();
     let rating = payload.rating;
     let note = payload.note.unwrap_or_default();
-    let updated = blocking(move || storage::update_cook_log(&log_id, &uid, rating, &note))
+    let made_at = payload.made_at;
+    let updated = blocking(move || storage::update_cook_log(&log_id, &uid, rating, &note, made_at))
         .await?
         .map_err(|e| ApiError::Internal(format!("failed to update cook log: {e}")))?;
     if updated == 0 {

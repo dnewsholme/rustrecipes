@@ -41,6 +41,18 @@ function dayKey(epochSec: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function dateInputToEpoch(dateStr: string, fallbackEpochSec: number): number {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return fallbackEpochSec;
+  const [y, m, d] = parts;
+  const orig = new Date(fallbackEpochSec * 1000);
+  if (orig.getFullYear() === y && orig.getMonth() === m - 1 && orig.getDate() === d) {
+    return fallbackEpochSec;
+  }
+  const next = new Date(y, m - 1, d, orig.getHours(), orig.getMinutes(), orig.getSeconds());
+  return Math.floor(next.getTime() / 1000);
+}
+
 function formatMonthLabel(ym: string): string {
   const [y, m] = ym.split('-');
   const idx = Number(m) - 1;
@@ -168,6 +180,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRating, setEditRating] = useState<number | null>(null);
   const [editNote, setEditNote] = useState('');
+  const [editDate, setEditDate] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
@@ -352,13 +365,24 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
 
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
     setSavingEdit(true);
+    const nextMadeAt = editDate ? dateInputToEpoch(editDate, entry.made_at) : entry.made_at;
     try {
-      await api.updateCookLog(entry.recipe_id, entry.id, editRating, editNote.trim());
+      await api.updateCookLog(
+        entry.recipe_id,
+        entry.id,
+        editRating,
+        editNote.trim(),
+        nextMadeAt !== entry.made_at ? nextMadeAt : undefined
+      );
       setHistory((prev) =>
-        prev.map((x) => (x.id === entry.id ? { ...x, rating: editRating, note: editNote.trim() } : x))
+        prev.map((x) =>
+          x.id === entry.id
+            ? { ...x, rating: editRating, note: editNote.trim(), made_at: nextMadeAt }
+            : x
+        )
       );
       setEditingId(null);
-      showToast('Cook note and rating updated.');
+      showToast('Cook entry updated.');
     } catch (err: any) {
       showToast(err?.message || 'Failed to update cook history', { kind: 'error' });
     } finally {
@@ -1076,6 +1100,20 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                       </button>
                                     ))}
                                   </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                      <Calendar size={13} />
+                                      <span>Date made</span>
+                                      <input
+                                        type="date"
+                                        className="input"
+                                        aria-label="Date made"
+                                        value={editDate}
+                                        onChange={(e) => setEditDate(e.target.value)}
+                                        style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30 }}
+                                      />
+                                    </label>
+                                  </div>
                                   <input
                                     type="text"
                                     className="input"
@@ -1111,9 +1149,10 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                       setEditingId(entry.id);
                                       setEditRating(entry.rating ?? null);
                                       setEditNote(entry.note || '');
+                                      setEditDate(dayKey(entry.made_at));
                                     }}
                                   >
-                                    {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
+                                    {entry.note || entry.rating != null ? 'Edit date / note' : 'Edit date / + note'}
                                   </button>
                                 </div>
                               )}
