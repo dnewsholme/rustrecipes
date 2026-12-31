@@ -2739,38 +2739,89 @@ fn thumb_filename(source_filename: &str) -> String {
 pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let mut referenced = std::collections::HashSet::new();
-    let mut stmt = conn
-        .prepare("SELECT image, combustion_csv FROM recipes")
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, Option<String>>(1)?,
-            ))
-        })
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    for (img, csv) in rows.flatten() {
-        for raw in [img, csv].into_iter().flatten() {
-            if let Some(name) = std::path::Path::new(&raw)
-                .file_name()
-                .and_then(|s| s.to_str())
-            {
-                referenced.insert(name.to_lowercase());
-                referenced.insert(thumb_filename(name).to_lowercase());
+    let mut insert_ref = |raw: &str| {
+        if let Some(name) = std::path::Path::new(raw)
+            .file_name()
+            .and_then(|s| s.to_str())
+        {
+            referenced.insert(name.to_lowercase());
+            referenced.insert(thumb_filename(name).to_lowercase());
+        }
+    };
+
+    // 1. Recipe images and recipe-level combustion CSVs
+    {
+        let mut stmt = conn
+            .prepare("SELECT image, combustion_csv FROM recipes")
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        for row in rows {
+            let (img, csv) = row.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            for raw in [img, csv].into_iter().flatten() {
+                insert_ref(&raw);
             }
         }
     }
-    // Preserve custom uploaded site logo if stored in data/uploads
-    if let Some(logo) = get_setting("site_logo_url")
-        && let Some(name) = std::path::Path::new(&logo)
-            .file_name()
-            .and_then(|s| s.to_str())
+
+    // 2. Cook-history CSVs stored on recipe_cook_log
     {
-        referenced.insert(name.to_lowercase());
-        referenced.insert(thumb_filename(name).to_lowercase());
+        let mut stmt = conn
+            .prepare("SELECT combustion_csv FROM recipe_cook_log WHERE combustion_csv IS NOT NULL")
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        for row in rows {
+            let csv = row.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            insert_ref(&csv);
+        }
     }
-    drop(stmt);
+
+    // 3. User avatars stored locally in data/uploads
+    {
+        let mut stmt = conn
+            .prepare("SELECT avatar_url FROM users WHERE avatar_url IS NOT NULL")
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        for row in rows {
+            let avatar = row.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            insert_ref(&avatar);
+        }
+    }
+
+    // 4. Recipe version history snapshots
+    {
+        let mut stmt = conn
+            .prepare("SELECT snapshot_json FROM recipe_versions")
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        for row in rows {
+            let snap_str = row.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&snap_str) {
+                for key in ["image", "combustion_csv"] {
+                    if let Some(raw) = val.get(key).and_then(|v| v.as_str()) {
+                        insert_ref(raw);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Preserve custom uploaded site logo if stored in data/uploads
+    if let Some(logo) = get_setting("site_logo_url") {
+        insert_ref(&logo);
+    }
     drop(conn);
 
     let mut summary = OrphanCleanupSummary::default();
@@ -8586,5 +8637,50 @@ mod tests {
         let res = restore_db_backup(&bad_name);
         let _ = std::fs::remove_file(&bad_path);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_cleanup_orphaned_uploads_preserves_cook_log_csv() {
+        let _ = db_init("", "admin@example.com");
+        let admin = find_user_by_email("admin@example.com").unwrap();
+        let recipe_id = format!("cook-csv-test-{}", uuid::Uuid::new_v4().as_simple());
+        let recipe = crate::models::Recipe {
+            id: recipe_id.clone(),
+            title: "Cook CSV Preservation Test".to_string(),
+            owner_id: admin.id.clone(),
+            combustion_csv: None,
+            ..Default::default()
+        };
+        save_recipe(&recipe).unwrap();
+
+        let cook_csv = format!("cook-{}.csv", uuid::Uuid::new_v4().as_simple());
+        let orphan_csv = format!("orphan-{}.csv", uuid::Uuid::new_v4().as_simple());
+        let uploads_dir = std::path::Path::new("data/uploads");
+        let _ = std::fs::create_dir_all(uploads_dir);
+        let cook_path = uploads_dir.join(&cook_csv);
+        let orphan_path = uploads_dir.join(&orphan_csv);
+        std::fs::write(&cook_path, "Timestamp,VirtualCoreTemperature\n0,20\n").unwrap();
+        std::fs::write(&orphan_path, "Timestamp,VirtualCoreTemperature\n0,20\n").unwrap();
+
+        let entry = add_cook_log_with_meta(
+            &recipe_id,
+            &admin.id,
+            Some(5),
+            "test cook log",
+            &CookLogMeta {
+                combustion_csv: Some(format!("uploads/{cook_csv}")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res = cleanup_orphaned_uploads().unwrap();
+        assert!(res.removed_uploads >= 1);
+        assert!(cook_path.exists(), "cook-log CSV must be preserved");
+        assert!(!orphan_path.exists(), "unreferenced CSV must be removed");
+
+        let _ = std::fs::remove_file(&cook_path);
+        let _ = delete_cook_log(&entry.id, &admin.id);
+        let _ = delete_recipe(&recipe_id);
     }
 }
