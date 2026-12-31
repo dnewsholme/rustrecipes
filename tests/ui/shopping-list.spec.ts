@@ -261,13 +261,11 @@ test.describe('Shopping List', () => {
 
     // Click 2x scale button
     await page.locator('button.scale-btn', { hasText: '2x' }).click();
-    await page.waitForTimeout(500); // Wait for API conversion
 
-    // Verify section headers STILL display correctly after scale conversion
+    // Verify ingredients are scaled and section headers STILL display correctly
+    await expect(page.locator('.ingredient-item', { hasText: '2 tbsp soy sauce' })).toBeVisible();
     await expect(header1).toBeVisible();
     await expect(header2).toBeVisible();
-    // And ingredients are scaled (e.g. 1 tbsp soy sauce -> 2 tbsp soy sauce)
-    await expect(page.locator('.ingredient-item', { hasText: '2 tbsp soy sauce' })).toBeVisible();
 
     // Click Enter Cook Mode
     await page.locator('#start-cook-mode-btn').click();

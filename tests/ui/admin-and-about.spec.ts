@@ -77,7 +77,7 @@ test.describe('Admin Panel Tabs & About', () => {
     const tabs = ['Overview', 'Users', 'OIDC & Auth', 'AI & Email', 'Site Settings', 'Logs', 'Exports & Backups', 'Scheduled Jobs', 'MCP Server', 'About'];
     for (const tab of tabs) {
       await page.getByRole('button', { name: tab, exact: true }).click();
-      await page.waitForTimeout(150);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const { scrollWidth, innerWidth } = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,

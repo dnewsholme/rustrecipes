@@ -7,7 +7,7 @@ test.describe('Cook Mode', () => {
     page.on('pageerror', err => console.error('PAGE ERROR:', err.message));
 
     await login(page);
-    await createRecipeFromFixture(page, 'tests/fixtures/test-recipe.md');
+    await createRecipeFromFixture(page, 'tests/fixtures/test-recipe.md', { navigate: true });
   });
 
   test('should toggle fullscreen cook mode with checklist and step cards', async ({ page }) => {

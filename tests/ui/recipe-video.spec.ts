@@ -26,7 +26,7 @@ test.describe('Search Box & Recipe Video Suite', () => {
 
   test('recipe with youtube link displays embedded video on desktop and mobile', async ({ page }) => {
     // 1. Create a recipe with video_url fixture
-    await createRecipeFromFixture(page, 'tests/fixtures/video-recipe.md');
+    await createRecipeFromFixture(page, 'tests/fixtures/video-recipe.md', { navigate: true });
     await expect(page).toHaveURL(/\/recipe\//);
 
     // 2. Verify recipe title
@@ -90,14 +90,12 @@ test.describe('Search Box & Recipe Video Suite', () => {
     // 3. Search for a keyword from the source URL ("bonappetit")
     const searchInput = page.locator('#header-search-input');
     await searchInput.fill('bonappetit');
-    await page.waitForTimeout(400);
 
     // 4. Verify the recipe is found by searching its source
     await expect(page.locator('.recipe-card', { hasText: 'Source Search Unique Tart' })).toBeVisible();
 
     // 5. Search for a non-existent string
     await searchInput.fill('nonexistentxyzrandom');
-    await page.waitForTimeout(400);
     await expect(page.locator('.recipe-card', { hasText: 'Source Search Unique Tart' })).not.toBeVisible();
     await expect(page.locator('text=No recipes found')).toBeVisible();
   });

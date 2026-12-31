@@ -18,16 +18,13 @@ test.describe('Unit Conversions', () => {
     
     // Switch to Metric
     await page.click('#unit-metric');
-    await page.waitForTimeout(500); // Wait for API
-    const metricText = await page.locator('.recipe-content').innerText();
-    expect(metricText).toContain('500 g'); 
+    await expect(page.locator('.recipe-content')).toContainText('500 g');
     // Verify temperature converts to Celsius automatically
     await expect(page.locator('.instruction-temp').first()).toContainText('107-121°C');
-    
+
     // Switch to Imperial
     await page.click('#unit-imperial');
-    await page.waitForTimeout(500); // Wait for API
-    await expect(page.locator('.recipe-content')).toContainText('oz'); 
+    await expect(page.locator('.recipe-content')).toContainText('oz');
     // Verify temperature converts to Fahrenheit automatically
     await expect(page.locator('.instruction-temp').first()).toContainText('225-250°F');
   });
@@ -40,8 +37,7 @@ test.describe('Unit Conversions', () => {
     await expect(page.locator('#unit-bakers')).toBeVisible();
     
     await page.click('#unit-bakers');
-    await page.waitForTimeout(500); // Wait for API
-    await expect(page.locator('.recipe-content')).toContainText('%'); 
+    await expect(page.locator('.recipe-content')).toContainText('%');
   });
 
   test('Temperature range conversion is correct', async ({ page }) => {
@@ -50,7 +46,6 @@ test.describe('Unit Conversions', () => {
     
     // Switch to Metric (Celsius)
     await page.click('#temp-c');
-    await page.waitForTimeout(500); // Wait for API
     await expect(page.locator('.instruction-temp').first()).toContainText('107-121°C');
   });
 
@@ -64,7 +59,6 @@ test.describe('Unit Conversions', () => {
 
     // 2. Switch to Celsius
     await page.click('#temp-c');
-    await page.waitForTimeout(500); // Wait for API
 
     // Verify description temperature converts to 191°C
     await expect(page.locator('#recipe-description')).toContainText('191°C');

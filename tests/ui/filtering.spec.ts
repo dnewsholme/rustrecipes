@@ -29,7 +29,7 @@ test.describe('Advanced Filtering', () => {
 
     expect(firstTagBtn).not.toBeNull();
     await firstTagBtn!.click();
-    await page.waitForTimeout(500);
+    await expect(firstTagBtn!).toHaveClass(/badge-accent/);
 
     // Now find a second tag that is present in the CURRENTLY VISIBLE recipes
     // This ensures that the AND logic has at least one result to check
@@ -50,7 +50,7 @@ test.describe('Advanced Filtering', () => {
       // Tags in buttons are lowercased by the server
       const secondTagBtn = page.locator(`.tag-filter-btn[data-tag="${secondTagName.toLowerCase()}"]`);
       await secondTagBtn.click();
-      await page.waitForTimeout(500);
+      await expect(secondTagBtn).toHaveClass(/badge-accent/);
     }
 
     // Verify all visible recipes have ALL active tags
@@ -121,8 +121,9 @@ test.describe('Advanced Filtering', () => {
 
     // Click Favorites tab filter
     await page.click('#filter-tab-favorites');
-    await expect(page.locator('.recipe-card:visible')).not.toHaveCount(allCount);
     const favCards = page.locator('.recipe-card:visible');
+    await expect(favCards.first()).toBeVisible();
+    await expect(favCards).not.toHaveCount(allCount);
     const favCount = await favCards.count();
     expect(favCount).toBeGreaterThanOrEqual(1);
     expect(favCount).toBeLessThan(allCount);

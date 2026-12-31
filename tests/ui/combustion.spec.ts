@@ -1,14 +1,10 @@
 import { test, expect } from './coverage';
+import { login } from './helpers';
 import * as path from 'path';
 
 test.describe('Combustion Data', () => {
   test.beforeEach(async ({ page }) => {
-    // Login as admin
-    await page.goto('/login');
-    await page.fill('input[name="email"]', 'admin');
-    await page.fill('input[name="password"]', process.env.ADMIN_PASSWORD || 'admin');
-    await page.click('button[type="submit"]');
-    await expect(page).toHaveURL('/');
+    await login(page);
   });
 
   test('can create recipe with combustion data and verify graph', async ({ page }) => {
@@ -54,9 +50,6 @@ test.describe('Combustion Data', () => {
         return el && el.clientWidth > 0;
     }, { timeout: 10000 });
     await expect(chart).toBeVisible();
-
-    // Give it a moment to render
-    await page.waitForTimeout(1000);
 
     // Verify initial axis labels (defaults to Celsius)
     // Note: We check the Chart.js instance directly since text in canvas isn't in DOM

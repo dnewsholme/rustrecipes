@@ -43,3 +43,6 @@ aes-gcm = "0.10"
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+
+[profile.dev.package.bcrypt]
+opt-level = 3

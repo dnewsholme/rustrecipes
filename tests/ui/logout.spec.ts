@@ -4,7 +4,7 @@ import { login } from './helpers';
 test.describe('Logout', () => {
   test('should clear the session cookie and redirect to home when logging out', async ({ page }) => {
     // Log in first
-    await login(page);
+    await login(page, { fresh: true });
 
     // Confirm we are logged in — the profile dropdown button should be visible
     await expect(page.locator('#profile-dropdown-btn')).toBeVisible();
@@ -31,7 +31,7 @@ test.describe('Logout', () => {
   test('should stay logged out after logout — revisiting the home page shows login option', async ({
     page,
   }) => {
-    await login(page);
+    await login(page, { fresh: true });
 
     // Log out via the dropdown
     await page.click('#profile-dropdown-btn');

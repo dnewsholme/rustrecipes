@@ -24,8 +24,8 @@ test.describe('Passkey (WebAuthn) Authentication', () => {
       },
     });
 
-    // 2. Log in using standard credentials
-    await login(page);
+    // 2. Log in using standard credentials (fresh session since this test logs out)
+    await login(page, { fresh: true });
 
     // 3. Open Passkey Management modal via User Settings
     await page.click('#sidebar-settings-btn');
@@ -42,8 +42,9 @@ test.describe('Passkey (WebAuthn) Authentication', () => {
       }
     });
     while (await page.locator('.delete-passkey-item-btn').count() > 0) {
+      const before = await page.locator('.delete-passkey-item-btn').count();
       await page.locator('.delete-passkey-item-btn').first().click();
-      await page.waitForTimeout(500);
+      await expect(page.locator('.delete-passkey-item-btn')).toHaveCount(before - 1);
     }
 
     // 4. Register a new passkey
