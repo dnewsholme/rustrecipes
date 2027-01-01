@@ -2045,25 +2045,29 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
 
                                 const thStyle: React.CSSProperties = {
                                   textAlign: 'left',
-                                  padding: '0.38rem 0.72rem',
-                                  fontSize: '0.62rem',
+                                  padding: '0.42rem 0.75rem',
+                                  fontSize: '0.64rem',
                                   fontWeight: 700,
                                   letterSpacing: '0.07em',
                                   textTransform: 'uppercase',
                                   color: 'var(--text-muted)',
-                                  background: 'rgba(148, 163, 184, 0.08)',
-                                  borderBottom: '1px solid rgba(148, 163, 184, 0.18)',
-                                  borderRight: '1px solid rgba(148, 163, 184, 0.12)',
+                                  background: 'rgba(148, 163, 184, 0.07)',
+                                  borderRight: '1px solid rgba(148, 163, 184, 0.14)',
+                                  borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
                                   whiteSpace: 'nowrap',
+                                  width: '1%',
+                                  verticalAlign: 'middle',
                                 };
                                 const tdStyle: React.CSSProperties = {
-                                  padding: '0.48rem 0.72rem',
+                                  padding: '0.42rem 0.75rem',
                                   fontSize: '0.8rem',
                                   fontWeight: 600,
                                   fontVariantNumeric: 'tabular-nums',
                                   color: 'var(--text-primary)',
-                                  borderRight: '1px solid rgba(148, 163, 184, 0.12)',
-                                  whiteSpace: 'nowrap',
+                                  borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+                                  whiteSpace: 'normal',
+                                  wordBreak: 'break-word',
+                                  verticalAlign: 'middle',
                                 };
                                 const cols: Array<{ key: string; header: React.ReactNode; cell: React.ReactNode }> = [];
                                 if (hasMethod) {
@@ -2133,8 +2137,8 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                       <div
                                         className="cook-spec-grid"
                                         style={{
-                                          flex: '1 1 280px',
-                                          overflowX: 'auto',
+                                          flex: '1 1 260px',
+                                          overflow: 'hidden',
                                           borderRadius: 12,
                                           border: '1px solid rgba(148, 163, 184, 0.22)',
                                           background: 'var(--bg-secondary)',
@@ -2142,35 +2146,31 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                         }}
                                       >
                                         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                                          <thead>
-                                            <tr>
-                                              {cols.map((col, idx) => (
-                                                <th
-                                                  key={col.key}
-                                                  style={{
-                                                    ...thStyle,
-                                                    borderRight: idx === cols.length - 1 ? 'none' : thStyle.borderRight,
-                                                  }}
-                                                >
-                                                  {col.header}
-                                                </th>
-                                              ))}
-                                            </tr>
-                                          </thead>
                                           <tbody>
-                                            <tr>
-                                              {cols.map((col, idx) => (
-                                                <td
-                                                  key={col.key}
-                                                  style={{
-                                                    ...tdStyle,
-                                                    borderRight: idx === cols.length - 1 ? 'none' : tdStyle.borderRight,
-                                                  }}
-                                                >
-                                                  {col.cell}
-                                                </td>
-                                              ))}
-                                            </tr>
+                                            {cols.map((col, idx) => {
+                                              const isLast = idx === cols.length - 1;
+                                              return (
+                                                <tr key={col.key}>
+                                                  <th
+                                                    scope="row"
+                                                    style={{
+                                                      ...thStyle,
+                                                      borderBottom: isLast ? 'none' : thStyle.borderBottom,
+                                                    }}
+                                                  >
+                                                    {col.header}
+                                                  </th>
+                                                  <td
+                                                    style={{
+                                                      ...tdStyle,
+                                                      borderBottom: isLast ? 'none' : tdStyle.borderBottom,
+                                                    }}
+                                                  >
+                                                    {col.cell}
+                                                  </td>
+                                                </tr>
+                                              );
+                                            })}
                                           </tbody>
                                         </table>
                                       </div>
