@@ -56,6 +56,7 @@ import {
   getNativeBleBridge,
   hasNativeCookAlarmSupport,
   isNativeAndroidBleAvailable,
+  muteNativeCookAlarm,
   requestNativeBatteryExemption,
   sendNativeUartCommandAsync,
   setNativeKeepScreenOn,
@@ -191,6 +192,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   });
   const [restElapsedSec, setRestElapsedSec] = useState(0);
+  const pullTempCRef = useRef<number | null>(pullTempC);
+  const alertFiredRef = useRef<boolean>(alertFired);
+  const prevHighLowAlarmingRef = useRef<boolean>(false);
+  const prevPredictionModeRef = useRef<number>(0);
+  const activeAlarmOscRef = useRef<OscillatorNode | null>(null);
+  const markCookPulledRef = useRef<(explicitCoreC?: number | null) => void>(() => {});
+  const silenceCookAlarmRef = useRef<(fromDisplay: boolean) => void>(() => {});
   const scanStopRef = useRef<{ stop: () => void } | null>(null);
   const scanListenerRef = useRef<((ev: any) => void) | null>(null);
   const selectedScanKeyRef = useRef<string | null>(null);
@@ -432,6 +440,76 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   // #2 Live rest timer tick once the user marks the cook as pulled
   useEffect(() => {
+    pullTempCRef.current = pullTempC;
+  }, [pullTempC]);
+
+  useEffect(() => {
+    alertFiredRef.current = alertFired;
+  }, [alertFired]);
+
+  const stopWebAudioAlarm = () => {
+    const osc = activeAlarmOscRef.current;
+    if (osc) {
+      try {
+        osc.stop();
+      } catch {}
+      activeAlarmOscRef.current = null;
+    }
+  };
+
+  const silenceCookAlarm = (fromDisplay: boolean) => {
+    stopWebAudioAlarm();
+    muteNativeCookAlarm();
+    if (fromDisplay) {
+      setStatus('Alarm dismissed from Display');
+    }
+  };
+  silenceCookAlarmRef.current = silenceCookAlarm;
+
+  const markCookPulled = (explicitCoreC?: number | null) => {
+    const effectivePull =
+      pullTempCRef.current ??
+      explicitCoreC ??
+      lastSampleRef.current?.coreC ??
+      samplesRef.current[samplesRef.current.length - 1]?.coreC ??
+      null;
+    if (effectivePull != null && Number.isFinite(effectivePull)) {
+      pullTempCRef.current = effectivePull;
+      setPullTempC(effectivePull);
+    }
+    setRestStartedAt((prev) => prev ?? Date.now());
+    setRestElapsedSec(0);
+    stopWebAudioAlarm();
+    muteNativeCookAlarm();
+    if (isNativeAndroidBleAvailable()) {
+      const latestSample = lastSampleRef.current ?? samplesRef.current[samplesRef.current.length - 1];
+      const curRecipe = selectedRecipeRef.current;
+      const curSafeCookId = safeCookProductRef.current;
+      const curSafeCookLabel =
+        curSafeCookId > 0
+          ? (SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === curSafeCookId)?.label ?? null)
+          : null;
+      const targetC =
+        targetCRef.current != null && Number.isFinite(targetCRef.current) && targetCRef.current > 0
+          ? targetCRef.current
+          : latestSample?.prediction?.setpointC ?? null;
+      updateNativeLiveCook({
+        title: curRecipe?.title || latestSample?.probeId || 'Live Combustion Cook',
+        coreC: latestSample?.coreC ?? effectivePull,
+        surfaceC: latestSample?.surfaceC ?? null,
+        ambientC: latestSample?.ambientC ?? null,
+        targetC,
+        desiredCookC: curRecipe?.desired_cook_temp_c ?? null,
+        safeCookLabel: curSafeCookLabel,
+        startC: samplesRef.current[0]?.coreC ?? effectivePull,
+        etaSeconds: -1,
+        stage: 'Resting',
+      });
+    }
+  };
+  markCookPulledRef.current = markCookPulled;
+
+  useEffect(() => {
     if (restStartedAt == null) return;
     const timer = setInterval(() => {
       setRestElapsedSec(Math.max(0, Math.floor((Date.now() - restStartedAt) / 1000)));
@@ -456,8 +534,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           osc.type = 'sine';
           osc.frequency.setValueAtTime(880, ctx.currentTime);
           osc.connect(ctx.destination);
+          activeAlarmOscRef.current = osc;
           osc.start();
-          setTimeout(() => osc.stop(), 600);
+          setTimeout(() => {
+            try {
+              osc.stop();
+            } catch {}
+            if (activeAlarmOscRef.current === osc) activeAlarmOscRef.current = null;
+          }, 600);
         } catch {}
       }
     }
@@ -836,6 +920,23 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     setLastUpdatedAt(Date.now());
     setPacketCount((c) => c + 1);
 
+    // Detect remote alarm dismissal / prediction clear from Combustion Display
+    const highLowCleared =
+      prevHighLowAlarmingRef.current && decoded.anyHighLowAlarming === false;
+    const predClearedWhileAlerting =
+      prevPredictionModeRef.current !== 0 &&
+      decoded.prediction?.mode === 0 &&
+      alertFiredRef.current;
+    if (decoded.anyHighLowAlarming != null) {
+      prevHighLowAlarmingRef.current = decoded.anyHighLowAlarming;
+    }
+    if (decoded.prediction != null) {
+      prevPredictionModeRef.current = decoded.prediction.mode;
+    }
+    if (highLowCleared || predClearedWhileAlerting) {
+      silenceCookAlarmRef.current(true);
+    }
+
     // Feed Android 16+ Live Updates pill & background foreground service when running inside the native APK
     if (isNativeAndroidBleAvailable()) {
       const targetC =
@@ -849,6 +950,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         curSafeCookId > 0
           ? (SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === curSafeCookId)?.label ?? null)
           : null;
+      const isResting = pullTempCRef.current != null;
       updateNativeLiveCook({
         title: curRecipe?.title || decoded.probeId || 'Live Combustion Cook',
         coreC: decoded.coreC,
@@ -858,8 +960,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         desiredCookC: curRecipe?.desired_cook_temp_c ?? null,
         safeCookLabel: curSafeCookLabel,
         startC,
-        etaSeconds: decoded.prediction?.secondsRemaining ?? -1,
-        stage: decoded.prediction?.stateLabel || 'Cooking',
+        etaSeconds: isResting ? -1 : decoded.prediction?.secondsRemaining ?? -1,
+        stage: isResting ? 'Resting' : decoded.prediction?.stateLabel || 'Cooking',
       });
     }
 
@@ -1387,9 +1489,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         },
         onUiAction: (action) => {
           if (action === 'markPulled') {
-            setRestStartedAt((prev) => prev ?? Date.now());
+            markCookPulledRef.current();
             triggerNativeHaptic(30);
+          } else if (action === 'muteAlarm' || action === 'displayAlarmSilenced') {
+            silenceCookAlarmRef.current(action === 'displayAlarmSilenced');
           }
+        },
+        onAlarmSilenced: () => {
+          silenceCookAlarmRef.current(true);
         },
         onUartTx: (view) => {
           pushBleDiag('info', 'native-uart-tx', `${view.byteLength}B ${bytesToHex(view).slice(0, 32)}`);
@@ -2045,6 +2152,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setAlertFired(false);
       setPacketCount(0);
       setLastUpdatedAt(null);
+      pullTempCRef.current = null;
+      prevHighLowAlarmingRef.current = false;
+      prevPredictionModeRef.current = 0;
       setPullTempC(null);
       setRestStartedAt(null);
       setRestElapsedSec(0);
@@ -2629,6 +2739,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                       setSamples([]);
                       setPacketCount(0);
                       setLastUpdatedAt(null);
+                      pullTempCRef.current = null;
+                      prevHighLowAlarmingRef.current = false;
+                      prevPredictionModeRef.current = 0;
                       setPullTempC(null);
                       setRestStartedAt(null);
                       setRestElapsedSec(0);
@@ -3102,9 +3215,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 className="btn btn-secondary btn-sm"
                 style={{ width: '100%', justifyContent: 'center', minHeight: 28, fontSize: '0.72rem', marginTop: 6 }}
                 onClick={() => {
-                  setPullTempC(latest.coreC);
-                  setRestStartedAt(Date.now());
-                  setRestElapsedSec(0);
+                  markCookPulled(latest.coreC);
                 }}
               >
                 Mark Pulled / Rest
@@ -3322,6 +3433,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setAlertFired(false);
               setPacketCount(0);
               setLastUpdatedAt(null);
+              pullTempCRef.current = null;
+              prevHighLowAlarmingRef.current = false;
+              prevPredictionModeRef.current = 0;
               setPullTempC(null);
               setRestStartedAt(null);
               setRestElapsedSec(0);

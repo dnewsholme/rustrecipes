@@ -1075,4 +1075,345 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
   });
+
+  test('notification shade markPulled action enters Resting state, mutes alarm, and keeps Resting on subsequent probe readings', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__nativeLiveCookPayloads = [];
+      (window as any).__muteCookAlarmCalls = 0;
+      (window as any).__triggerCookAlarmCalls = 0;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+      const packGattSample = (coreC: number, state: number, mode: number, setpointC: number, secondsRemaining: number | null) => {
+        const buf = new Uint8Array(30);
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          buf[byteIdx] |= shifted & 0xff;
+          buf[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          buf[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        buf[21] = 0x00;
+        buf[22] = 0x00;
+        const spRaw = Math.round(setpointC * 10);
+        const secRaw = secondsRemaining != null ? secondsRemaining : 0x1ffff;
+        let pred = 0n;
+        pred |= BigInt(state & 0xf);
+        pred |= BigInt(mode & 0x3) << 4n;
+        pred |= BigInt(1) << 6n;
+        pred |= BigInt(spRaw & 0x3ff) << 8n;
+        pred |= BigInt(200 & 0x3ff) << 18n;
+        pred |= BigInt(secRaw & 0x1ffff) << 28n;
+        for (let i = 0; i < 7; i++) {
+          buf[23 + i] = Number((pred >> BigInt(i * 8)) & 0xffn);
+        }
+        return bytesToB64(buf);
+      };
+
+      (window as any).__emitSample = (coreC: number, state: number, mode: number, setpointC: number, sec: number | null) => {
+        emit({
+          type: 'notification',
+          serviceUuid: '00000100-caab-3792-3d44-97ae51c1407a',
+          charUuid: '00000101-caab-3792-3d44-97ae51c1407a',
+          status: 0,
+          value: packGattSample(coreC, state, mode, setpointC, sec),
+        });
+      };
+
+      const adv = new Uint8Array(24);
+      adv[0] = 0x01;
+      adv[1] = 0x17;
+      adv[2] = 0xa7;
+      adv[3] = 0x00;
+      adv[4] = 0x10;
+      const rawInit = Math.round((48.0 + 20.0) / 0.05);
+      adv[5] = rawInit & 0xff;
+      adv[6] = (rawInit >> 8) & 0x1f;
+      adv[18] = 0x01;
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '1.3.2',
+        getVersionCode: () => 132,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'AA:BB:CC:DD:EE:11',
+              name: 'Native Probe',
+              rssi: -50,
+              manufacturerData: { '2503': bytesToB64(adv) },
+            });
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(
+            () =>
+              emit({
+                type: 'servicesDiscovered',
+                status: 0,
+                services: [
+                  {
+                    uuid: '00000100-caab-3792-3d44-97ae51c1407a',
+                    characteristics: ['00000101-caab-3792-3d44-97ae51c1407a'],
+                  },
+                ],
+              }),
+            25
+          );
+        },
+        disconnect: () => {},
+        read: () => true,
+        write: () => true,
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: (json: string) => {
+          try {
+            (window as any).__nativeLiveCookPayloads.push(JSON.parse(json));
+          } catch {}
+        },
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+        triggerCookAlarm: () => {
+          (window as any).__triggerCookAlarmCalls++;
+        },
+        muteCookAlarm: () => {
+          (window as any).__muteCookAlarmCalls++;
+        },
+      };
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+    await page.waitForFunction(
+      () => (window as any).__nativeLiveCookPayloads.length >= 1,
+      { timeout: 10000 }
+    );
+
+    // Emit reading at 51.0°C with target 50.0°C so alarm triggers
+    await page.evaluate(() => {
+      (window as any).__emitSample(51.0, 3, 2, 50.0, 60);
+    });
+    await page.waitForFunction(() => (window as any).__triggerCookAlarmCalls >= 1, { timeout: 10000 });
+
+    // Trigger notification shade "Mark Pulled" action
+    await page.evaluate(() => {
+      (window as any).__rrNativeBleEvent({ type: 'uiAction', action: 'markPulled' });
+    });
+
+    await expect(page.locator('#live-probe-rest-banner')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#live-probe-rest-banner')).toContainText('Resting');
+    await expect(page.locator('#live-probe-rest-banner')).toContainText('51.0°C');
+    expect(await page.evaluate(() => (window as any).__muteCookAlarmCalls)).toBeGreaterThanOrEqual(1);
+
+    const afterMark = await page.evaluate(() => {
+      const arr = (window as any).__nativeLiveCookPayloads;
+      return arr[arr.length - 1];
+    });
+    expect(afterMark.stage).toBe('Resting');
+    expect(afterMark.etaSeconds).toBe(-1);
+
+    // Emit subsequent probe reading still reporting Predicting (state=3) -> must STAY Resting!
+    await page.evaluate(() => {
+      (window as any).__emitSample(52.5, 3, 2, 50.0, 120);
+    });
+    await expect(page.locator('#live-probe-rest-banner')).toContainText('52.5°C', { timeout: 10000 });
+    const afterNext = await page.evaluate(() => {
+      const arr = (window as any).__nativeLiveCookPayloads;
+      return arr[arr.length - 1];
+    });
+    expect(afterNext.stage).toBe('Resting');
+    expect(afterNext.etaSeconds).toBe(-1);
+  });
+
+  test('dismissing alarm on Combustion Display (MeatNet SILENCE_ALARMS 0x0C) stops phone alarm', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__triggerCookAlarmCalls = 0;
+      (window as any).__muteCookAlarmCalls = 0;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+      const crc16 = (data: Uint8Array) => {
+        let crc = 0xffff;
+        for (let i = 0; i < data.length; i++) {
+          crc ^= data[i] << 8;
+          for (let b = 0; b < 8; b++) {
+            crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+          }
+        }
+        return crc;
+      };
+      const wrapNodeReq = (msgType: number, payload: Uint8Array) => {
+        const body = new Uint8Array(6 + payload.length);
+        body[0] = msgType;
+        body[1] = 0x42;
+        body[5] = payload.length;
+        body.set(payload, 6);
+        const crc = crc16(body);
+        const frame = new Uint8Array(4 + body.length);
+        frame[0] = 0xca;
+        frame[1] = 0xfe;
+        frame[2] = crc & 0xff;
+        frame[3] = (crc >> 8) & 0xff;
+        frame.set(body, 4);
+        return bytesToB64(frame);
+      };
+      const buildMeatNetStatus = (coreC: number, setpointC: number) => {
+        const payload = new Uint8Array(34);
+        payload[0] = 0x17;
+        payload[1] = 0xa7;
+        payload[2] = 0x00;
+        payload[3] = 0x10;
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 4 + 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          payload[byteIdx] |= shifted & 0xff;
+          payload[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          payload[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        payload[4 + 21] = 0x00;
+        payload[4 + 22] = 0x00;
+        const spRaw = Math.round(setpointC * 10);
+        let pred = 0n;
+        pred |= BigInt(3);
+        pred |= BigInt(2) << 4n;
+        pred |= BigInt(1) << 6n;
+        pred |= BigInt(spRaw & 0x3ff) << 8n;
+        pred |= BigInt(200 & 0x3ff) << 18n;
+        pred |= BigInt(30) << 28n;
+        for (let i = 0; i < 7; i++) {
+          payload[4 + 23 + i] = Number((pred >> BigInt(i * 8)) & 0xffn);
+        }
+        return wrapNodeReq(0x45, payload);
+      };
+
+      (window as any).__emitDisplaySilence = () => {
+        const payload = new Uint8Array(16);
+        payload[0] = 1; // global = true
+        emit({
+          type: 'notification',
+          serviceUuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+          charUuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+          status: 0,
+          value: wrapNodeReq(0x0c, payload),
+        });
+      };
+
+      const boosterAdv = new Uint8Array(24);
+      boosterAdv[0] = 0x02; // repeater/display carrying probe data
+      boosterAdv[1] = 0x17;
+      boosterAdv[2] = 0xa7;
+      boosterAdv[3] = 0x00;
+      boosterAdv[4] = 0x10;
+      const rawInit = Math.round((49.0 + 20.0) / 0.05);
+      boosterAdv[5] = rawInit & 0xff;
+      boosterAdv[6] = (rawInit >> 8) & 0x1f;
+      boosterAdv[18] = 0x01;
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '1.3.2',
+        getVersionCode: () => 132,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'CC:CC:CC:CC:CC:03',
+              name: 'Combustion Display',
+              rssi: -42,
+              manufacturerData: { '2503': bytesToB64(boosterAdv) },
+            });
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(() => {
+            emit({
+              type: 'servicesDiscovered',
+              status: 0,
+              services: [
+                {
+                  uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+                  characteristics: [
+                    '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+                    '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+                  ],
+                },
+              ],
+            });
+            setTimeout(() => {
+              emit({
+                type: 'notification',
+                serviceUuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+                charUuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+                status: 0,
+                value: buildMeatNetStatus(51.2, 50.0),
+              });
+            }, 40);
+          }, 25);
+        },
+        disconnect: () => {},
+        read: () => true,
+        write: () => true,
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: () => {},
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+        triggerCookAlarm: () => {
+          (window as any).__triggerCookAlarmCalls++;
+        },
+        muteCookAlarm: () => {
+          (window as any).__muteCookAlarmCalls++;
+        },
+      };
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+
+    await page.waitForFunction(() => (window as any).__triggerCookAlarmCalls >= 1, { timeout: 10000 });
+    expect(await page.evaluate(() => (window as any).__muteCookAlarmCalls)).toBe(0);
+
+    // Display sends MeatNet SILENCE_ALARMS (0x0C)
+    await page.evaluate(() => {
+      (window as any).__emitDisplaySilence();
+    });
+
+    await page.waitForFunction(() => (window as any).__muteCookAlarmCalls >= 1, { timeout: 10000 });
+    await expect(page.getByText('Alarm dismissed from Display')).toBeVisible({ timeout: 10000 });
+  });
 });

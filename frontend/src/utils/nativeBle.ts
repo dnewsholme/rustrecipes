@@ -8,6 +8,7 @@ import {
   decodeCombustionStatusPayload,
   decodeMeatNetProbeStatusPayload,
   identifyCombustionDevice,
+  isSilenceAlarmsUartFrame,
   parseMeatNetUartMessages,
   type LiveProbeSample,
 } from './combustionBle';
@@ -916,6 +917,7 @@ export interface ConnectNativeBleOptions {
   onDisconnected: () => void;
   onError: (msg: string) => void;
   onUiAction?: (action: string) => void;
+  onAlarmSilenced?: (reason: string) => void;
   onUartTx?: (value: DataView) => void;
   onDiag?: (level: 'info' | 'warn' | 'error', op: string, detail: string) => void;
 }
@@ -1156,6 +1158,11 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       if (charUuid === COMBUSTION_UART_TX_CHAR_UUID.toLowerCase()) {
         const view = base64ToDataView(ev.value);
         opts.onUartTx?.(view);
+        if (isSilenceAlarmsUartFrame(view)) {
+          muteNativeCookAlarm();
+          opts.onDiag?.('info', 'native-alarm-silenced', 'SILENCE_ALARMS (0x0C) received from Display');
+          opts.onAlarmSilenced?.('display');
+        }
         if (connectionKind === 'meatnet') {
           const msgs = parseMeatNetUartMessages(view);
           for (const msg of msgs) {

@@ -35,6 +35,7 @@ export interface LiveProbeSample {
   samplePeriodMs?: number | null;
   rawSensorsC?: number[] | null;
   seq?: number;
+  anyHighLowAlarming?: boolean;
 }
 
 export const COMBUSTION_DEVICE_INFO_SERVICE_UUID = 0x180a;
@@ -54,6 +55,7 @@ export const COMBUSTION_PROBE_STATUS_CHAR_UUID = '00000101-caab-3792-3d44-97ae51
 export const COMBUSTION_UART_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 export const COMBUSTION_UART_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 export const COMBUSTION_UART_TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+export const MEATNET_MSG_SILENCE_ALARMS = 0x0c;
 
 export const SAFECOOK_SIMPLIFIED_PRODUCTS: Array<{ id: number; label: string }> = [
   { id: 0, label: 'Default / Off' },
@@ -194,6 +196,79 @@ export function buildMeatNetResetFoodSafeCommand(
   return buildMeatNetNodeRequest(0x08, probeSerialHex, new Uint8Array(0), requestId);
 }
 
+/**
+ * Builds a MeatNet NodeSilenceAlarmsRequest (0x0C) with exact 16-byte payload
+ * per Combustion Android SDK:
+ * [global(1), productType(1), probeSerialLE(4), nodeSerialUtf8(10)]
+ */
+export function buildMeatNetSilenceAlarmsRequest(opts?: {
+  global?: boolean;
+  probeSerialHex?: string;
+  requestId?: number;
+}): Uint8Array {
+  const isGlobal = opts?.global ?? !opts?.probeSerialHex;
+  const payload = new Uint8Array(16);
+  payload[0] = isGlobal ? 1 : 0;
+  payload[1] = isGlobal ? 0 : COMBUSTION_PRODUCT_PROBE;
+  if (!isGlobal && opts?.probeSerialHex) {
+    const serialNum = parseInt(opts.probeSerialHex.replace(/^0x/i, ''), 16) >>> 0;
+    const view = new DataView(payload.buffer);
+    view.setUint32(2, serialNum, true);
+  }
+  const reqId = (opts?.requestId ?? Math.floor(Math.random() * 0xffffffff)) >>> 0;
+  const crcInput = new Uint8Array(6 + payload.length);
+  const crcView = new DataView(crcInput.buffer);
+  crcInput[0] = MEATNET_MSG_SILENCE_ALARMS;
+  crcView.setUint32(1, reqId, true);
+  crcInput[5] = payload.length;
+  crcInput.set(payload, 6);
+  const crc = crc16Ccitt(crcInput);
+  const frame = new Uint8Array(4 + crcInput.length);
+  frame[0] = 0xca;
+  frame[1] = 0xfe;
+  frame[2] = crc & 0xff;
+  frame[3] = (crc >> 8) & 0xff;
+  frame.set(crcInput, 4);
+  return frame;
+}
+
+/**
+ * Returns true if the UART TX DataView contains a valid CRC-checked MeatNet
+ * NodeSilenceAlarmsRequest (0x0C) or direct Probe SilenceProbeAlarmsRequest (0x0C, 6 bytes).
+ */
+export function isSilenceAlarmsUartFrame(view: DataView): boolean {
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  let pos = 0;
+  while (pos + 6 <= bytes.length) {
+    if (bytes[pos] !== 0xca || bytes[pos + 1] !== 0xfe) break;
+    const typeRaw = bytes[pos + 4];
+    const isResponse = (typeRaw & 0x80) !== 0;
+    if (isResponse) {
+      if (pos + 15 > bytes.length) break;
+      const len = bytes[pos + 14];
+      if (pos + 15 + len > bytes.length) break;
+      pos += 15 + len;
+      continue;
+    }
+    if (typeRaw === MEATNET_MSG_SILENCE_ALARMS && bytes[pos + 5] === 0) {
+      const expectedCrc = bytes[pos + 2] | (bytes[pos + 3] << 8);
+      if (crc16Ccitt(bytes.subarray(pos + 4, pos + 6)) === expectedCrc) {
+        return true;
+      }
+    }
+    if (pos + 10 > bytes.length) break;
+    const len = bytes[pos + 9];
+    if (pos + 10 + len > bytes.length) break;
+    const expectedCrc = bytes[pos + 2] | (bytes[pos + 3] << 8);
+    if (crc16Ccitt(bytes.subarray(pos + 4, pos + 10 + len)) !== expectedCrc) break;
+    if (typeRaw === MEATNET_MSG_SILENCE_ALARMS && len >= 16) {
+      return true;
+    }
+    pos += 10 + len;
+  }
+  return false;
+}
+
 export interface ParsedMeatNetMessage {
   kind: 'request' | 'response';
   msgType: number;
@@ -271,6 +346,16 @@ export function decodeMeatNetProbeStatusPayload(
       if ((mask & (1 << i)) !== 0) overheatingSensors.push(`T${i + 1}`);
     }
     sample.overheatingSensors = overheatingSensors;
+  }
+  if (payload.length >= 99) {
+    let anyAlarming = false;
+    for (let i = 0; i < 22; i++) {
+      if (((payload[55 + i * 2] ?? 0) & 0x04) !== 0) {
+        anyAlarming = true;
+        break;
+      }
+    }
+    sample.anyHighLowAlarming = anyAlarming;
   }
   return { serial, sample };
 }
@@ -599,6 +684,16 @@ export function decodeCombustionStatusPayload(
         tempOffset === 8 && bytes.length >= 98 ? view.getUint32(94, true) || null : null;
       const samplePeriodMs =
         tempOffset === 8 && bytes.length >= 100 ? view.getUint16(98, true) || null : null;
+      let anyHighLowAlarming: boolean | undefined;
+      if (tempOffset === 8 && bytes.length >= 94) {
+        anyHighLowAlarming = false;
+        for (let i = 0; i < 22; i++) {
+          if (((bytes[50 + i * 2] ?? 0) & 0x04) !== 0) {
+            anyHighLowAlarming = true;
+            break;
+          }
+        }
+      }
       return {
         timestampSec: Date.now() / 1000,
         coreC,
@@ -611,6 +706,7 @@ export function decodeCombustionStatusPayload(
         probeColor,
         probeNumber,
         probeError,
+        ...(anyHighLowAlarming !== undefined ? { anyHighLowAlarming } : {}),
         ...(sessionId != null ? { sessionId } : {}),
         ...(samplePeriodMs != null ? { samplePeriodMs } : {}),
         ...(foodSafe ? { foodSafe } : {}),
