@@ -212,6 +212,8 @@ export const App: React.FC = () => {
   const [shoppingListCount, setShoppingListCount] = useState(0);
   const [mealPlanCount, setMealPlanCount] = useState(0);
   const [mealPlanIds, setMealPlanIds] = useState<Set<string>>(new Set());
+  const [mealPlanDayById, setMealPlanDayById] = useState<Record<string, string | null>>({});
+  const [combustionInitialRecipeId, setCombustionInitialRecipeId] = useState<string | null>(null);
 
   // Theme
   const [theme, setTheme] = useState<ThemeId>(() => {
@@ -405,6 +407,11 @@ export const App: React.FC = () => {
       cacheMealPlan(meals);
       setMealPlanCount(meals.length);
       setMealPlanIds(new Set(meals.map((m) => m.recipe_id)));
+      const dayMap: Record<string, string | null> = {};
+      for (const m of meals) {
+        if (m.recipe_id) dayMap[m.recipe_id] = m.day_of_week || null;
+      }
+      setMealPlanDayById(dayMap);
       const todayIso = new Date().toISOString().slice(0, 10);
       const todaysMeal = meals.find((m: any) => typeof m.date === 'string' && m.date.startsWith(todayIso) && m.recipe_id);
       if (todaysMeal && /^[A-Za-z0-9_-]+$/.test(String(todaysMeal.recipe_id))) {
@@ -520,6 +527,8 @@ export const App: React.FC = () => {
         setActiveView('temps');
       } else if (path === '/combustion' || path === '/combustion/') {
         setSelectedRecipeId(null);
+        const recipeParam = new URLSearchParams(window.location.search).get('recipe');
+        setCombustionInitialRecipeId(recipeParam && recipeParam.trim() ? recipeParam.trim() : null);
         setActiveView('combustion');
       } else if (path === '/history' || path === '/history/' || path === '/cook-history') {
         setSelectedRecipeId(null);
@@ -582,7 +591,10 @@ export const App: React.FC = () => {
       targetPath = `${base}/temps`;
     } else if (view === 'combustion') {
       setSelectedRecipeId(null);
-      targetPath = `${base}/combustion`;
+      setCombustionInitialRecipeId(id || null);
+      targetPath = id
+        ? `${base}/combustion?recipe=${encodeURIComponent(id)}`
+        : `${base}/combustion`;
     } else if (view === 'history') {
       setSelectedRecipeId(null);
       targetPath = `${base}/history`;
@@ -1929,6 +1941,7 @@ export const App: React.FC = () => {
             weekStartsOn={prefs.week_starts_on}
             recipes={recipes}
             onSelectRecipe={(id) => navigateTo('recipe-detail', id)}
+            onLaunchProbe={(id) => navigateTo('combustion', id)}
             onCountChange={setMealPlanCount}
             onMealsChange={loadPlannedMeals}
             onNavigateToShopping={() => navigateTo('shopping-list')}
@@ -1940,6 +1953,9 @@ export const App: React.FC = () => {
         {activeView === 'combustion' && (
           <CombustionPageView
             recipes={recipes}
+            initialRecipeId={combustionInitialRecipeId}
+            mealPlanRecipeIds={mealPlanIds}
+            mealPlanDayById={mealPlanDayById}
             onBack={() => {
               if (window.history.length > 1) {
                 window.history.back();

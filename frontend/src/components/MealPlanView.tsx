@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
+  Activity,
   Calendar,
   CheckCircle2,
   Circle,
@@ -123,6 +124,7 @@ interface MealPlanViewProps {
   recipes?: Recipe[];
   weekStartsOn?: 'monday' | 'sunday';
   onSelectRecipe: (id: string) => void;
+  onLaunchProbe?: (id: string) => void;
   onCountChange?: (count: number) => void;
   onMealsChange?: () => void;
   onNavigateToShopping: () => void;
@@ -133,6 +135,7 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
   recipes: propRecipes,
   weekStartsOn = 'monday',
   onSelectRecipe,
+  onLaunchProbe,
   onCountChange,
   onMealsChange,
   onNavigateToShopping,
@@ -685,6 +688,22 @@ export const MealPlanView: React.FC<MealPlanViewProps> = ({
             ))}
           </select>
 
+          {hasRecipe && onLaunchProbe && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onLaunchProbe(meal.recipe_id);
+              }}
+              className="btn btn-secondary btn-sm"
+              aria-label="Start Combustion probe cook"
+              title="Start Combustion probe cook with this recipe"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: '#f59e0b' }}
+            >
+              <Activity size={14} />
+              <span>Probe</span>
+            </button>
+          )}
           {hasRecipe && (
             <button
               onClick={() => onSelectRecipe(meal.recipe_id)}

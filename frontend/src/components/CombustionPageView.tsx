@@ -28,6 +28,8 @@ interface RecipePickerProps {
   onChange: (id: string) => void;
   placeholder?: string;
   maxWidth?: number;
+  mealPlanRecipeIds?: Set<string>;
+  mealPlanDayById?: Record<string, string | null>;
 }
 
 const RecipePicker: React.FC<RecipePickerProps> = ({
@@ -37,6 +39,8 @@ const RecipePicker: React.FC<RecipePickerProps> = ({
   onChange,
   placeholder = 'Search or select recipe…',
   maxWidth = 999,
+  mealPlanRecipeIds,
+  mealPlanDayById,
 }) => {
   const selectedRecipe = useMemo(
     () => recipes.find((r) => r.id === value) || null,
@@ -51,13 +55,73 @@ const RecipePicker: React.FC<RecipePickerProps> = ({
     }
   }, [selectedRecipe?.title, open]);
 
-  const filtered = useMemo(() => {
+  const { planned, others } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = !q || q === (selectedRecipe?.title || '').toLowerCase()
+    const matched = !q || q === (selectedRecipe?.title || '').toLowerCase()
       ? recipes
       : recipes.filter((r) => r.title.toLowerCase().includes(q));
-    return list.slice(0, 12);
-  }, [recipes, query, selectedRecipe?.title]);
+    if (!mealPlanRecipeIds || mealPlanRecipeIds.size === 0) {
+      return { planned: [] as Recipe[], others: matched.slice(0, 15) };
+    }
+    const p: Recipe[] = [];
+    const o: Recipe[] = [];
+    for (const r of matched) {
+      if (mealPlanRecipeIds.has(r.id)) p.push(r);
+      else o.push(r);
+    }
+    const remaining = Math.max(0, 15 - p.length);
+    return { planned: p, others: o.slice(0, remaining) };
+  }, [recipes, query, selectedRecipe?.title, mealPlanRecipeIds]);
+
+  const renderOption = (r: Recipe, isPlanned: boolean) => {
+    const day = mealPlanDayById?.[r.id];
+    return (
+      <li key={r.id}>
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onChange(r.id);
+            setQuery(r.title);
+            setOpen(false);
+          }}
+          style={{
+            width: '100%',
+            textAlign: 'left',
+            padding: '0.55rem 0.7rem',
+            border: 'none',
+            borderRadius: 7,
+            cursor: 'pointer',
+            fontSize: '0.86rem',
+            color: r.id === value ? 'var(--accent)' : 'var(--text-primary)',
+            fontWeight: r.id === value ? 700 : isPlanned ? 600 : 400,
+            background: r.id === value ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.5rem',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.title}</span>
+          {isPlanned && (
+            <span
+              className="badge"
+              style={{
+                fontSize: '0.66rem',
+                fontWeight: 700,
+                flexShrink: 0,
+                background: 'rgba(245, 158, 11, 0.15)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#f59e0b',
+              }}
+            >
+              {day ? `Meal Plan · ${day}` : 'Meal Plan'}
+            </span>
+          )}
+        </button>
+      </li>
+    );
+  };
 
   return (
     <div style={{ position: 'relative', width: '100%', maxWidth }}>
@@ -88,7 +152,7 @@ const RecipePicker: React.FC<RecipePickerProps> = ({
             listStyle: 'none',
             margin: 0,
             padding: '0.25rem',
-            maxHeight: 240,
+            maxHeight: 280,
             overflowY: 'auto',
             borderRadius: 10,
             background: 'var(--bg-secondary)',
@@ -96,38 +160,27 @@ const RecipePicker: React.FC<RecipePickerProps> = ({
             boxShadow: 'var(--shadow-lg)',
           }}
         >
-          {filtered.length === 0 ? (
+          {planned.length === 0 && others.length === 0 ? (
             <li style={{ padding: '0.55rem 0.7rem', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
               No matching recipes
             </li>
           ) : (
-            filtered.map((r) => (
-              <li key={r.id}>
-                <button
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    onChange(r.id);
-                    setQuery(r.title);
-                    setOpen(false);
-                  }}
-                  style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '0.55rem 0.7rem',
-                    border: 'none',
-                    borderRadius: 7,
-                    cursor: 'pointer',
-                    fontSize: '0.86rem',
-                    color: r.id === value ? 'var(--accent)' : 'var(--text-primary)',
-                    fontWeight: r.id === value ? 700 : 400,
-                    background: r.id === value ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
-                  }}
-                >
-                  {r.title}
-                </button>
-              </li>
-            ))
+            <>
+              {planned.length > 0 && (
+                <>
+                  <li style={{ padding: '0.35rem 0.7rem 0.2rem', fontSize: '0.66rem', fontWeight: 800, letterSpacing: '0.07em', textTransform: 'uppercase', color: '#f59e0b' }}>
+                    On Meal Plan
+                  </li>
+                  {planned.map((r) => renderOption(r, true))}
+                </>
+              )}
+              {others.length > 0 && planned.length > 0 && (
+                <li style={{ padding: '0.45rem 0.7rem 0.2rem', fontSize: '0.66rem', fontWeight: 800, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--text-muted)', borderTop: '1px solid var(--border)', marginTop: 4 }}>
+                  All Recipes
+                </li>
+              )}
+              {others.map((r) => renderOption(r, false))}
+            </>
           )}
         </ul>
       )}
@@ -137,6 +190,9 @@ const RecipePicker: React.FC<RecipePickerProps> = ({
 
 interface CombustionPageViewProps {
   recipes: Recipe[];
+  initialRecipeId?: string | null;
+  mealPlanRecipeIds?: Set<string>;
+  mealPlanDayById?: Record<string, string | null>;
   onBack: () => void;
   onSelectRecipe: (recipeId: string) => void;
   onOpenCsvAttach: (filename: string, csvText: string) => void;
@@ -145,6 +201,9 @@ interface CombustionPageViewProps {
 
 export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   recipes,
+  initialRecipeId = null,
+  mealPlanRecipeIds,
+  mealPlanDayById,
   onBack,
   onSelectRecipe,
   onOpenCsvAttach,
@@ -156,7 +215,13 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [showAllSensors, setShowAllSensors] = useState<boolean>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('combustion_advanced_sensors') === 'true'
   );
-  const [targetRecipeId, setTargetRecipeId] = useState<string>('');
+  const [targetRecipeId, setTargetRecipeId] = useState<string>(initialRecipeId || '');
+  useEffect(() => {
+    if (initialRecipeId) {
+      setTargetRecipeId(initialRecipeId);
+      setActiveTab('live');
+    }
+  }, [initialRecipeId]);
   const [history, setHistory] = useState<RecentCookLogEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [expandedChartId, setExpandedChartId] = useState<string | null>(null);
@@ -587,6 +652,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
               onChange={setTargetRecipeId}
               placeholder="Filter recipes…"
               maxWidth={999}
+              mealPlanRecipeIds={mealPlanRecipeIds}
+              mealPlanDayById={mealPlanDayById}
             />
           </div>
         </div>
@@ -1053,6 +1120,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                     }
                     placeholder="Search recipe…"
                     maxWidth={240}
+                    mealPlanRecipeIds={mealPlanRecipeIds}
+                    mealPlanDayById={mealPlanDayById}
                   />
                   <button
                     type="button"

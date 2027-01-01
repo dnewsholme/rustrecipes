@@ -845,4 +845,63 @@ test.describe('Combustion Data', () => {
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
+
+  test('launches combustion probe cook from meal plan and lists meal plan recipes first in picker', async ({ page }) => {
+    const suffix = Date.now();
+    const unplannedTitle = `AAA Unplanned Soup ${suffix}`;
+    const plannedTitle = `ZZZ Planned Lamb Roast ${suffix}`;
+
+    const uRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: unplannedTitle,
+        ingredients: ['1 onion'],
+        markdown: '1. Simmer soup.',
+      },
+    });
+    expect(uRes.ok()).toBeTruthy();
+    const { id: unplannedId } = await uRes.json();
+
+    const pRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: plannedTitle,
+        ingredients: ['1 leg of lamb'],
+        markdown: '1. Roast lamb.',
+        pull_temp_c: 52.0,
+        desired_cook_temp_c: 60.0,
+      },
+    });
+    expect(pRes.ok()).toBeTruthy();
+    const { id: plannedId } = await pRes.json();
+
+    // Add planned recipe to meal plan
+    const mpRes = await page.request.post('/api/v1/meal-plan', {
+      data: { recipe_ids: [plannedId] },
+    });
+    expect(mpRes.ok()).toBeTruthy();
+
+    // 1. On /combustion, meal plan recipe appears at the top of the selector under "On Meal Plan"
+    await page.goto('/combustion');
+    await expect(page.locator('#live-probe-panel')).toBeVisible();
+    await page.locator('#combustion-target-recipe-select').click();
+    const dropdown = page.locator('#combustion-page-view ul').first();
+    await expect(dropdown).toContainText('On Meal Plan');
+    await expect(dropdown.locator('button').first()).toContainText(plannedTitle);
+
+    // 2. On /meal-plan, clicking Probe quick action opens /combustion pre-populated with that recipe
+    await page.goto('/meal-plan');
+    const mealCard = page.locator('main').locator('div', { hasText: plannedTitle }).filter({
+      has: page.locator('button[aria-label="Start Combustion probe cook"]'),
+    }).last();
+    await mealCard.locator('button[aria-label="Start Combustion probe cook"]').click();
+
+    await expect(page).toHaveURL(new RegExp(`/combustion\\?recipe=${plannedId}`));
+    await expect(page.locator('#combustion-target-recipe-select')).toHaveValue(plannedTitle);
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Rest Start 52.0°C');
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Cook 60.0°C');
+
+    // Cleanup
+    await page.request.delete(`/api/v1/meal-plan/${encodeURIComponent(plannedId)}`);
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(unplannedId)}`);
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(plannedId)}`);
+  });
 });
