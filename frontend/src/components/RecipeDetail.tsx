@@ -1402,7 +1402,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                       }}
                     >
                       <Thermometer size={13} />
-                      Pull: {fmt(recipe.pull_temp_c)}
+                      Rest Start: {fmt(recipe.pull_temp_c)}
                     </span>
                   )}
                   {recipe.desired_cook_temp_c != null && Number.isFinite(recipe.desired_cook_temp_c) && (
@@ -1743,6 +1743,21 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                       await api.updateRecipe(recipe.id, { ...recipe, cook_time: cookTimeText });
                       setRecipe((prev) => (prev ? { ...prev, cook_time: cookTimeText } : prev));
                       showToast(`Cook time updated to "${cookTimeText}".`, { kind: 'success' });
+                    }
+                  : undefined
+              }
+              onApplyRecipeTemps={
+                canModify
+                  ? async ({ pullTempC, finalTempC }) => {
+                      const nextPull = pullTempC != null ? Math.round(pullTempC * 10) / 10 : recipe.pull_temp_c ?? null;
+                      const nextFinal = finalTempC != null ? Math.round(finalTempC * 10) / 10 : recipe.desired_cook_temp_c ?? null;
+                      const updated = await api.updateRecipe(recipe.id, {
+                        ...recipe,
+                        pull_temp_c: nextPull,
+                        desired_cook_temp_c: nextFinal,
+                      });
+                      setRecipe(updated);
+                      showToast('Recipe temperatures updated.', { kind: 'success' });
                     }
                   : undefined
               }
@@ -2410,11 +2425,11 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                           )}
                           {entry.pull_temp_c != null && entry.peak_temp_c != null ? (
                             <span className="badge">
-                              Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
+                              Rest Start {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
                               {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
                             </span>
                           ) : entry.pull_temp_c != null ? (
-                            <span className="badge">Pull {entry.pull_temp_c.toFixed(1)}°C</span>
+                            <span className="badge">Rest Start {entry.pull_temp_c.toFixed(1)}°C</span>
                           ) : null}
                           {entry.combustion_csv && (
                             <>
@@ -2463,17 +2478,50 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                         );
                       })()}
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ padding: '0.2rem', color: 'var(--text-muted)' }}
-                      onClick={async () => {
-                        await api.deleteCookLog(recipe.id, entry.id);
-                        setCookLog((prev) => prev.filter((x) => x.id !== entry.id));
-                      }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
+                      {canModify && (entry.pull_temp_c != null || entry.peak_temp_c != null) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          title="Save this cook's rest start & peak/final temps to this recipe"
+                          style={{ fontSize: '0.72rem', padding: '0.15rem 0.4rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                          onClick={async () => {
+                            try {
+                              const nextPull =
+                                entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
+                                  ? Math.round(entry.pull_temp_c * 10) / 10
+                                  : recipe.pull_temp_c ?? null;
+                              const nextFinal =
+                                entry.peak_temp_c != null && Number.isFinite(entry.peak_temp_c)
+                                  ? Math.round(entry.peak_temp_c * 10) / 10
+                                  : recipe.desired_cook_temp_c ?? null;
+                              const updated = await api.updateRecipe(recipe.id, {
+                                ...recipe,
+                                pull_temp_c: nextPull,
+                                desired_cook_temp_c: nextFinal,
+                              });
+                              setRecipe(updated);
+                              showToast('Updated recipe rest start & final temps.', { kind: 'success' });
+                            } catch (err: any) {
+                              showToast(err?.message || 'Failed to update recipe temps', { kind: 'error' });
+                            }
+                          }}
+                        >
+                          <Thermometer size={12} /> Set Recipe Temps
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '0.2rem', color: 'var(--text-muted)' }}
+                        onClick={async () => {
+                          await api.deleteCookLog(recipe.id, entry.id);
+                          setCookLog((prev) => prev.filter((x) => x.id !== entry.id));
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
                   {entry.combustion_csv && expandedCookChartId === entry.id && (
                     <div style={{ paddingTop: '0.35rem', borderTop: '1px solid var(--border)' }}>

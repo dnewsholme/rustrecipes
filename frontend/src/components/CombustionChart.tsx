@@ -33,6 +33,7 @@ interface CombustionChartProps {
   previousCsvUrl?: string | null;
   cookLogs?: CookLogEntry[];
   onApplyCookTime?: (cookTimeText: string) => void | Promise<void>;
+  onApplyRecipeTemps?: (temps: { pullTempC: number | null; finalTempC: number | null }) => void | Promise<void>;
   showAllSensors?: boolean;
   pullTempC?: number | null;
 }
@@ -386,7 +387,7 @@ function detectCombustionEvents(
   if (pullIdx != null) {
     markers.push({
       index: pullIdx,
-      label: pullCoreC != null ? `Pull (${fmtTemp(pullCoreC)})` : 'Pull / Rest',
+      label: pullCoreC != null ? `Rest Start (${fmtTemp(pullCoreC)})` : 'Rest Start',
       color: '#f59e0b',
       position: 'top',
     });
@@ -453,6 +454,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
   previousCsvUrl,
   cookLogs,
   onApplyCookTime,
+  onApplyRecipeTemps,
   showAllSensors = false,
   pullTempC = null,
 }) => {
@@ -464,6 +466,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
   const [showRateOfRise, setShowRateOfRise] = useState(false);
   const [targetTempInput, setTargetTempInput] = useState('');
   const [applyingCookTime, setApplyingCookTime] = useState(false);
+  const [applyingRecipeTemps, setApplyingRecipeTemps] = useState(false);
   const chartRef = useRef<any>(null);
   const compareInputRef = useRef<HTMLInputElement>(null);
 
@@ -985,7 +988,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         <div class="card"><div class="lbl">Cook Time</div><div class="val">${safeCookDur}</div></div>
         ${safeRestDur ? `<div class="card"><div class="lbl">Rest Time</div><div class="val">${safeRestDur}</div></div>` : ''}
         <div class="card"><div class="lbl">Peak Core</div><div class="val">${safePeakCore}</div></div>
-        ${safePullCore ? `<div class="card"><div class="lbl">Pull Temp</div><div class="val">${safePullCore}</div></div>` : ''}
+        ${safePullCore ? `<div class="card"><div class="lbl">Rest Start Temp</div><div class="val">${safePullCore}</div></div>` : ''}
         ${safeCarryover ? `<div class="card"><div class="lbl">Carryover</div><div class="val">${safeCarryover}</div></div>` : ''}
       </div>
       ${safeImgUrl ? `<img src="${safeImgUrl}" alt="Combustion Chart" />` : ''}
@@ -1224,7 +1227,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
 
           {annotations.pullCoreC != null && (
             <span className="combustion-pull-summary">
-              <strong style={{ color: '#f59e0b' }}>Pull:</strong> {fmtTempVal(annotations.pullCoreC)}
+              <strong style={{ color: '#f59e0b' }}>Rest Start:</strong> {fmtTempVal(annotations.pullCoreC)}
             </span>
           )}
 
@@ -1270,13 +1273,36 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
             </span>
           )}
 
+          {onApplyRecipeTemps && (annotations.pullCoreC != null || Number.isFinite(annotations.peakCoreC)) && (
+            <button
+              type="button"
+              id="combustion-apply-recipe-temps-btn"
+              className="btn btn-secondary btn-sm"
+              disabled={applyingRecipeTemps}
+              style={{ marginLeft: onApplyCookTime ? undefined : 'auto', fontSize: '0.73rem', padding: '0.15rem 0.45rem' }}
+              onClick={async () => {
+                setApplyingRecipeTemps(true);
+                try {
+                  await onApplyRecipeTemps({
+                    pullTempC: annotations.pullCoreC != null ? Math.round(annotations.pullCoreC * 10) / 10 : null,
+                    finalTempC: Number.isFinite(annotations.peakCoreC) ? Math.round(annotations.peakCoreC * 10) / 10 : null,
+                  });
+                } finally {
+                  setApplyingRecipeTemps(false);
+                }
+              }}
+              title="Save rest start and peak/final temperatures to this recipe"
+            >
+              {applyingRecipeTemps ? 'Saving...' : 'Use as Recipe Temps'}
+            </button>
+          )}
           {onApplyCookTime && annotations.cookDurationSec >= 60 && (
             <button
               type="button"
               id="combustion-apply-cook-time-btn"
               className="btn btn-secondary btn-sm"
               disabled={applyingCookTime}
-              style={{ marginLeft: 'auto', fontSize: '0.73rem', padding: '0.15rem 0.45rem' }}
+              style={{ marginLeft: onApplyRecipeTemps ? undefined : 'auto', fontSize: '0.73rem', padding: '0.15rem 0.45rem' }}
               onClick={async () => {
                 setApplyingCookTime(true);
                 try {

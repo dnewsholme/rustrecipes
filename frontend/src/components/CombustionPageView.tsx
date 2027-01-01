@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Camera, ExternalLink, Link2, Trash2, Upload, X } from 'lucide-react';
+import { Activity, ArrowLeft, Camera, ExternalLink, Link2, Thermometer, Trash2, Upload, X } from 'lucide-react';
 import type { Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveUploadUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
@@ -140,6 +140,7 @@ interface CombustionPageViewProps {
   onBack: () => void;
   onSelectRecipe: (recipeId: string) => void;
   onOpenCsvAttach: (filename: string, csvText: string) => void;
+  onRecipeUpdated?: (recipe: Recipe) => void;
 }
 
 export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
@@ -147,6 +148,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   onBack,
   onSelectRecipe,
   onOpenCsvAttach,
+  onRecipeUpdated,
 }) => {
   const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
@@ -163,6 +165,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [historyQuery, setHistoryQuery] = useState('');
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
+  const [applyingTempsId, setApplyingTempsId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRating, setEditRating] = useState<number | null>(null);
   const [editNote, setEditNote] = useState('');
@@ -191,13 +194,13 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
     if (rawPull !== '') {
       const parsed = Number.parseFloat(rawPull);
       if (!Number.isFinite(parsed)) {
-        showToast('Enter a valid pull temperature.', { kind: 'error' });
+        showToast('Enter a valid rest start temperature.', { kind: 'error' });
         return;
       }
       const cVal = tempUnit === 'f' ? ((parsed - 32) * 5) / 9 : parsed;
       const rounded = Math.round(cVal * 10) / 10;
       if (rounded < 0 || rounded > 300) {
-        showToast('Pull temperature must be between 0 and 300 °C.', { kind: 'error' });
+        showToast('Rest start temperature must be between 0 and 300 °C.', { kind: 'error' });
         return;
       }
       nextPullTempC = rounded;
@@ -385,6 +388,37 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
       showToast(err?.message || 'Failed to associate cook history', { kind: 'error' });
     } finally {
       setLinkingId(null);
+    }
+  };
+
+  const handleApplyRecipeTemps = async (entry: RecentCookLogEntry) => {
+    if (entry.recipe_id === 'unassigned') return;
+    if (entry.pull_temp_c == null && entry.peak_temp_c == null) return;
+    setApplyingTempsId(entry.id);
+    try {
+      const full = await api.getRecipe(entry.recipe_id);
+      const nextPull =
+        entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
+          ? Math.round(entry.pull_temp_c * 10) / 10
+          : full.pull_temp_c ?? null;
+      const nextFinal =
+        entry.peak_temp_c != null && Number.isFinite(entry.peak_temp_c)
+          ? Math.round(entry.peak_temp_c * 10) / 10
+          : full.desired_cook_temp_c ?? null;
+      const updated = await api.updateRecipe(entry.recipe_id, {
+        ...full,
+        pull_temp_c: nextPull,
+        desired_cook_temp_c: nextFinal,
+      });
+      onRecipeUpdated?.(updated);
+      const parts: string[] = [];
+      if (nextPull != null) parts.push(`Rest Start ${fmtTemp(nextPull)}`);
+      if (nextFinal != null) parts.push(`Final ${fmtTemp(nextFinal)}`);
+      showToast(`Updated recipe temps: ${parts.join(' · ')}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update recipe temps', { kind: 'error' });
+    } finally {
+      setApplyingTempsId(null);
     }
   };
 
@@ -721,12 +755,12 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                             />
                           </label>
                           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                            <span>Pull (°{tempUnit.toUpperCase()})</span>
+                            <span>Rest Start (°{tempUnit.toUpperCase()})</span>
                             <input
                               type="number"
                               step="0.1"
                               className="input"
-                              aria-label="Pull temperature"
+                              aria-label="Rest start temperature"
                               placeholder={tempUnit === 'f' ? 'e.g. 124' : 'e.g. 51'}
                               value={editPullTemp}
                               onChange={(e) => setEditPullTemp(e.target.value)}
@@ -918,12 +952,12 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                       )}
                       {entry.pull_temp_c != null && entry.peak_temp_c != null ? (
                         <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          Pull {fmtTemp(entry.pull_temp_c)} → Peak {fmtTemp(entry.peak_temp_c)}
+                          Rest Start {fmtTemp(entry.pull_temp_c)} → Peak {fmtTemp(entry.peak_temp_c)}
                           {entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}
                         </span>
                       ) : entry.pull_temp_c != null ? (
                         <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          Pull {fmtTemp(entry.pull_temp_c)}
+                          Rest Start {fmtTemp(entry.pull_temp_c)}
                         </span>
                       ) : null}
                     </div>
@@ -955,6 +989,17 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                     >
                       {expandedChartId === entry.id ? 'Hide Chart' : 'Show Chart'}
                     </button>
+                    {entry.recipe_id !== 'unassigned' && (entry.pull_temp_c != null || entry.peak_temp_c != null) && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={applyingTempsId === entry.id}
+                        onClick={() => handleApplyRecipeTemps(entry)}
+                        title="Save this cook's rest start & peak/final temps to the recipe"
+                      >
+                        <Thermometer size={13} /> {applyingTempsId === entry.id ? 'Saving…' : 'Set Recipe Temps'}
+                      </button>
+                    )}
                     {entry.recipe_id !== 'unassigned' && (
                       <button
                         type="button"

@@ -160,7 +160,7 @@ export const ShareCsvModal: React.FC<ShareCsvModalProps> = ({
             <div style={{ marginTop: '0.25rem' }}>
               Cook {Math.round(metrics.cook_duration_sec / 60)}m
               {metrics.rest_duration_sec != null ? ` · Rest ${Math.round(metrics.rest_duration_sec / 60)}m` : ''}
-              {metrics.pull_temp_c != null ? ` · Pull ${metrics.pull_temp_c.toFixed(1)}°C` : ''}
+              {metrics.pull_temp_c != null ? ` · Rest Start ${metrics.pull_temp_c.toFixed(1)}°C` : ''}
               {` · Peak ${metrics.peak_temp_c.toFixed(1)}°C`}
               {metrics.carryover_c != null ? ` (+${metrics.carryover_c.toFixed(1)}°C)` : ''}
             </div>

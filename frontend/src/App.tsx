@@ -1949,6 +1949,9 @@ export const App: React.FC = () => {
             }}
             onSelectRecipe={(recipeId) => navigateTo('recipe-detail', recipeId)}
             onOpenCsvAttach={(filename, text) => setSharedCsv({ filename, text })}
+            onRecipeUpdated={(updated) =>
+              setRecipes((prev) => prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r)))
+            }
           />
         )}
 
@@ -1965,6 +1968,9 @@ export const App: React.FC = () => {
             }}
             onSelectRecipe={(recipeId) => navigateTo('recipe-detail', recipeId)}
             onOpenProbe={() => navigateTo('combustion')}
+            onRecipeUpdated={(updated) =>
+              setRecipes((prev) => prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r)))
+            }
           />
         )}
 

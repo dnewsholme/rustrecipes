@@ -262,7 +262,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
       setSaving(false);
       return;
     }
-    const parsedPullTemp = parseOptionalTempC(pullTemp, 'Pull Temp');
+    const parsedPullTemp = parseOptionalTempC(pullTemp, 'Rest Start Temp');
     if (!parsedPullTemp.ok) {
       setError(parsedPullTemp.error);
       setSaving(false);
@@ -524,7 +524,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
               </div>
               <div>
                 <label htmlFor="pull_temp" style={{ display: 'block', fontWeight: 600, marginBottom: '0.3rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                  Pull Temp (°{tempUnit.toUpperCase()})
+                  Rest Start Temp (°{tempUnit.toUpperCase()})
                 </label>
                 <input
                   id="pull_temp"

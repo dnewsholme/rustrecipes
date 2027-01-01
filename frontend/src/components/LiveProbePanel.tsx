@@ -2660,7 +2660,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (targetC != null) {
       const targetVal = toUnit(targetC);
       datasets.push({
-        label: `Pull Target (${targetVal}°${tempUnit.toUpperCase()})`,
+        label: `Rest Start Target (${targetVal}°${tempUnit.toUpperCase()})`,
         data: labels.map(() => targetVal),
         borderColor: 'rgba(16, 185, 129, 0.9)',
         borderWidth: 1.5,
@@ -2737,7 +2737,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               const diff = Math.round((targetUnitVal - core) * 10) / 10;
               return diff > 0
                 ? [`Δ to Pull: +${diff.toFixed(1)}°${tempUnit.toUpperCase()}`]
-                : [`Reached Pull (+${Math.abs(diff).toFixed(1)}°${tempUnit.toUpperCase()})`];
+                : [`Reached Rest Start (+${Math.abs(diff).toFixed(1)}°${tempUnit.toUpperCase()})`];
             },
           },
         },
@@ -3231,7 +3231,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               Resting · {rm}:{rs.toString().padStart(2, '0')}
             </span>
             <span>
-              Pull <strong>{formatTemp(pullTempC, tempUnit)}</strong> → Peak{' '}
+              Rest Start <strong>{formatTemp(pullTempC, tempUnit)}</strong> → Peak{' '}
               <strong>{formatTemp(peakSincePull, tempUnit)}</strong>{' '}
               <span style={{ color: '#10b981', fontWeight: 700 }}>
                 (+{(tempUnit === 'f' ? (carryover * 9) / 5 : carryover).toFixed(1)}°{tempUnit.toUpperCase()})
@@ -3490,7 +3490,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           <div style={{ background: 'var(--bg-input)', padding: '0.8rem 0.95rem', borderRadius: 12, border: `1px solid ${targetC != null ? 'rgba(245,158,11,0.38)' : 'var(--border)'}` }}>
             <div style={{ fontSize: '0.67rem', fontWeight: 700, color: targetC != null ? '#f59e0b' : 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 3, letterSpacing: '0.07em' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                <Bell size={11} /> PULL (°{tempUnit.toUpperCase()})
+                <Bell size={11} /> REST START (°{tempUnit.toUpperCase()})
               </span>
               {latest?.prediction?.setpointC != null && (
                 <span style={{ fontSize: '0.62rem', color: '#10b981', fontWeight: 700 }}>PROBE</span>
@@ -3563,7 +3563,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           >
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem' }}>
               <span style={{ fontWeight: 700, color: '#f59e0b' }}>Recipe Preset:</span>
-              {hasPull && <span className="badge">Pull {formatTemp(selectedRecipe.pull_temp_c, tempUnit)}</span>}
+              {hasPull && <span className="badge">Rest Start {formatTemp(selectedRecipe.pull_temp_c, tempUnit)}</span>}
               {hasCook && <span className="badge">Cook {formatTemp(selectedRecipe.desired_cook_temp_c, tempUnit)}</span>}
               {safeCookLabel && <span className="badge">SafeCook: {safeCookLabel}</span>}
             </div>
@@ -3695,7 +3695,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 type="text"
                 id="probe-cook-note-input"
                 className="input"
-                placeholder="Optional cook note (e.g. pull temp, crust, seasoning)…"
+                placeholder="Optional cook note (e.g. rest start temp, crust, seasoning)…"
                 value={cookNote}
                 onChange={(e) => setCookNote(e.target.value)}
                 style={{ flex: '1 1 200px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.6rem' }}

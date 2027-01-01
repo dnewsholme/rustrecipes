@@ -312,7 +312,7 @@ test.describe('Combustion Data', () => {
     await targetPicker.fill(title);
     await page.locator('#combustion-page-view ul button', { hasText: title }).first().click();
 
-    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Pull 51.0°C');
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Rest Start 51.0°C');
     await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Cook 60.0°C');
     await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Lamb Cuts');
     await page.click('#probe-settings-toggle-btn');
@@ -377,32 +377,32 @@ test.describe('Combustion Data', () => {
     await page.goto('/history');
     await expect(page.locator('#cooking-history-page')).toBeVisible();
     const historyRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
-    await expect(historyRow).toContainText('Pull 59.9°C → Peak 65.4°C (+5.5°C)');
+    await expect(historyRow).toContainText('Rest Start 59.9°C → Peak 65.4°C (+5.5°C)');
 
     await historyRow.getByRole('button', { name: 'Edit date / note' }).click();
-    await historyRow.locator('input[aria-label="Pull temperature"]').fill('51');
+    await historyRow.locator('input[aria-label="Rest start temperature"]').fill('51');
     await historyRow.getByRole('button', { name: 'Save' }).click();
 
-    await expect(historyRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+    await expect(historyRow).toContainText('Rest Start 51.0°C → Peak 65.4°C (+14.4°C)');
     await page.reload();
     const reloadedHistoryRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
-    await expect(reloadedHistoryRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+    await expect(reloadedHistoryRow).toContainText('Rest Start 51.0°C → Peak 65.4°C (+14.4°C)');
 
     // 2. Edit on /combustion Probe Histories tab
     await page.goto('/combustion');
     await page.click('#combustion-tab-history');
     const combRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
-    await expect(combRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+    await expect(combRow).toContainText('Rest Start 51.0°C → Peak 65.4°C (+14.4°C)');
 
     await combRow.getByRole('button', { name: 'Edit note/rating' }).click();
-    await combRow.locator('input[aria-label="Pull temperature"]').fill('52.5');
+    await combRow.locator('input[aria-label="Rest start temperature"]').fill('52.5');
     await combRow.getByRole('button', { name: 'Save' }).click();
-    await expect(combRow).toContainText('Pull 52.5°C → Peak 65.4°C (+12.9°C)');
+    await expect(combRow).toContainText('Rest Start 52.5°C → Peak 65.4°C (+12.9°C)');
 
     await page.reload();
     await page.click('#combustion-tab-history');
     const reloadedCombRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
-    await expect(reloadedCombRow).toContainText('Pull 52.5°C → Peak 65.4°C (+12.9°C)');
+    await expect(reloadedCombRow).toContainText('Rest Start 52.5°C → Peak 65.4°C (+12.9°C)');
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log/${encodeURIComponent(logEntry.id)}`);
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
@@ -462,12 +462,12 @@ test.describe('Combustion Data', () => {
     const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
     await editArea.locator('select[aria-label="Cook source"]').selectOption('Convection Oven');
     await editArea.locator('input[aria-label="Cook temperature"]').fill('200');
-    await editArea.locator('input[aria-label="Pull temperature"]').fill('51');
+    await editArea.locator('input[aria-label="Rest start temperature"]').fill('51');
     await editArea.getByRole('button', { name: 'Save' }).click();
 
     const editedProbeRow = page.locator('#cooking-history-page li', { hasText: 'Oven probe test' }).first();
     await expect(editedProbeRow).toContainText('Convection Oven · 200°C');
-    await expect(editedProbeRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+    await expect(editedProbeRow).toContainText('Rest Start 51.0°C → Peak 65.4°C (+14.4°C)');
 
     // 3. Toggle to °F and verify conversion (200°C -> 392°F)
     await page.locator('#cooking-history-page').getByRole('button', { name: /°C/ }).first().click();
@@ -650,12 +650,61 @@ test.describe('Combustion Data', () => {
     // Manually set pull temp to 51°C and verify the open chart updates immediately
     await row.getByRole('button', { name: 'Edit date / note' }).click();
     const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
-    await editArea.locator('input[aria-label="Pull temperature"]').fill('51');
+    await editArea.locator('input[aria-label="Rest start temperature"]').fill('51');
     await editArea.getByRole('button', { name: 'Save' }).click();
 
-    await expect(summary.locator('.combustion-pull-summary')).toContainText('Pull: 51.0°C');
+    await expect(summary.locator('.combustion-pull-summary')).toContainText('Rest Start: 51.0°C');
     await expect(summary).toContainText('14.4°C carryover');
     await expect(row.locator('canvas#combustionChart')).toBeVisible();
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
+
+  test('can apply rest start and peak temps from cook history to update recipe targets', async ({ page }) => {
+    const uniqueTitle = `Apply Recipe Temps ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['1 leg of lamb'],
+        markdown: '1. Roast lamb.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const { id: recipeId } = await createRes.json();
+
+    const logRes = await page.request.post(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log`, {
+      data: {
+        rating: 5,
+        note: 'Great cook',
+        pull_temp_c: 51.0,
+        peak_temp_c: 65.4,
+        carryover_c: 14.4,
+      },
+    });
+    expect(logRes.ok()).toBeTruthy();
+
+    await page.goto('/history');
+    const row = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    const putPromise = page.waitForResponse(
+      (res) => res.url().includes(`/api/v1/recipes/${recipeId}`) && res.request().method() === 'PUT'
+    );
+    await row.getByRole('button', { name: 'Set Recipe Temps' }).click();
+    const putRes = await putPromise;
+    expect(putRes.ok()).toBeTruthy();
+
+    // Verify on recipe page
+    await page.goto(`/recipe/${recipeId}`);
+    await expect(page.locator('#recipe-pull-temp-badge')).toContainText('Rest Start: 51°C');
+    await expect(page.locator('#recipe-desired-cook-temp-badge')).toContainText('Cook Target: 65.4°C');
+
+    // Verify preset banner and probe target on /combustion
+    await page.goto('/combustion');
+    await page.locator('#combustion-target-recipe-select').fill(uniqueTitle);
+    await page.getByRole('button', { name: uniqueTitle }).click();
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Rest Start 51.0°C');
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Cook 65.4°C');
+    await page.click('#probe-settings-toggle-btn');
+    await expect(page.locator('#probe-settings-panel input[type="number"]').first()).toHaveValue('51');
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
