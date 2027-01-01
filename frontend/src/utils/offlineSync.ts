@@ -322,6 +322,8 @@ export function buildOfflineRecipe(tempId: string, input: RecipeInput, ownerId =
     owner_id: ownerId,
     is_owner: true,
     nutrition: input.nutrition ?? null,
+    desired_cook_temp_c: input.desired_cook_temp_c ?? null,
+    pull_temp_c: input.pull_temp_c ?? null,
   };
 }
 

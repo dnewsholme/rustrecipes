@@ -224,17 +224,10 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
     return { count: probeHistory.length, avgCarryoverC, longestSec };
   }, [probeHistory]);
 
-  const suggestedTargetC = useMemo(() => {
-    const recipe = recipes.find((r) => r.id === targetRecipeId);
-    if (!recipe) return null;
-    const t = recipe.title.toLowerCase();
-    if (/brisket|pulled pork|pork shoulder|boston butt|chuck roast/.test(t)) return 94;
-    if (/chicken|turkey|poultry|duck|hen/.test(t)) return 74;
-    if (/pork|chop|tenderloin|loin/.test(t)) return 58;
-    if (/salmon|fish|trout|cod|tuna/.test(t)) return 52;
-    if (/steak|ribeye|sirloin|strip|filet|beef|lamb|prime rib|roast/.test(t)) return 49;
-    return null;
-  }, [recipes, targetRecipeId]);
+  const selectedRecipe = useMemo(
+    () => recipes.find((r) => r.id === targetRecipeId) ?? null,
+    [recipes, targetRecipeId]
+  );
 
   const handleToggleUnit = (unit: 'c' | 'f') => {
     setTempUnit(unit);
@@ -439,6 +432,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
         <LiveProbePanel
           recipeId={targetRecipeId}
+          selectedRecipe={selectedRecipe}
           tempUnit={tempUnit}
           showAllSensors={showAllSensors}
           onToggleAllSensors={(next) => {
@@ -447,7 +441,6 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
               localStorage.setItem('combustion_advanced_sensors', String(next));
             } catch {}
           }}
-          suggestedTargetC={suggestedTargetC}
           onSaved={loadHistory}
         />
       </div>

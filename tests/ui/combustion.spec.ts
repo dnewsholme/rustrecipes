@@ -271,4 +271,72 @@ test.describe('Combustion Data', () => {
     // Clean up test recipe
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
+
+  test('can save, display, convert, and clear optional desired cook temp and pull temp on recipes', async ({ page }) => {
+    const title = `UI Temp Roast Lamb ${Date.now()}`;
+    await page.click('#add-recipe-dropdown-btn');
+    await page.click('text=Create New');
+
+    await page.fill('#title', title);
+    await page.fill('#tags', 'lamb, roast');
+    await page.fill('#ingredients', '2kg leg of lamb\n500ml chicken stock');
+    await page.fill('#markdown', '1. Roast until pull temp.');
+    await page.fill('#desired_cook_temp', '60');
+    await page.fill('#pull_temp', '51');
+
+    await Promise.all([
+      page.waitForURL(/\/recipe\//, { timeout: 30000 }),
+      page.getByRole('button', { name: 'Save Recipe' }).click(),
+    ]);
+    const recipeUrl = page.url();
+    const recipeId = recipeUrl.split('/recipe/')[1]?.split(/[?#]/)[0];
+
+    await expect(page.locator('#recipe-pull-temp-badge')).toContainText('51°C');
+    await expect(page.locator('#recipe-desired-cook-temp-badge')).toContainText('60°C');
+
+    // Toggle to Fahrenheit on detail page
+    await page.click('#temp-f');
+    await expect(page.locator('#recipe-pull-temp-badge')).toContainText('123.8°F');
+    await expect(page.locator('#recipe-desired-cook-temp-badge')).toContainText('140°F');
+    await page.click('#temp-c');
+
+    // Disconnected /combustion selection loads pull temp & SafeCook without Bluetooth error
+    await page.goto('/combustion');
+    await expect(page.locator('#live-probe-panel')).toBeVisible();
+    const targetPicker = page.locator('#combustion-target-recipe-select');
+    await targetPicker.fill(title);
+    await page.locator('#combustion-page-view ul button', { hasText: title }).first().click();
+
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Pull 51.0°C');
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Cook 60.0°C');
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Lamb Cuts');
+    await page.click('#probe-settings-toggle-btn');
+    await expect(page.locator('#probe-settings-panel input[type="number"]').first()).toHaveValue('51');
+    await expect(page.locator('#probe-safecook-select')).toHaveValue('5');
+
+    // Edit recipe: verify pre-filled, convert units in editor, then clear both optional temps
+    await page.goto(`/recipe/${recipeId}`);
+    await page.getByRole('button', { name: 'Edit' }).first().click();
+    await expect(page.locator('#desired_cook_temp')).toHaveValue('60');
+    await expect(page.locator('#pull_temp')).toHaveValue('51');
+    await page.click('#editor-temp-unit-f');
+    await expect(page.locator('#desired_cook_temp')).toHaveValue('140');
+    await expect(page.locator('#pull_temp')).toHaveValue('123.8');
+    await page.click('#editor-temp-unit-c');
+    await expect(page.locator('#desired_cook_temp')).toHaveValue('60');
+    await expect(page.locator('#pull_temp')).toHaveValue('51');
+
+    await page.fill('#desired_cook_temp', '');
+    await page.fill('#pull_temp', '');
+    await Promise.all([
+      page.waitForURL(/\/recipe\//, { timeout: 30000 }),
+      page.getByRole('button', { name: 'Save Recipe' }).click(),
+    ]);
+    await expect(page.locator('#recipe-pull-temp-badge')).toHaveCount(0);
+    await expect(page.locator('#recipe-desired-cook-temp-badge')).toHaveCount(0);
+
+    if (recipeId) {
+      await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+    }
+  });
 });

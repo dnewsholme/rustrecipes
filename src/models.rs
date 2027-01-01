@@ -97,6 +97,10 @@ pub struct Recipe {
     #[serde(default)]
     pub nutrition: Option<NutritionInfo>,
     #[serde(default)]
+    pub desired_cook_temp_c: Option<f64>,
+    #[serde(default)]
+    pub pull_temp_c: Option<f64>,
+    #[serde(default)]
     pub structured_ingredients: Vec<RecipeIngredient>,
     #[serde(default)]
     pub steps: Vec<RecipeStep>,

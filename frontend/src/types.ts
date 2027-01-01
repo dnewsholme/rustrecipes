@@ -97,6 +97,8 @@ export interface Recipe {
   last_made_at?: number | null;
   avg_rating?: number | null;
   nutrition?: NutritionInfo | null;
+  desired_cook_temp_c?: number | null;
+  pull_temp_c?: number | null;
 }
 
 export interface RecipeInput {
@@ -114,6 +116,8 @@ export interface RecipeInput {
   video_url?: string | null;
   is_public?: boolean;
   nutrition?: NutritionInfo | null;
+  desired_cook_temp_c?: number | null;
+  pull_temp_c?: number | null;
 }
 
 export interface User {

@@ -1887,6 +1887,7 @@ export const App: React.FC = () => {
         {activeView === 'recipe-edit' && (
           <RecipeEditor
             defaultIsPublic={prefs.default_recipe_public}
+            defaultTemp={prefs.default_temp}
             initialRecipe={editingRecipe}
             onSave={(saved) => {
               setSearchQuery('');

@@ -21,6 +21,7 @@ import {
   MoreVertical,
   FolderPlus,
   History,
+  Thermometer,
 } from 'lucide-react';
 import type { Recipe, AuthState } from '../types';
 import { api, resolveMediaUrl, resolveUploadUrl, sanitizeExternalUrl } from '../api';
@@ -1360,6 +1361,52 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 Cook: {recipe.cook_time}
               </span>
             )}
+            {(() => {
+              const displayUnit = temp === 'f' ? 'f' : 'c';
+              const fmt = (c: number) => {
+                const v = displayUnit === 'f' ? (c * 9) / 5 + 32 : c;
+                const rounded = Math.round(v * 10) / 10;
+                return `${rounded}°${displayUnit.toUpperCase()}`;
+              };
+              return (
+                <>
+                  {recipe.pull_temp_c != null && Number.isFinite(recipe.pull_temp_c) && (
+                    <span
+                      id="recipe-pull-temp-badge"
+                      className="badge"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.3rem',
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        color: '#f59e0b',
+                        border: '1px solid rgba(245, 158, 11, 0.35)',
+                      }}
+                    >
+                      <Thermometer size={13} />
+                      Pull: {fmt(recipe.pull_temp_c)}
+                    </span>
+                  )}
+                  {recipe.desired_cook_temp_c != null && Number.isFinite(recipe.desired_cook_temp_c) && (
+                    <span
+                      id="recipe-desired-cook-temp-badge"
+                      className="badge"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.3rem',
+                        background: 'rgba(16, 185, 129, 0.12)',
+                        color: '#10b981',
+                        border: '1px solid rgba(16, 185, 129, 0.32)',
+                      }}
+                    >
+                      <Thermometer size={13} />
+                      Cook Target: {fmt(recipe.desired_cook_temp_c)}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {recipe.overall_hydration !== null && recipe.overall_hydration !== undefined && (
               <span id="overall-hydration-val" className="badge badge-accent">
                 {Math.round(recipe.overall_hydration * 100)}% Hydration
@@ -2031,6 +2078,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           {showLiveProbe && (
             <LiveProbePanel
               recipeId={recipe.id}
+              selectedRecipe={recipe}
               tempUnit={
                 typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f'
                   ? 'f'

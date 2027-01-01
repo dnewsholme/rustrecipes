@@ -682,6 +682,10 @@ struct RecipeSummary {
     ingredients: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     nutrition: Option<crate::models::NutritionInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desired_cook_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_temp_c: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -710,7 +714,7 @@ async fn list_recipes(
     let user_id = user.map(|u| u.id);
     let ver = storage::recipes_version();
     let etag_raw = format!(
-        "W/\"rv{ver}-n1-u{}-q{}-t{}-f{:?}-o{:?}-l{:?}\"",
+        "W/\"rv{ver}-n2-u{}-q{}-t{}-f{:?}-o{:?}-l{:?}\"",
         user_id.as_deref().unwrap_or("anon"),
         query.q.as_deref().unwrap_or(""),
         query.tag.as_deref().unwrap_or(""),
@@ -819,6 +823,8 @@ async fn list_recipes(
                 avg_rating: cook.and_then(|c| c.avg_rating),
                 ingredients: r.ingredients,
                 nutrition: r.nutrition,
+                desired_cook_temp_c: r.desired_cook_temp_c,
+                pull_temp_c: r.pull_temp_c,
             }
         })
         .collect();
@@ -920,6 +926,21 @@ struct RecipeInput {
     is_public: Option<bool>,
     #[serde(default)]
     nutrition: Option<crate::models::NutritionInfo>,
+    #[serde(default)]
+    desired_cook_temp_c: Option<f64>,
+    #[serde(default)]
+    pull_temp_c: Option<f64>,
+}
+
+fn validate_opt_temp_c(field: &str, val: Option<f64>) -> ApiResult<()> {
+    if let Some(t) = val
+        && (!t.is_finite() || !(0.0..=300.0).contains(&t))
+    {
+        return Err(bad_request(format!(
+            "'{field}' must be between 0 and 300 °C"
+        )));
+    }
+    Ok(())
 }
 
 impl RecipeInput {
@@ -957,6 +978,8 @@ impl RecipeInput {
                 "'servings' must be between 1 and {MAX_SERVINGS}"
             )));
         }
+        validate_opt_temp_c("desired_cook_temp_c", self.desired_cook_temp_c)?;
+        validate_opt_temp_c("pull_temp_c", self.pull_temp_c)?;
         Ok(())
     }
 
@@ -987,6 +1010,8 @@ impl RecipeInput {
             is_public: self.is_public.unwrap_or(default_public),
             owner_email: None,
             nutrition: self.nutrition,
+            desired_cook_temp_c: self.desired_cook_temp_c,
+            pull_temp_c: self.pull_temp_c,
             ..Default::default()
         }
     }
@@ -1091,6 +1116,8 @@ pub struct BulkRecipePatch {
     pub servings: Option<u32>,
     pub prep_time: Option<String>,
     pub cook_time: Option<String>,
+    pub desired_cook_temp_c: Option<f64>,
+    pub pull_temp_c: Option<f64>,
     pub ingredients: Option<Vec<String>>,
     pub markdown: Option<String>,
     pub is_public: Option<bool>,
@@ -1212,6 +1239,30 @@ pub fn apply_bulk_recipe_updates(
         }
         if let Some(ref cook_time) = patch.cook_time {
             recipe.cook_time = Some(cook_time.clone());
+        }
+        if let Some(t) = patch.desired_cook_temp_c {
+            if !t.is_finite() || !(0.0..=300.0).contains(&t) {
+                failed_count += 1;
+                results.push(BulkUpdateItemResult {
+                    id,
+                    status: "error",
+                    error: Some("'desired_cook_temp_c' must be between 0 and 300 °C".to_string()),
+                });
+                continue;
+            }
+            recipe.desired_cook_temp_c = Some(t);
+        }
+        if let Some(t) = patch.pull_temp_c {
+            if !t.is_finite() || !(0.0..=300.0).contains(&t) {
+                failed_count += 1;
+                results.push(BulkUpdateItemResult {
+                    id,
+                    status: "error",
+                    error: Some("'pull_temp_c' must be between 0 and 300 °C".to_string()),
+                });
+                continue;
+            }
+            recipe.pull_temp_c = Some(t);
         }
         if let Some(ref ingredients) = patch.ingredients {
             recipe.ingredients = ingredients.clone();
@@ -7866,5 +7917,203 @@ mod tests {
         let _ = storage::delete_recipe(&rid);
         let _ = storage::delete_user(&created_id);
         let _ = storage::delete_user(&non_admin_id);
+    }
+
+    #[tokio::test]
+    async fn test_api_recipe_cook_and_pull_temps_crud_and_validation() {
+        let state = test_state();
+        let app = router(state.clone()).with_state(state.clone());
+        // Create recipe with desired cook & pull temp
+        let create_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/recipes")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "API Temp Test Roast",
+                            "ingredients": ["1kg lamb leg"],
+                            "markdown": "1. Roast until pull temp.",
+                            "desired_cook_temp_c": 60.0,
+                            "pull_temp_c": 51.0
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res.status(), StatusCode::CREATED);
+        let created: serde_json::Value =
+            serde_json::from_slice(&create_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let rid = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["desired_cook_temp_c"], 60.0);
+        assert_eq!(created["pull_temp_c"], 51.0);
+
+        // Summary list includes both fields
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/recipes")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json: serde_json::Value =
+            serde_json::from_slice(&list_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let summary = list_json["recipes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == rid)
+            .unwrap();
+        assert_eq!(summary["desired_cook_temp_c"], 60.0);
+        assert_eq!(summary["pull_temp_c"], 51.0);
+
+        // Detail endpoint includes both fields
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/recipes/{rid}"))
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let detail: serde_json::Value =
+            serde_json::from_slice(&get_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(detail["desired_cook_temp_c"], 60.0);
+        assert_eq!(detail["pull_temp_c"], 51.0);
+
+        // PUT clearing both to null
+        let put_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/recipes/{rid}"))
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "API Temp Test Roast",
+                            "ingredients": ["1kg lamb leg"],
+                            "markdown": "1. Roast until pull temp.",
+                            "desired_cook_temp_c": null,
+                            "pull_temp_c": null
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+        let updated: serde_json::Value =
+            serde_json::from_slice(&put_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(updated["desired_cook_temp_c"].is_null());
+        assert!(updated["pull_temp_c"].is_null());
+
+        // Validation rejects out-of-range temps
+        for bad in [-1.0, 301.0] {
+            let bad_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/recipes")
+                        .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({
+                                "title": "Invalid Temp Recipe",
+                                "markdown": "1. Nope.",
+                                "pull_temp_c": bad
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+        }
+
+        // Bulk update sets valid temps and rejects invalid temp
+        let bulk_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/recipes/bulk-update")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "recipes": [
+                                {
+                                    "id": rid,
+                                    "desired_cook_temp_c": 63.0,
+                                    "pull_temp_c": 57.0
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bulk_res.status(), StatusCode::OK);
+        let after_bulk = storage::read_recipe(&rid).unwrap();
+        assert_eq!(after_bulk.desired_cook_temp_c, Some(63.0));
+        assert_eq!(after_bulk.pull_temp_c, Some(57.0));
+
+        let bulk_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/recipes/bulk-update")
+                    .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "recipes": [
+                                {
+                                    "id": rid,
+                                    "pull_temp_c": 350.0
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bulk_bad.status(), StatusCode::OK);
+        let bulk_bad_json: serde_json::Value =
+            serde_json::from_slice(&bulk_bad.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(bulk_bad_json["failed_count"], 1);
+
+        let _ = storage::delete_recipe(&rid);
     }
 }

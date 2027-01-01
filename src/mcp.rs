@@ -587,6 +587,8 @@ pub fn tool_catalog() -> Vec<Value> {
                     "servings": { "type": "integer" },
                     "prep_time": { "type": "string" },
                     "cook_time": { "type": "string" },
+                    "desired_cook_temp_c": { "type": "number", "description": "Optional desired final cook temperature in Celsius (0–300)." },
+                    "pull_temp_c": { "type": "number", "description": "Optional probe pull temperature in Celsius (0–300)." },
                     "source_url": { "type": "string" },
                     "is_public": { "type": "boolean", "description": "Default true." }
                 }
@@ -608,6 +610,8 @@ pub fn tool_catalog() -> Vec<Value> {
                     "servings": { "type": "integer" },
                     "prep_time": { "type": "string" },
                     "cook_time": { "type": "string" },
+                    "desired_cook_temp_c": { "type": "number", "description": "Optional desired final cook temperature in Celsius (0–300)." },
+                    "pull_temp_c": { "type": "number", "description": "Optional probe pull temperature in Celsius (0–300)." },
                     "is_public": { "type": "boolean" }
                 }
             }
@@ -639,6 +643,8 @@ pub fn tool_catalog() -> Vec<Value> {
                                 "servings": { "type": "integer" },
                                 "prep_time": { "type": "string" },
                                 "cook_time": { "type": "string" },
+                                "desired_cook_temp_c": { "type": "number", "description": "Optional desired final cook temperature in Celsius (0–300)." },
+                                "pull_temp_c": { "type": "number", "description": "Optional probe pull temperature in Celsius (0–300)." },
                                 "is_public": { "type": "boolean" }
                             }
                         }
@@ -1054,6 +1060,8 @@ async fn tools_call(
                         "servings": r.servings,
                         "prep_time": r.prep_time,
                         "cook_time": r.cook_time,
+                        "desired_cook_temp_c": r.desired_cook_temp_c,
+                        "pull_temp_c": r.pull_temp_c,
                         "favorite": r.favorite,
                         "is_public": r.is_public,
                     })
@@ -1130,6 +1138,25 @@ async fn tools_call(
                         .get("cook_time")
                         .and_then(Value::as_str)
                         .map(str::to_string),
+                    desired_cook_temp_c: match args
+                        .get("desired_cook_temp_c")
+                        .and_then(Value::as_f64)
+                    {
+                        Some(t) if t.is_finite() && (0.0..=300.0).contains(&t) => Some(t),
+                        Some(_) => {
+                            return Ok(tool_error(
+                                "'desired_cook_temp_c' must be between 0 and 300 °C.",
+                            ));
+                        }
+                        None => None,
+                    },
+                    pull_temp_c: match args.get("pull_temp_c").and_then(Value::as_f64) {
+                        Some(t) if t.is_finite() && (0.0..=300.0).contains(&t) => Some(t),
+                        Some(_) => {
+                            return Ok(tool_error("'pull_temp_c' must be between 0 and 300 °C."));
+                        }
+                        None => None,
+                    },
                     ingredients: args
                         .get("ingredients")
                         .and_then(Value::as_array)
@@ -1199,6 +1226,28 @@ async fn tools_call(
                 }
                 if let Some(v) = args.get("cook_time").and_then(Value::as_str) {
                     recipe.cook_time = Some(v.to_string());
+                }
+                if let Some(val) = args.get("desired_cook_temp_c") {
+                    if val.is_null() {
+                        recipe.desired_cook_temp_c = None;
+                    } else if let Some(t) = val.as_f64() {
+                        if !t.is_finite() || !(0.0..=300.0).contains(&t) {
+                            return Ok(tool_error(
+                                "'desired_cook_temp_c' must be between 0 and 300 °C.",
+                            ));
+                        }
+                        recipe.desired_cook_temp_c = Some(t);
+                    }
+                }
+                if let Some(val) = args.get("pull_temp_c") {
+                    if val.is_null() {
+                        recipe.pull_temp_c = None;
+                    } else if let Some(t) = val.as_f64() {
+                        if !t.is_finite() || !(0.0..=300.0).contains(&t) {
+                            return Ok(tool_error("'pull_temp_c' must be between 0 and 300 °C."));
+                        }
+                        recipe.pull_temp_c = Some(t);
+                    }
                 }
                 if let Some(v) = args.get("is_public").and_then(Value::as_bool) {
                     recipe.is_public = v;
@@ -2627,5 +2676,66 @@ mod tests {
 
         let _ = storage::delete_recipe(&dessert_id);
         let _ = storage::delete_recipe(&dinner_id);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_recipe_cook_and_pull_temps() {
+        let state = mcp_test_state();
+        let token = state.api_token.clone().unwrap();
+        let auth = format!("Bearer {token}");
+        let app = Router::new()
+            .route("/mcp", post(handle_mcp).get(mcp_get_not_allowed))
+            .with_state(state);
+
+        let (_, created) = call_mcp(
+            &app,
+            Some(&auth),
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "create_recipe",
+                    "arguments": {
+                        "title": "MCP Pork Roast",
+                        "markdown": "1. Roast.",
+                        "desired_cook_temp_c": 63.0,
+                        "pull_temp_c": 57.5
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(created["result"]["isError"], false);
+        let created_json: Value =
+            serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let rid = created_json["id"].as_str().unwrap().to_string();
+
+        let stored = storage::read_recipe(&rid).unwrap();
+        assert_eq!(stored.desired_cook_temp_c, Some(63.0));
+        assert_eq!(stored.pull_temp_c, Some(57.5));
+
+        let (_, updated) = call_mcp(
+            &app,
+            Some(&auth),
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "update_recipe",
+                    "arguments": {
+                        "id": rid,
+                        "desired_cook_temp_c": 60.0,
+                        "pull_temp_c": null
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(updated["result"]["isError"], false);
+
+        let after_update = storage::read_recipe(&rid).unwrap();
+        assert_eq!(after_update.desired_cook_temp_c, Some(60.0));
+        assert_eq!(after_update.pull_temp_c, None);
+
+        let _ = storage::delete_recipe(&rid);
     }
 }

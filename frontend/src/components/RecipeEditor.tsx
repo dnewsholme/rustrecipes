@@ -12,24 +12,47 @@ import {
 interface RecipeEditorProps {
   initialRecipe?: Recipe | null;
   defaultIsPublic?: boolean;
+  defaultTemp?: 'original' | 'c' | 'f';
   onSave: (recipe: Recipe) => void;
   onCancel: () => void;
   onOpenImport: () => void;
 }
 
+function formatEditorTempFromC(c: number | null | undefined, unit: 'c' | 'f'): string {
+  if (c == null || !Number.isFinite(c)) return '';
+  const val = unit === 'f' ? (c * 9) / 5 + 32 : c;
+  const rounded = Math.round(val * 10) / 10;
+  return String(rounded);
+}
+
 export const RecipeEditor: React.FC<RecipeEditorProps> = ({
   initialRecipe,
   defaultIsPublic = true,
+  defaultTemp = 'original',
   onSave,
   onCancel,
   onOpenImport,
 }) => {
   const isEditing = Boolean(initialRecipe?.id);
+  const resolveInitialTempUnit = (): 'c' | 'f' => {
+    if (defaultTemp === 'f') return 'f';
+    if (defaultTemp === 'c') return 'c';
+    return typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f'
+      ? 'f'
+      : 'c';
+  };
+  const [tempUnit, setTempUnit] = useState<'c' | 'f'>(resolveInitialTempUnit);
   const [title, setTitle] = useState(initialRecipe?.title || '');
   const [description, setDescription] = useState(initialRecipe?.description || '');
   const [servings, setServings] = useState<number | ''>(initialRecipe?.servings || '');
   const [prepTime, setPrepTime] = useState(initialRecipe?.prep_time || '');
   const [cookTime, setCookTime] = useState(initialRecipe?.cook_time || '');
+  const [desiredCookTemp, setDesiredCookTemp] = useState(() =>
+    formatEditorTempFromC(initialRecipe?.desired_cook_temp_c, resolveInitialTempUnit())
+  );
+  const [pullTemp, setPullTemp] = useState(() =>
+    formatEditorTempFromC(initialRecipe?.pull_temp_c, resolveInitialTempUnit())
+  );
   const [tags, setTags] = useState(initialRecipe?.tags?.join(', ') || '');
   const [sourceUrl, setSourceUrl] = useState(initialRecipe?.source_url || '');
   const [videoUrl, setVideoUrl] = useState(initialRecipe?.video_url || '');
@@ -56,6 +79,8 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     setServings(initialRecipe?.servings || '');
     setPrepTime(initialRecipe?.prep_time || '');
     setCookTime(initialRecipe?.cook_time || '');
+    setDesiredCookTemp(formatEditorTempFromC(initialRecipe?.desired_cook_temp_c, tempUnit));
+    setPullTemp(formatEditorTempFromC(initialRecipe?.pull_temp_c, tempUnit));
     setTags(initialRecipe?.tags?.join(', ') || '');
     setSourceUrl(initialRecipe?.source_url || '');
     setVideoUrl(initialRecipe?.video_url || '');
@@ -66,6 +91,21 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     setIngredientsText(initialRecipe?.ingredients?.join('\n') || '');
     setMarkdown(initialRecipe?.markdown || '');
   }, [initialRecipe, defaultIsPublic]);
+
+  const handleTempUnitSwitch = (nextUnit: 'c' | 'f') => {
+    if (nextUnit === tempUnit) return;
+    const convert = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (!trimmed) return '';
+      const num = parseFloat(trimmed);
+      if (!Number.isFinite(num)) return raw;
+      const converted = nextUnit === 'f' ? (num * 9) / 5 + 32 : ((num - 32) * 5) / 9;
+      return String(Math.round(converted * 10) / 10);
+    };
+    setDesiredCookTemp((prev) => convert(prev));
+    setPullTemp((prev) => convert(prev));
+    setTempUnit(nextUnit);
+  };
 
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -78,7 +118,9 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
     description !== (initialRecipe?.description || '') ||
     ingredientsText !== (initialRecipe?.ingredients?.join('\n') || '') ||
     markdown !== (initialRecipe?.markdown || '') ||
-    tags !== (initialRecipe?.tags?.join(', ') || '');
+    tags !== (initialRecipe?.tags?.join(', ') || '') ||
+    desiredCookTemp !== formatEditorTempFromC(initialRecipe?.desired_cook_temp_c, tempUnit) ||
+    pullTemp !== formatEditorTempFromC(initialRecipe?.pull_temp_c, tempUnit);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -199,12 +241,42 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
       }
     }
 
+    const parseOptionalTempC = (raw: string, label: string): { ok: true; value: number | null } | { ok: false; error: string } => {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: true, value: null };
+      const num = parseFloat(trimmed);
+      if (!Number.isFinite(num)) {
+        return { ok: false, error: `${label} must be a valid number.` };
+      }
+      const c = tempUnit === 'f' ? ((num - 32) * 5) / 9 : num;
+      const roundedC = Math.round(c * 10) / 10;
+      if (roundedC < 0 || roundedC > 300) {
+        return { ok: false, error: `${label} must be between 0°C and 300°C.` };
+      }
+      return { ok: true, value: roundedC };
+    };
+
+    const parsedDesiredCookTemp = parseOptionalTempC(desiredCookTemp, 'Desired Cook Temp');
+    if (!parsedDesiredCookTemp.ok) {
+      setError(parsedDesiredCookTemp.error);
+      setSaving(false);
+      return;
+    }
+    const parsedPullTemp = parseOptionalTempC(pullTemp, 'Pull Temp');
+    if (!parsedPullTemp.ok) {
+      setError(parsedPullTemp.error);
+      setSaving(false);
+      return;
+    }
+
     const input: RecipeInput = {
       title: finalTitle,
       description: description.trim() || null,
       servings: typeof servings === 'number' ? servings : null,
       prep_time: prepTime.trim() || null,
       cook_time: cookTime.trim() || null,
+      desired_cook_temp_c: parsedDesiredCookTemp.value,
+      pull_temp_c: parsedPullTemp.value,
       tags: parsedTags,
       source_url: sourceUrl.trim() || null,
       video_url: videoUrl.trim() || null,
@@ -255,6 +327,8 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
             servings: input.servings ?? null,
             prep_time: input.prep_time ?? null,
             cook_time: input.cook_time ?? null,
+            desired_cook_temp_c: input.desired_cook_temp_c ?? null,
+            pull_temp_c: input.pull_temp_c ?? null,
             combustion_csv: input.combustion_csv ?? null,
             video_url: input.video_url ?? null,
             is_public: Boolean(input.is_public),
@@ -399,6 +473,73 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({
                 placeholder="45 mins"
                 className="input"
               />
+            </div>
+          </div>
+
+          {/* Target Temperatures (optional) */}
+          <div
+            style={{
+              padding: '0.85rem 1rem',
+              borderRadius: 'var(--radius-md)',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border)',
+              display: 'grid',
+              gap: '0.65rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-primary)' }}>
+                Target Temperatures (optional)
+              </span>
+              <div style={{ display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: '1px solid var(--border)', background: 'var(--bg-input)', padding: 2 }}>
+                {(['c', 'f'] as const).map((u) => (
+                  <button
+                    key={u}
+                    id={`editor-temp-unit-${u}`}
+                    type="button"
+                    className={`btn btn-sm ${tempUnit === u ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ borderRadius: 999, padding: '0.1rem 0.5rem', fontWeight: 700, fontSize: '0.72rem', minHeight: 24 }}
+                    onClick={() => handleTempUnitSwitch(u)}
+                  >
+                    °{u.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
+              <div>
+                <label htmlFor="desired_cook_temp" style={{ display: 'block', fontWeight: 600, marginBottom: '0.3rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  Desired Cook Temp (°{tempUnit.toUpperCase()})
+                </label>
+                <input
+                  id="desired_cook_temp"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.5"
+                  value={desiredCookTemp}
+                  onChange={(e) => setDesiredCookTemp(e.target.value)}
+                  placeholder={tempUnit === 'f' ? '140' : '60'}
+                  className="input"
+                />
+              </div>
+              <div>
+                <label htmlFor="pull_temp" style={{ display: 'block', fontWeight: 600, marginBottom: '0.3rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  Pull Temp (°{tempUnit.toUpperCase()})
+                </label>
+                <input
+                  id="pull_temp"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.5"
+                  value={pullTemp}
+                  onChange={(e) => setPullTemp(e.target.value)}
+                  placeholder={tempUnit === 'f' ? '124' : '51'}
+                  className="input"
+                />
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                  Auto-applied when selected on the Combustion Probe page
+                </div>
+              </div>
             </div>
           </div>
 

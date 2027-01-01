@@ -694,6 +694,8 @@ pub fn db_init(
             favorite INTEGER DEFAULT 0,
             owner_id TEXT NOT NULL,
             is_public INTEGER DEFAULT 1,
+            desired_cook_temp_c REAL,
+            pull_temp_c REAL,
             FOREIGN KEY(owner_id) REFERENCES users(id)
         )",
         [],
@@ -729,6 +731,11 @@ pub fn db_init(
     )?;
     let _ = conn.execute("ALTER TABLE recipe_steps ADD COLUMN section TEXT", []);
     let _ = conn.execute("ALTER TABLE recipes ADD COLUMN nutrition_json TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE recipes ADD COLUMN desired_cook_temp_c REAL",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE recipes ADD COLUMN pull_temp_c REAL", []);
 
     // Repair any existing recipes whose CRLF / "**Step N**" markdown previously collapsed into <= 1 step
     if let Ok(mut repair_stmt) = conn.prepare(
@@ -1402,7 +1409,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         Some(_) => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?1 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
+                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?1 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json, r.desired_cook_temp_c, r.pull_temp_c 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.is_public = 1 OR r.owner_id = ?1 OR EXISTS (SELECT 1 FROM recipe_user_shares WHERE recipe_id = r.id AND shared_with_user_id = ?1)",
@@ -1410,7 +1417,7 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         None => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
+                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json, r.desired_cook_temp_c, r.pull_temp_c 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.is_public = 1",
@@ -1434,6 +1441,8 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
         let nutrition = nutrition_json
             .as_deref()
             .and_then(|s| serde_json::from_str::<crate::models::NutritionInfo>(s).ok());
+        let desired_cook_temp_c: Option<f64> = row.get(18).unwrap_or(None);
+        let pull_temp_c: Option<f64> = row.get(19).unwrap_or(None);
 
         let recipe = Recipe {
             id: row.get(0)?,
@@ -1455,6 +1464,8 @@ pub fn list_recipes_for_user(user_id: Option<&str>) -> Vec<Recipe> {
             is_public: is_public_int != 0,
             owner_email,
             nutrition,
+            desired_cook_temp_c,
+            pull_temp_c,
             ..Default::default()
         };
 
@@ -1484,7 +1495,7 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
         Some(_) => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?2 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
+                    r.video_url, EXISTS(SELECT 1 FROM user_favorites WHERE user_id = ?2 AND recipe_id = r.id) as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json, r.desired_cook_temp_c, r.pull_temp_c 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.id = ?1",
@@ -1492,7 +1503,7 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
         None => conn.prepare(
             "SELECT r.id, r.title, r.description, r.image, r.source_url, r.tags, r.servings, 
                     r.prep_time, r.cook_time, r.ingredients, r.markdown, r.combustion_csv, 
-                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json 
+                    r.video_url, 0 as favorite, r.owner_id, r.is_public, u.email, r.nutrition_json, r.desired_cook_temp_c, r.pull_temp_c 
              FROM recipes r
              LEFT JOIN users u ON r.owner_id = u.id
              WHERE r.id = ?1",
@@ -1514,6 +1525,8 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
         let nutrition_json: Option<String> = row.get(17).ok().flatten();
         let nutrition: Option<crate::models::NutritionInfo> =
             nutrition_json.and_then(|s| serde_json::from_str(&s).ok());
+        let desired_cook_temp_c: Option<f64> = row.get(18).ok().flatten();
+        let pull_temp_c: Option<f64> = row.get(19).ok().flatten();
 
         let mut recipe = Recipe {
             id: row.get(0)?,
@@ -1535,6 +1548,8 @@ pub fn read_recipe_for_user(id: &str, user_id: Option<&str>) -> Option<Recipe> {
             is_public: is_public_int != 0,
             owner_email,
             nutrition,
+            desired_cook_temp_c,
+            pull_temp_c,
             ..Default::default()
         };
 
@@ -1642,7 +1657,7 @@ pub fn save_recipe(recipe: &Recipe) -> Result<(), std::io::Error> {
 fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), std::io::Error> {
     // #12 Snapshot existing recipe into recipe_versions before overwriting
     if let Ok(existing_json) = conn.query_row(
-        "SELECT title, description, image, source_url, tags, servings, prep_time, cook_time, ingredients, markdown, combustion_csv, video_url, is_public, nutrition_json FROM recipes WHERE id = ?1",
+        "SELECT title, description, image, source_url, tags, servings, prep_time, cook_time, ingredients, markdown, combustion_csv, video_url, is_public, nutrition_json, desired_cook_temp_c, pull_temp_c FROM recipes WHERE id = ?1",
         [&recipe.id],
         |row| {
             let tags_str: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
@@ -1667,6 +1682,8 @@ fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), st
                 "video_url": row.get::<_, Option<String>>(11)?,
                 "is_public": row.get::<_, i32>(12).unwrap_or(1) != 0,
                 "nutrition": nut_val,
+                "desired_cook_temp_c": row.get::<_, Option<f64>>(14).ok().flatten(),
+                "pull_temp_c": row.get::<_, Option<f64>>(15).ok().flatten(),
             })
             .to_string())
         },
@@ -1699,8 +1716,9 @@ fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), st
         "INSERT INTO recipes (
             id, title, description, image, source_url, tags, servings, 
             prep_time, cook_time, ingredients, markdown, combustion_csv, 
-            video_url, favorite, owner_id, is_public, nutrition_json
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            video_url, favorite, owner_id, is_public, nutrition_json,
+            desired_cook_temp_c, pull_temp_c
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -1717,7 +1735,9 @@ fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), st
             favorite = excluded.favorite,
             owner_id = excluded.owner_id,
             is_public = excluded.is_public,
-            nutrition_json = excluded.nutrition_json",
+            nutrition_json = excluded.nutrition_json,
+            desired_cook_temp_c = excluded.desired_cook_temp_c,
+            pull_temp_c = excluded.pull_temp_c",
         rusqlite::params![
             &recipe.id,
             &recipe.title,
@@ -1736,6 +1756,8 @@ fn save_recipe_db(conn: &rusqlite::Connection, recipe: &Recipe) -> Result<(), st
             &recipe.owner_id,
             is_public_int,
             &nutrition_json,
+            recipe.desired_cook_temp_c,
+            recipe.pull_temp_c,
         ],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -7530,6 +7552,8 @@ pub fn restore_recipe_version(recipe_id: &str, version_id: i64) -> Result<Recipe
         is_public: snap["is_public"].as_bool().unwrap_or(existing.is_public),
         owner_email: existing.owner_email.clone(),
         nutrition: serde_json::from_value(snap["nutrition"].clone()).ok(),
+        desired_cook_temp_c: snap["desired_cook_temp_c"].as_f64(),
+        pull_temp_c: snap["pull_temp_c"].as_f64(),
         structured_ingredients: Vec::new(),
         steps: Vec::new(),
     };
@@ -7956,6 +7980,8 @@ mod tests {
             html: None,
             is_public: false,
             nutrition: None,
+            desired_cook_temp_c: None,
+            pull_temp_c: None,
         };
         save_recipe(&recipe).unwrap();
         let loaded = read_recipe(slug).expect("recipe should load");
@@ -8681,6 +8707,55 @@ mod tests {
 
         let _ = std::fs::remove_file(&cook_path);
         let _ = delete_cook_log(&entry.id, &admin.id);
+        let _ = delete_recipe(&recipe_id);
+    }
+
+    #[test]
+    fn test_recipe_cook_and_pull_temps_persistence_and_version_restore() {
+        let _ = db_init("", "admin@example.com");
+        let admin = find_user_by_email("admin@example.com").unwrap();
+        let recipe_id = format!("temp-test-{}", uuid::Uuid::new_v4().as_simple());
+        let recipe = crate::models::Recipe {
+            id: recipe_id.clone(),
+            title: "Lamb Roast Temps".to_string(),
+            owner_id: admin.id.clone(),
+            is_public: true,
+            desired_cook_temp_c: Some(60.0),
+            pull_temp_c: Some(51.0),
+            ..Default::default()
+        };
+        save_recipe(&recipe).unwrap();
+
+        let loaded = read_recipe(&recipe_id).unwrap();
+        assert_eq!(loaded.desired_cook_temp_c, Some(60.0));
+        assert_eq!(loaded.pull_temp_c, Some(51.0));
+
+        let listed = list_recipes_for_user(Some(&admin.id));
+        let found = listed.iter().find(|r| r.id == recipe_id).unwrap();
+        assert_eq!(found.desired_cook_temp_c, Some(60.0));
+        assert_eq!(found.pull_temp_c, Some(51.0));
+
+        // Overwrite with cleared temps (creates a version snapshot of the 60/51 version)
+        let mut updated = loaded.clone();
+        updated.desired_cook_temp_c = None;
+        updated.pull_temp_c = None;
+        save_recipe(&updated).unwrap();
+
+        let cleared = read_recipe(&recipe_id).unwrap();
+        assert_eq!(cleared.desired_cook_temp_c, None);
+        assert_eq!(cleared.pull_temp_c, None);
+
+        // Restore the previous version and confirm temps come back
+        let versions = list_recipe_versions(&recipe_id);
+        assert!(!versions.is_empty());
+        let restored = restore_recipe_version(&recipe_id, versions[0].id).unwrap();
+        assert_eq!(restored.desired_cook_temp_c, Some(60.0));
+        assert_eq!(restored.pull_temp_c, Some(51.0));
+
+        let reloaded = read_recipe(&recipe_id).unwrap();
+        assert_eq!(reloaded.desired_cook_temp_c, Some(60.0));
+        assert_eq!(reloaded.pull_temp_c, Some(51.0));
+
         let _ = delete_recipe(&recipe_id);
     }
 }

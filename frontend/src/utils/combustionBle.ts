@@ -507,3 +507,113 @@ export function formatTemp(tempC: number | null | undefined, unit: 'c' | 'f'): s
   const val = unit === 'f' ? (tempC * 9) / 5 + 32 : tempC;
   return `${val.toFixed(1)}°${unit.toUpperCase()}`;
 }
+
+export type ResolvedRecipeTargetTemp = {
+  tempC: number;
+  source: 'pull' | 'cook' | 'heuristic';
+};
+
+/**
+ * Resolves the target temperature (°C) to send to a Combustion probe for a recipe.
+ * Priority: explicit `pull_temp_c` → explicit `desired_cook_temp_c` → title heuristic.
+ */
+export function resolveRecipeTargetTempC(recipe: {
+  title: string;
+  pull_temp_c?: number | null;
+  desired_cook_temp_c?: number | null;
+}): ResolvedRecipeTargetTemp | null {
+  if (
+    recipe.pull_temp_c != null &&
+    Number.isFinite(recipe.pull_temp_c) &&
+    recipe.pull_temp_c > 0
+  ) {
+    return { tempC: recipe.pull_temp_c, source: 'pull' };
+  }
+  if (
+    recipe.desired_cook_temp_c != null &&
+    Number.isFinite(recipe.desired_cook_temp_c) &&
+    recipe.desired_cook_temp_c > 0
+  ) {
+    return { tempC: recipe.desired_cook_temp_c, source: 'cook' };
+  }
+  const t = recipe.title.toLowerCase();
+  if (/brisket|pulled pork|pork shoulder|boston butt|chuck roast/.test(t)) {
+    return { tempC: 94, source: 'heuristic' };
+  }
+  if (/chicken|turkey|poultry|duck|hen/.test(t)) {
+    return { tempC: 74, source: 'heuristic' };
+  }
+  if (/pork|chop|tenderloin|loin/.test(t)) {
+    return { tempC: 58, source: 'heuristic' };
+  }
+  if (/salmon|fish|trout|cod|tuna/.test(t)) {
+    return { tempC: 52, source: 'heuristic' };
+  }
+  if (/steak|ribeye|sirloin|strip|filet|beef|lamb|prime rib|roast/.test(t)) {
+    return { tempC: 49, source: 'heuristic' };
+  }
+  return null;
+}
+
+function matchSafeCookProteinText(text: string): number | null {
+  // Poultry checked before ground meats so ground turkey / chicken meatballs get 7-log poultry SafeCook.
+  if (
+    /\b(chicken|turkey|duck|goose|quail|pheasant|poultry|cornish hen|drumstick|drumsticks|chicken breast|chicken thigh|rotisserie|spatchcock)\b/i.test(
+      text
+    )
+  ) {
+    return 1;
+  }
+  if (
+    /\b(ground\s+(beef|pork|lamb|veal|meat)|minced?\s+(beef|pork|lamb|veal|meat)|beef\s+mince|pork\s+mince|lamb\s+mince|burger|burgers|patty|patties|meatball|meatballs|meatloaf|sausage|sausages|kofta|keema|bolognese)\b/i.test(
+      text
+    )
+  ) {
+    return 6;
+  }
+  if (/\b(veal|ossobuco|osso buco|scaloppine)\b/i.test(text)) {
+    return 4;
+  }
+  if (/\b(lamb|mutton)\b/i.test(text)) {
+    return 5;
+  }
+  if (
+    /\b(pork|gammon|ham|bacon|pork belly|pulled pork|boston butt|spare rib|spare ribs|baby back|carnitas|char siu|prosciutto|pancetta)\b/i.test(
+      text
+    )
+  ) {
+    return 3;
+  }
+  if (
+    /\b(beef|steak|ribeye|rib-eye|sirloin|strip steak|filet mignon|fillet mignon|flank|skirt steak|brisket|prime rib|chuck roast|short rib|short ribs|tri-tip|tritip|picanha|bavette|hanger steak|flat iron|t-bone|porterhouse|wagyu|topside|silverside|rump roast)\b/i.test(
+      text
+    )
+  ) {
+    return 2;
+  }
+  return null;
+}
+
+/**
+ * Detects the Combustion Inc. SafeCook Simplified product ID for a recipe.
+ * Checks title + tags first, then falls back to non-stock/non-broth ingredients.
+ * Returns null if no supported meat protein is detected.
+ */
+export function detectRecipeSafeCookProduct(recipe: {
+  title: string;
+  tags?: string[];
+  ingredients?: string[];
+}): number | null {
+  const headerText = `${recipe.title} ${(recipe.tags || []).join(' ')}`;
+  const fromHeader = matchSafeCookProteinText(headerText);
+  if (fromHeader != null) return fromHeader;
+
+  const filteredIngredients = (recipe.ingredients || []).filter(
+    (line) =>
+      !/\b(stock|broth|bouillon|cube|paste|dripping|drippings|tallow|lard|schmaltz|gelatin|gravy|sauce)\b/i.test(
+        line
+      )
+  );
+  if (filteredIngredients.length === 0) return null;
+  return matchSafeCookProteinText(filteredIngredients.join(' '));
+}

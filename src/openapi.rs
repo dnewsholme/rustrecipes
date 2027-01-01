@@ -69,6 +69,8 @@ pub async fn openapi_json() -> impl IntoResponse {
                         "servings": { "type": "integer", "nullable": true },
                         "prep_time": { "type": "string", "nullable": true },
                         "cook_time": { "type": "string", "nullable": true },
+                        "desired_cook_temp_c": { "type": "number", "format": "double", "nullable": true },
+                        "pull_temp_c": { "type": "number", "format": "double", "nullable": true },
                         "ingredients": { "type": "array", "items": { "type": "string" } },
                         "structured_ingredients": { "type": "array", "items": { "$ref": "#/components/schemas/RecipeIngredient" } },
                         "steps": { "type": "array", "items": { "$ref": "#/components/schemas/RecipeStep" } },
@@ -101,6 +103,8 @@ pub async fn openapi_json() -> impl IntoResponse {
                         "servings": { "type": "integer", "nullable": true },
                         "prep_time": { "type": "string", "nullable": true },
                         "cook_time": { "type": "string", "nullable": true },
+                        "desired_cook_temp_c": { "type": "number", "format": "double", "nullable": true },
+                        "pull_temp_c": { "type": "number", "format": "double", "nullable": true },
                         "ingredients": { "type": "array", "items": { "type": "string" } },
                         "markdown": { "type": "string" },
                         "combustion_csv": { "type": "string", "nullable": true },
@@ -177,6 +181,8 @@ pub async fn openapi_json() -> impl IntoResponse {
                                                     "servings": { "type": "integer" },
                                                     "prep_time": { "type": "string" },
                                                     "cook_time": { "type": "string" },
+                                                    "desired_cook_temp_c": { "type": "number", "format": "double", "nullable": true },
+                                                    "pull_temp_c": { "type": "number", "format": "double", "nullable": true },
                                                     "is_public": { "type": "boolean" }
                                                 }
                                             }

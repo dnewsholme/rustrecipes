@@ -11,6 +11,7 @@ import {
 } from 'chart.js';
 import { Line } from 'react-chartjs-2';
 import { api } from '../api';
+import type { Recipe } from '../types';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 import {
@@ -36,12 +37,14 @@ import {
   decodeProbeStatusLogRange,
   decodeReadLogResponse,
   decodeReadSessionInfoResponse,
+  detectRecipeSafeCookProduct,
   formatPredictionDuration,
   formatTemp,
   identifyCombustionDevice,
   isWebBluetoothSupported,
   parseUartResponseFrame,
   readingsToCombustionCsv,
+  resolveRecipeTargetTempC,
   type LiveProbeSample,
 } from '../utils/combustionBle';
 import { requestTimerNotificationPermission, showTimerNotification } from '../utils/pwa';
@@ -63,6 +66,7 @@ import { extractCombustionMetricsFromCsv } from './CombustionChart';
 
 interface LiveProbePanelProps {
   recipeId: string;
+  selectedRecipe?: Recipe | null;
   tempUnit?: 'c' | 'f';
   showAllSensors?: boolean;
   onToggleAllSensors?: (next: boolean) => void;
@@ -90,6 +94,7 @@ type ProbeSource = 'idle' | 'ble' | 'ble-adv' | 'stream';
 
 export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   recipeId,
+  selectedRecipe = null,
   tempUnit: tempUnitProp = 'c',
   showAllSensors = false,
   onToggleAllSensors,
@@ -225,6 +230,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const targetCRef = useRef<number | null>(null);
   const targetInputFocusedRef = useRef(false);
   const lastProbeSetpointRef = useRef<number | null>(null);
+  const lastAppliedRecipeIdRef = useRef<string>('');
+  const sendUartCommandsRef = useRef<((frames: Uint8Array[], successLabel: string) => Promise<boolean>) | null>(null);
 
   const nativeBleDisconnectRef = useRef<(() => void) | null>(null);
   const bleSupported = useMemo(() => isWebBluetoothSupported() || isNativeAndroidBleAvailable(), []);
@@ -253,13 +260,82 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   }, [selectedScanKey]);
 
   // #3 Auto-suggest pull target when a recipe with a recognized protein is selected
-  // Fall back to recipe-suggested target when no target is entered and probe has no active setpoint
+  // Fall back to recipe-suggested target when no target is entered, no selectedRecipe is wired, and probe has no active setpoint
   useEffect(() => {
+    if (selectedRecipe) return;
     if (latest?.prediction?.setpointC != null) return;
     if (suggestedTargetC == null || targetInput.trim() !== '') return;
     const val = tempUnit === 'f' ? Math.round((suggestedTargetC * 9) / 5 + 32) : suggestedTargetC;
     setTargetInput(String(val));
-  }, [suggestedTargetC, tempUnit, targetInput, latest?.prediction?.setpointC]);
+  }, [selectedRecipe, suggestedTargetC, tempUnit, targetInput, latest?.prediction?.setpointC]);
+
+  // Auto-configure probe pull target and SafeCook preset when a recipe is selected from the dropdown
+  useEffect(() => {
+    if (!selectedRecipe?.id) {
+      lastAppliedRecipeIdRef.current = '';
+      return;
+    }
+    if (selectedRecipe.id === lastAppliedRecipeIdRef.current) return;
+    lastAppliedRecipeIdRef.current = selectedRecipe.id;
+
+    const resolvedTarget = resolveRecipeTargetTempC(selectedRecipe);
+    const detectedSafeCook = detectRecipeSafeCookProduct(selectedRecipe);
+
+    if (resolvedTarget) {
+      const displayVal =
+        tempUnit === 'f'
+          ? Math.round((resolvedTarget.tempC * 9) / 5 + 32)
+          : Math.round(resolvedTarget.tempC * 10) / 10;
+      setTargetInput(String(displayVal));
+      setAlertFired(false);
+      lastProbeSetpointRef.current = Math.round(resolvedTarget.tempC * 10) / 10;
+    }
+    if (detectedSafeCook != null) {
+      setSafeCookProduct(detectedSafeCook);
+    }
+
+    const parts: string[] = [];
+    if (resolvedTarget) {
+      const label =
+        resolvedTarget.source === 'pull'
+          ? 'Pull'
+          : resolvedTarget.source === 'cook'
+            ? 'Cook target'
+            : 'Suggested pull';
+      parts.push(`${label} ${formatTemp(resolvedTarget.tempC, tempUnit)}`);
+    }
+    if (
+      selectedRecipe.desired_cook_temp_c != null &&
+      resolvedTarget?.source !== 'cook'
+    ) {
+      parts.push(`Cook target ${formatTemp(selectedRecipe.desired_cook_temp_c, tempUnit)}`);
+    }
+    if (detectedSafeCook != null) {
+      const safeCookLabel =
+        SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === detectedSafeCook)?.label ?? 'SafeCook';
+      parts.push(`SafeCook: ${safeCookLabel}`);
+    }
+
+    const isGattConnected =
+      (isNativeAndroidBleAvailable() && gattState === 'connected') ||
+      Boolean(bleDeviceRef.current?.gatt?.connected);
+
+    if (isGattConnected && (resolvedTarget != null || detectedSafeCook != null)) {
+      const frames: Uint8Array[] = [];
+      if (resolvedTarget != null) {
+        const modeToSend: 1 | 2 = predictionMode === 2 ? 2 : 1;
+        if (predictionMode === 0) setPredictionMode(1);
+        frames.push(buildSetPredictionCommand(resolvedTarget.tempC, modeToSend));
+      }
+      if (detectedSafeCook != null) {
+        frames.push(buildConfigureFoodSafeCommand(detectedSafeCook));
+      }
+      const summary = `Auto-configured probe: ${parts.join(' · ')}`;
+      sendUartCommandsRef.current?.(frames, summary);
+    } else if (parts.length > 0) {
+      setConfigStatus(`Loaded from recipe: ${parts.join(' · ')} (connect probe via GATT to push)`);
+    }
+  }, [selectedRecipe, tempUnit, gattState, predictionMode]);
 
   // Sync the displayed PULL temp from the probe's active prediction setpoint when it changes
   useEffect(() => {
@@ -1320,26 +1396,35 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     }
   };
 
-  const sendUartCommand = async (frame: Uint8Array, successLabel: string) => {
+  const sendUartCommands = async (frames: Uint8Array[], successLabel: string): Promise<boolean> => {
+    if (frames.length === 0) return true;
     setConfigStatus(null);
     setError(null);
-    const hex = Array.from(frame).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+    const hexList = frames.map((frame) =>
+      Array.from(frame).map((b) => b.toString(16).padStart(2, '0')).join(' ')
+    );
     // Native Android BluetoothGatt UART write path (inside rustrecipes-android APK)
     if (isNativeAndroidBleAvailable() && gattState === 'connected') {
       setSendingConfig(true);
       try {
-        const ok = sendNativeUartCommand(frame, true);
-        if (ok) {
-          pushBleDiag('info', 'native-uart-write', `ok (${hex})`);
-          setConfigStatus(successLabel);
-        } else {
-          pushBleDiag('warn', 'native-uart-write', `failed (${hex})`);
-          setError('Native Bluetooth UART write failed. Make sure the probe is connected via GATT.');
+        for (let i = 0; i < frames.length; i++) {
+          const ok = sendNativeUartCommand(frames[i], true);
+          if (ok) {
+            pushBleDiag('info', 'native-uart-write', `ok (${hexList[i]})`);
+          } else {
+            pushBleDiag('warn', 'native-uart-write', `failed (${hexList[i]})`);
+            setError('Native Bluetooth UART write failed. Make sure the probe is connected via GATT.');
+            return false;
+          }
+          if (frames.length > 1 && i < frames.length - 1) {
+            await new Promise((r) => setTimeout(r, 60));
+          }
         }
+        setConfigStatus(successLabel);
+        return true;
       } finally {
         setSendingConfig(false);
       }
-      return;
     }
     // Wait for any in-flight poll or historic log sync to finish instead of failing early
     const waitStart = Date.now();
@@ -1350,9 +1435,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       await new Promise((r) => setTimeout(r, 150));
     }
     if (gattBusyRef.current || syncingLogsRef.current) {
-      pushBleDiag('warn', 'uart-write', `skipped (${hex}): GATT still busy after 15s`);
+      pushBleDiag('warn', 'uart-write', `skipped (${hexList.join(' | ')}): GATT still busy after 15s`);
       setError('Another Bluetooth GATT operation is in progress. Wait a moment and try again.');
-      return;
+      return false;
     }
     setSendingConfig(true);
     gattBusyRef.current = true;
@@ -1369,7 +1454,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           reconnectedHere = true;
         } else {
           setError('Pair with the probe first (or click "Pair for Settings (GATT)" below) to write device settings.');
-          return;
+          return false;
         }
       }
       const uartWithTimeout = <T,>(p: Promise<T>, label: string): Promise<T> =>
@@ -1394,20 +1479,24 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         uartService.getCharacteristic(COMBUSTION_UART_RX_CHAR_UUID),
         'UART RX'
       );
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          await uartWithTimeout(rxChar.writeValue(frame), 'UART write');
-          break;
-        } catch (wErr: any) {
-          const msg = String(wErr?.message || wErr);
-          if (attempt === 0 && /in progress|busy/i.test(msg)) {
-            await new Promise((r) => setTimeout(r, 400));
-            continue;
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i];
+        const hex = hexList[i];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await uartWithTimeout(rxChar.writeValue(frame), 'UART write');
+            break;
+          } catch (wErr: any) {
+            const msg = String(wErr?.message || wErr);
+            if (attempt === 0 && /in progress|busy/i.test(msg)) {
+              await new Promise((r) => setTimeout(r, 400));
+              continue;
+            }
+            throw wErr;
           }
-          throw wErr;
         }
+        pushBleDiag('info', 'uart-write', `ok in ${Date.now() - t0}ms [${hex}] (${successLabel})`);
       }
-      pushBleDiag('info', 'uart-write', `ok in ${Date.now() - t0}ms [${hex}] (${successLabel})`);
       setConfigStatus(successLabel);
       if (reconnectedHere && targetDevice) {
         // Re-attach notifications & polling so the UI doesn't stay "Disconnected"
@@ -1419,15 +1508,21 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           }
         }, 200);
       }
+      return true;
     } catch (err: any) {
       const msg = String(err?.message || err);
-      pushBleDiag('error', 'uart-write', `fail in ${Date.now() - t0}ms [${hex}]: ${msg}`);
+      pushBleDiag('error', 'uart-write', `fail in ${Date.now() - t0}ms [${hexList.join(' | ')}]: ${msg}`);
       setError(`Failed to send command: ${msg}`);
+      return false;
     } finally {
       gattBusyRef.current = false;
       setSendingConfig(false);
     }
   };
+  sendUartCommandsRef.current = sendUartCommands;
+
+  const sendUartCommand = (frame: Uint8Array, successLabel: string) =>
+    sendUartCommands([frame], successLabel);
 
   const handleSyncProbeLogs = async () => {
     setConfigStatus(null);
@@ -2873,6 +2968,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               )}
             </div>
             <input
+              id="probe-pull-target-input"
               type="number"
               className="input"
               placeholder={tempUnit === 'f' ? '120' : '49'}
@@ -2906,6 +3002,48 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             )}
           </div>
         </div>
+        );
+      })()}
+
+      {selectedRecipe && (() => {
+        const safeCookId = detectRecipeSafeCookProduct(selectedRecipe);
+        const safeCookLabel =
+          safeCookId != null
+            ? SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === safeCookId)?.label ?? null
+            : null;
+        const hasPull = selectedRecipe.pull_temp_c != null && Number.isFinite(selectedRecipe.pull_temp_c);
+        const hasCook = selectedRecipe.desired_cook_temp_c != null && Number.isFinite(selectedRecipe.desired_cook_temp_c);
+        if (!hasPull && !hasCook && !safeCookLabel) return null;
+        const isConnected =
+          (isNativeAndroidBleAvailable() && gattState === 'connected') ||
+          Boolean(bleDeviceRef.current?.gatt?.connected);
+        return (
+          <div
+            id="probe-recipe-preset-banner"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.45rem',
+              padding: '0.5rem 0.75rem',
+              borderRadius: 10,
+              background: 'rgba(245, 158, 11, 0.08)',
+              border: '1px solid rgba(245, 158, 11, 0.25)',
+              fontSize: '0.78rem',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem' }}>
+              <span style={{ fontWeight: 700, color: '#f59e0b' }}>Recipe Preset:</span>
+              {hasPull && <span className="badge">Pull {formatTemp(selectedRecipe.pull_temp_c, tempUnit)}</span>}
+              {hasCook && <span className="badge">Cook {formatTemp(selectedRecipe.desired_cook_temp_c, tempUnit)}</span>}
+              {safeCookLabel && <span className="badge">SafeCook: {safeCookLabel}</span>}
+            </div>
+            <span style={{ fontSize: '0.72rem', color: isConnected ? '#10b981' : 'var(--text-muted)', fontWeight: 600 }}>
+              {isConnected ? 'Auto-applied to probe' : 'Ready for probe'}
+            </span>
+          </div>
         );
       })()}
 
@@ -3541,6 +3679,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
             <label style={{ display: 'grid', gap: '0.25rem' }}>
               <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>SafeCook (USDA)</span>
               <select
+                id="probe-safecook-select"
                 className="input"
                 value={safeCookProduct}
                 onChange={(e) => setSafeCookProduct(Number(e.target.value))}
