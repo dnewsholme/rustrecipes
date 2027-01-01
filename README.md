@@ -4,7 +4,7 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 
 ![Theme](https://img.shields.io/badge/Theme-Modern_Slate_Kitchen-amber?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/Built_with-Rust-black?style=flat-square&logo=rust)
-![MCP](https://img.shields.io/badge/MCP-OAuth_2.1_%7C_31_Tools-10b981?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-OAuth_2.1_%7C_38_Tools-10b981?style=flat-square)
 ![Rust Coverage](docs/coverage.svg)
 ![Playwright UI Coverage](docs/playwright-coverage.svg)
 
@@ -32,13 +32,13 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 - **Cooking Temperatures & USDA Log 7** — Built-in meat temp reference and an interactive hold-time calculator for safe poultry lethality at lower temps.
 - **Print-Friendly Recipe View** — Built-in **Print** button and `@media print` stylesheet that hides navigation/controls for clean 1–2 page printing.
 - **Multi-Tag Filtering** — Apply multiple tags with AND logic; collapsible tag panel dynamically updates to show active and matching tags.
-- **Favorites & Cook Log ("Made It")** — Star favorites and log every cook with a 1–5 star rating and quick note.
+- **Favorites & Cook Log ("Made It")** — Star favorites, set optional recipe desired cook & pull temperatures, and log every cook with a 1–5 star rating, **Cook Source**, **Cook Temp**, and quick note.
 - **Private Recipe Share Links** — Generate expiring, revocable read-only share links (`/share/{token}`) for private recipes without making them public.
 - **Ingredient Scaling & Unit Conversion** — Scale yields (0.5x–2x) and convert between Original, Metric, and Imperial inline with highlighted conversion text.
 - **Baker's Percentage Mode** — Auto-activates for `bread`/`dough` tagged recipes, showing hydration and ratios relative to flour weight.
-- **Cooking History & Insights** — Dedicated `/history` page showing all past cooks (Meal Plan, Recipe logs, and Combustion probe cooks, including unassigned) with `All | With Probe | Unassigned` filters, inline rating/note editing, **Insights & Fun Stats** (streaks, favorite day/time, peak temp/carryover records, weekday/month charts, rating distribution, and per-serving **Nutrition Snapshot**), plus an hourly **Auto-Link Probe Cooks** scheduled job that merges unassigned probe cooks with matching Meal Plan logs.
+- **Cooking History & Insights** — Dedicated `/history` page showing all past cooks (Meal Plan, Recipe logs, and Combustion probe cooks, including unassigned) with `All | With Probe | Unassigned` filters, color-coded **Cook Source · Set Temp** badges (oven, air fryer, BBQ, smoker, sous vide, pizza oven, etc. in `°C`/`°F`), manual **Pull Temp** editing (auto-recalculating carryover), inline rating/note/method editing, search by cook source, CSV export columns, **Insights & Fun Stats** (streaks, favorite day/time, peak temp/carryover records, **Cook Methods Breakdown** chart, weekday/month charts, rating distribution, and per-serving **Nutrition Snapshot**), plus an hourly **Auto-Link Probe Cooks** scheduled job that merges unassigned probe cooks with matching Meal Plan logs.
 - **Tabbed Settings & Customizable Navigation** — Segmented Settings tabs (`General | Layout | Household | Security`) with server-synced sidebar show/hide toggles, drag-and-drop / `↑`/`↓` reordering, customizable mobile bottom bar shortcuts, and one-tap layout reset.
-- **Combustion Inc. Integration** — Dedicated `/combustion` live probe page with GATT-first Web Bluetooth (automatic Passive BLE fallback on Android), Scan Nearby MeatNet discovery (Android/experimental desktop), Prediction & SafeCook config + chart marker, automatic historic log catch-up (`0x03`/`0x04`), binary battery & overheating sensor alerts, Probe #/Color/Device Info/Session ID, phone-as-relay live streaming, multi-probe picker, quick `°C`/`°F` toggle, Wake Lock, stale-reading alerts, tab-title live temp, `sessionStorage` persistence, unassigned cook history with move-to-recipe linking, and inline cook note/rating editing.
+- **Combustion Inc. Integration** — Dedicated `/combustion` live probe page with GATT-first Web Bluetooth (automatic Passive BLE fallback on Android), **MeatNet Booster/Display best-signal roaming & GATT tunneling** (both native Android BLE and Web Bluetooth), Scan Nearby MeatNet discovery (Android/experimental desktop), automatic recipe **Pull Temp & SafeCook** push on connect, **Display alarm dismissal sync** (`SILENCE_ALARMS`), Prediction & SafeCook config + chart marker, automatic historic log catch-up (`0x03`/`0x04`), binary battery & overheating sensor alerts, Probe #/Color/Device Info/Session ID, phone-as-relay live streaming, multi-probe picker, quick `°C`/`°F` toggle, Wake Lock, stale-reading/visibility recovery, tab-title live temp, `sessionStorage` persistence, cook source/temp capture on save, unassigned cook history with move-to-recipe linking, and inline cook note/rating/pull-temp editing.
 - **Fermentation Calculator** — Estimates proofing times based on yeast/starter amounts and kitchen temperature.
 - **Smart Import** — Scrape recipes from URLs (LD+JSON or Gemini AI fallback), import Paprika archives, or snap a photo of a cookbook page with AI Vision. External recipe images are automatically cached locally.
 - **YouTube Import** — Paste a YouTube URL to generate a recipe from the transcript via Gemini AI, with an embedded player for follow-along.
@@ -75,8 +75,8 @@ A fast, self-hosted recipe manager built with Rust, Axum, and React. Designed fo
 | `/recipes/{id}/shares` | `GET`, `POST` | List or create expiring read-only share links for a recipe. |
 | `/recipes/{id}/shares/{share_id}` | `DELETE` | Revoke a recipe share link. |
 | `/share/{token}` | `GET` | Public read-only fetch of a shared private recipe. |
-| `/recipes/{id}/cook-log` | `GET`, `POST` | List or add "Made It" cook log entries with optional rating (1–5) and note. |
-| `/recipes/{id}/cook-log/{log_id}` | `PUT`, `PATCH`, `DELETE` | Update rating/note or delete a cook log entry. |
+| `/recipes/{id}/cook-log` | `GET`, `POST` | List or add "Made It" cook log entries with optional rating (1–5), note, `cook_source`, `cook_temp_c`, and `pull_temp_c`. |
+| `/recipes/{id}/cook-log/{log_id}` | `PUT`, `PATCH`, `DELETE` | Update rating, note, `cook_source`, `cook_temp_c`, `pull_temp_c`, or date, or delete a cook log entry. |
 | `/combustion/live` | `GET`, `POST` | Long-poll active live probe readings or ingest/clear/archive a live session. |
 | `/household` | `GET`, `POST` | View current shared household or create a new one with an invite code. |
 | `/household/join` | `POST` | Join an existing household using an invite code. |

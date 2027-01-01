@@ -55,6 +55,9 @@ npx playwright test tests/ui/passkeys.spec.ts --project=chromium --workers=1
 - **Strict Mode Selectors**:
   - Avoid ambiguous selectors. Use strict scoping or explicit `.first()` targets (e.g., `page.locator('.delete-btn').first().click()`).
 
+- **Live Probe Hub Cleanup (`MAX_PROBES_PER_SCOPE = 10`)**:
+  - UI tests that relay mock live probes to `/api/v1/combustion/live` must clear them (`action: 'clear'`) in `afterEach` so `LiveProbeHub`'s per-scope cap is not exceeded across sequential `--workers=1` runs.
+
 ---
 
 ## 🛡️ Pre-Commit Verification Checklist
