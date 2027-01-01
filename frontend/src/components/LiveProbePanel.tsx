@@ -1289,6 +1289,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           setNativeKeepScreenOn(true);
           triggerNativeHaptic(35);
         },
+        onReconnecting: () => {
+          setGattState('reconnecting');
+        },
         onUiAction: (action) => {
           if (action === 'markPulled') {
             setRestStartedAt((prev) => prev ?? Date.now());

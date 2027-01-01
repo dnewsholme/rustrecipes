@@ -32,6 +32,8 @@ export interface NativeBleBridgeApi {
   startScan(serviceUuidsJson?: string): void;
   stopScan(): void;
   connect(deviceAddress: string): void;
+  reconnect?(): boolean;
+  isGattConnected?(): boolean;
   disconnect(): void;
   read(serviceUuid: string, charUuid: string): boolean;
   write(serviceUuid: string, charUuid: string, base64Data: string, withResponse: boolean): boolean;
@@ -859,9 +861,13 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 export interface ConnectNativeBleOptions {
   passiveOnly?: boolean;
+  pollIntervalMs?: number;
+  staleReadMs?: number;
+  staleReconnectMs?: number;
   onStatus: (status: string) => void;
   onSample: (sample: LiveProbeSample, rssi?: number) => void;
   onConnected: (deviceName: string, mode: 'gatt' | 'passive') => void;
+  onReconnecting?: (info: { attempt: number; delayMs?: number; autoConnect?: boolean }) => void;
   onDisconnected: () => void;
   onError: (msg: string) => void;
   onUiAction?: (action: string) => void;
@@ -885,6 +891,72 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
   let connectedAddress: string | null = null;
   let deviceName = 'Combustion Probe';
   let connecting = false;
+  let isGattReady = false;
+  let hasSubscribedOnce = false;
+  let lastSampleAt = 0;
+
+  const triggerReconnect = () => {
+    if (!connectedAddress) return;
+    isGattReady = false;
+    lastSampleAt = Date.now();
+    opts.onReconnecting?.({ attempt: 1 });
+    opts.onStatus(`Signal stalled — reconnecting to ${deviceName}…`);
+    try {
+      if (bridge.reconnect) {
+        if (!bridge.reconnect()) {
+          bridge.connect(connectedAddress);
+        }
+      } else {
+        bridge.connect(connectedAddress);
+      }
+    } catch {
+      // Next watchdog tick will retry
+    }
+  };
+
+  const pollIntervalMs = opts.pollIntervalMs ?? 4000;
+  const staleReadMs = opts.staleReadMs ?? 6000;
+  const staleReconnectMs = opts.staleReconnectMs ?? 24000;
+
+  const staleTimer =
+    !opts.passiveOnly && typeof setInterval === 'function'
+      ? setInterval(() => {
+          if (stopped || !isGattReady || !connectedAddress || lastSampleAt <= 0) return;
+          const ageMs = Date.now() - lastSampleAt;
+          if (ageMs >= staleReconnectMs) {
+            opts.onDiag?.(
+              'warn',
+              'native-stale-reconnect',
+              `no samples for ${Math.round(ageMs / 1000)}s — reconnecting`
+            );
+            triggerReconnect();
+          } else if (ageMs >= staleReadMs) {
+            try {
+              bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
+            } catch {
+              // Ignore transient errors
+            }
+          }
+        }, pollIntervalMs)
+      : null;
+
+  const onVisibilityChange = () => {
+    if (stopped || opts.passiveOnly || !connectedAddress) return;
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    const ageMs = lastSampleAt > 0 ? Date.now() - lastSampleAt : Infinity;
+    if (isGattReady && ageMs >= 4000) {
+      try {
+        bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
+      } catch {
+        // Ignore
+      }
+    } else if (!isGattReady && ageMs >= 15000) {
+      triggerReconnect();
+    }
+  };
+  if (!opts.passiveOnly && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
 
   const unsubscribe = subscribeNativeBridgeEvent((ev: NativeBleEvent) => {
     if (stopped) return;
@@ -898,6 +970,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
         const view = base64ToDataView(mfgB64);
         const decoded = decodeCombustionStatusPayload(view, ev.name || deviceName, true);
         if (decoded) {
+          lastSampleAt = Date.now();
           if (opts.passiveOnly) {
             opts.onConnected(decoded.probeId || deviceName, 'passive');
             opts.onStatus(`Receiving (native BLE): ${decoded.probeId || deviceName}`);
@@ -924,12 +997,18 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
         opts.onError(`Service discovery failed (status ${ev.status})`);
         return;
       }
-      const okNotify = bridge.startNotifications(
-        COMBUSTION_SERVICE_UUID,
-        COMBUSTION_PROBE_STATUS_CHAR_UUID
-      );
-      // Also subscribe to UART TX (6e400003) for historic log sync & command ACKs
-      bridge.startNotifications(COMBUSTION_UART_SERVICE_UUID, COMBUSTION_UART_TX_CHAR_UUID);
+      isGattReady = true;
+      lastSampleAt = Date.now();
+      let okNotify = true;
+      if (!hasSubscribedOnce) {
+        okNotify = bridge.startNotifications(
+          COMBUSTION_SERVICE_UUID,
+          COMBUSTION_PROBE_STATUS_CHAR_UUID
+        );
+        // Also subscribe to UART TX (6e400003) for historic log sync & command ACKs
+        bridge.startNotifications(COMBUSTION_UART_SERVICE_UUID, COMBUSTION_UART_TX_CHAR_UUID);
+        hasSubscribedOnce = true;
+      }
       bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
       opts.onConnected(deviceName, 'gatt');
       opts.onStatus(
@@ -950,22 +1029,28 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       const view = base64ToDataView(ev.value);
       const decoded = decodeCombustionStatusPayload(view, deviceName, false);
       if (decoded) {
+        lastSampleAt = Date.now();
         opts.onSample(decoded);
       }
       return;
     }
     if (ev.type === 'reconnecting') {
+      isGattReady = false;
+      opts.onReconnecting?.({ attempt: ev.attempt, delayMs: ev.delayMs, autoConnect: ev.autoConnect });
       const modeLabel = ev.autoConnect ? 'waiting in range' : `attempt ${ev.attempt}`;
       opts.onStatus(`Signal lost — reconnecting to ${deviceName} (${modeLabel})…`);
       return;
     }
     if (ev.type === 'disconnected') {
+      isGattReady = false;
       if (ev.willReconnect) {
+        opts.onReconnecting?.({ attempt: ev.attempt ?? 1 });
         opts.onStatus(`Signal lost — reconnecting to ${deviceName}…`);
         return;
       }
       connectedAddress = null;
       connecting = false;
+      hasSubscribedOnce = false;
       opts.onDisconnected();
       return;
     }
@@ -987,6 +1072,10 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
 
   return () => {
     stopped = true;
+    if (staleTimer != null) clearInterval(staleTimer);
+    if (!opts.passiveOnly && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     unsubscribe();
     try {
       bridge.stopScan();

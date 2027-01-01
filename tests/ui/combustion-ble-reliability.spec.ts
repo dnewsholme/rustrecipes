@@ -481,4 +481,217 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
   });
+
+  test('native Android BLE auto-reconnect updates ETA from 0% and visibilitychange polls stalled read', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__nativeReadCalls = 0;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+
+      const packGattSample = (opts: {
+        coreC: number;
+        state: number;
+        mode: number;
+        setpointC: number;
+        heatStartC: number;
+        secondsRemaining: number | null;
+      }) => {
+        const buf = new Uint8Array(30);
+        const rawTemp = Math.round((opts.coreC + 20.0) / 0.05);
+        // Write same temp into all 8 x 13-bit slots so core/surface/ambient are valid
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          buf[byteIdx] |= shifted & 0xff;
+          buf[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          buf[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        buf[21] = 0x00; // Normal mode
+        buf[22] = 0x00; // Battery OK, T1 core
+
+        const spRaw = Math.round(opts.setpointC * 10);
+        const hsRaw = Math.round(opts.heatStartC * 10);
+        const secRaw = opts.secondsRemaining != null ? opts.secondsRemaining : 0x1ffff;
+        let pred = 0n;
+        pred |= BigInt(opts.state & 0xf);
+        pred |= BigInt(opts.mode & 0x3) << 4n;
+        pred |= BigInt(1) << 6n; // Removal prediction type
+        pred |= BigInt(spRaw & 0x3ff) << 8n;
+        pred |= BigInt(hsRaw & 0x3ff) << 18n;
+        pred |= BigInt(secRaw & 0x1ffff) << 28n;
+        for (let i = 0; i < 7; i++) {
+          buf[23 + i] = Number((pred >> BigInt(i * 8)) & 0xffn);
+        }
+        return bytesToB64(buf);
+      };
+
+      (window as any).__emitGattSample = (opts: any) => {
+        emit({
+          type: 'notification',
+          serviceUuid: '00000100-caab-3792-3d44-97ae51c1407a',
+          charUuid: '00000101-caab-3792-3d44-97ae51c1407a',
+          status: 0,
+          value: packGattSample(opts),
+        });
+      };
+
+      // Initial advertisement (20.0°C Instant Read)
+      const adv = new Uint8Array(20);
+      adv[0] = 0x01;
+      const raw20 = Math.round((20.0 + 20.0) / 0.05);
+      adv[5] = raw20 & 0xff;
+      adv[6] = (raw20 >> 8) & 0x1f;
+      adv[18] = 0x01;
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '0.2.0',
+        getVersionCode: () => 2,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'AA:BB:CC:DD:EE:01',
+              name: 'Probe Reconnect',
+              rssi: -55,
+              manufacturerData: { '2503': bytesToB64(adv) },
+            });
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(
+            () =>
+              emit({
+                type: 'servicesDiscovered',
+                status: 0,
+                services: [
+                  {
+                    uuid: '00000100-caab-3792-3d44-97ae51c1407a',
+                    characteristics: ['00000101-caab-3792-3d44-97ae51c1407a'],
+                  },
+                ],
+              }),
+            25
+          );
+        },
+        reconnect: () => true,
+        isGattConnected: () => true,
+        disconnect: () => {},
+        read: (svc: string, ch: string) => {
+          (window as any).__nativeReadCalls += 1;
+          // Respond to the read with a fresh Predicting sample once stalled test asks
+          if ((window as any).__respondReadWith) {
+            const payload = packGattSample((window as any).__respondReadWith);
+            setTimeout(
+              () =>
+                emit({
+                  type: 'read',
+                  serviceUuid: svc,
+                  charUuid: ch,
+                  status: 0,
+                  value: payload,
+                }),
+              10
+            );
+          }
+          return true;
+        },
+        write: () => true,
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: () => {},
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+      };
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+
+    await expect(page.locator('#live-probe-mode-badge')).toContainText('GATT · Connected', { timeout: 10000 });
+
+    // Initial Cooking state at heatStartC -> 0% ETA
+    await page.evaluate(() => {
+      (window as any).__emitGattSample({
+        coreC: 20.0,
+        state: 2,
+        mode: 1,
+        setpointC: 51.0,
+        heatStartC: 20.0,
+        secondsRemaining: null,
+      });
+    });
+    await expect(page.locator('#live-probe-prediction')).toContainText('0%');
+
+    // Simulate auto-reconnect cycle
+    await page.evaluate(() => {
+      (window as any).__rrNativeBleEvent({
+        type: 'reconnecting',
+        deviceId: 'AA:BB:CC:DD:EE:01',
+        attempt: 1,
+        delayMs: 2000,
+        autoConnect: false,
+      });
+    });
+    await expect(page.locator('#live-probe-mode-badge')).toContainText('GATT · Reconnecting…');
+
+    // Simulate reconnect completion + fresh Predicting packet
+    await page.evaluate(() => {
+      (window as any).__rrNativeBleEvent({
+        type: 'servicesDiscovered',
+        status: 0,
+        services: [
+          {
+            uuid: '00000100-caab-3792-3d44-97ae51c1407a',
+            characteristics: ['00000101-caab-3792-3d44-97ae51c1407a'],
+          },
+        ],
+      });
+      (window as any).__emitGattSample({
+        coreC: 38.5,
+        state: 3,
+        mode: 1,
+        setpointC: 51.0,
+        heatStartC: 20.0,
+        secondsRemaining: 900,
+      });
+    });
+    await expect(page.locator('#live-probe-mode-badge')).toContainText('GATT · Connected');
+    await expect(page.locator('#live-probe-prediction')).toContainText('15m 00s');
+
+    // Simulate silent stall (>4s) followed by app foregrounding (visibilitychange)
+    await page.waitForTimeout(4200);
+    const readsBefore = await page.evaluate(() => (window as any).__nativeReadCalls);
+    await page.evaluate(() => {
+      (window as any).__respondReadWith = {
+        coreC: 42.0,
+        state: 3,
+        mode: 1,
+        setpointC: 51.0,
+        heatStartC: 20.0,
+        secondsRemaining: 600,
+      };
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(async () => page.evaluate(() => (window as any).__nativeReadCalls)).toBeGreaterThan(readsBefore);
+    await expect(page.locator('#live-probe-prediction')).toContainText('10m 00s');
+  });
 });
