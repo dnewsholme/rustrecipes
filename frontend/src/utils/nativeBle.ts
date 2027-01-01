@@ -6,6 +6,9 @@ import {
   COMBUSTION_UART_SERVICE_UUID,
   COMBUSTION_UART_TX_CHAR_UUID,
   decodeCombustionStatusPayload,
+  decodeMeatNetProbeStatusPayload,
+  identifyCombustionDevice,
+  parseMeatNetUartMessages,
   type LiveProbeSample,
 } from './combustionBle';
 
@@ -859,14 +862,56 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+export interface CombustionScanCandidate {
+  deviceId: string;
+  name: string;
+  rssi: number;
+  isDirectProbe: boolean;
+  isMeatNetNode: boolean;
+  hasProbeData: boolean;
+  deviceLabel: string;
+  probeSerial: string | null;
+}
+
+/**
+ * Ranks discovered Combustion BLE devices by effective RSSI.
+ * Prefer candidates actively carrying probe data (direct Probe 0x01 or Booster/Display
+ * repeating 0x02). MeatNet repeaters get a small +3 dBm tie-breaker when signal is
+ * comparable because they offer better range, battery, and 4-slot concurrency.
+ */
+export function pickBestCombustionCandidate(
+  candidates: CombustionScanCandidate[]
+): CombustionScanCandidate | null {
+  if (candidates.length === 0) return null;
+  const withProbeData = candidates.filter((c) => c.hasProbeData);
+  const pool = withProbeData.length > 0 ? withProbeData : candidates;
+  let best = pool[0];
+  let bestScore = best.rssi + (best.isMeatNetNode && best.hasProbeData ? 3 : 0);
+  for (let i = 1; i < pool.length; i++) {
+    const c = pool[i];
+    const score = c.rssi + (c.isMeatNetNode && c.hasProbeData ? 3 : 0);
+    if (score > bestScore) {
+      best = c;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 export interface ConnectNativeBleOptions {
   passiveOnly?: boolean;
+  scanWindowMs?: number;
   pollIntervalMs?: number;
   staleReadMs?: number;
   staleReconnectMs?: number;
   onStatus: (status: string) => void;
   onSample: (sample: LiveProbeSample, rssi?: number) => void;
-  onConnected: (deviceName: string, mode: 'gatt' | 'passive') => void;
+  onConnected: (
+    deviceName: string,
+    mode: 'gatt' | 'passive',
+    meta?: { connectionKind?: 'probe' | 'meatnet'; probeSerial?: string | null }
+  ) => void;
+  onProbeSerial?: (serial: string) => void;
   onReconnecting?: (info: { attempt: number; delayMs?: number; autoConnect?: boolean }) => void;
   onDisconnected: () => void;
   onError: (msg: string) => void;
@@ -894,6 +939,10 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
   let isGattReady = false;
   let hasSubscribedOnce = false;
   let lastSampleAt = 0;
+  let connectionKind: 'probe' | 'meatnet' = 'probe';
+  let activeProbeSerial: string | null = null;
+  const candidates = new Map<string, CombustionScanCandidate>();
+  let scanWindowTimer: ReturnType<typeof setTimeout> | null = null;
 
   const triggerReconnect = () => {
     if (!connectedAddress) return;
@@ -914,6 +963,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     }
   };
 
+  const scanWindowMs = opts.scanWindowMs ?? 1500;
   const pollIntervalMs = opts.pollIntervalMs ?? 4000;
   const staleReadMs = opts.staleReadMs ?? 6000;
   const staleReconnectMs = opts.staleReconnectMs ?? 24000;
@@ -930,7 +980,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
               `no samples for ${Math.round(ageMs / 1000)}s — reconnecting`
             );
             triggerReconnect();
-          } else if (ageMs >= staleReadMs) {
+          } else if (ageMs >= staleReadMs && connectionKind === 'probe') {
             try {
               bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
             } catch {
@@ -944,7 +994,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     if (stopped || opts.passiveOnly || !connectedAddress) return;
     if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
     const ageMs = lastSampleAt > 0 ? Date.now() - lastSampleAt : Infinity;
-    if (isGattReady && ageMs >= 4000) {
+    if (isGattReady && connectionKind === 'probe' && ageMs >= 4000) {
       try {
         bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
       } catch {
@@ -958,6 +1008,31 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
+  const pickAndConnectBestCandidate = () => {
+    scanWindowTimer = null;
+    if (stopped || connecting || connectedAddress) return;
+    const best = pickBestCombustionCandidate(Array.from(candidates.values()));
+    if (!best) return;
+    connecting = true;
+    connectedAddress = best.deviceId;
+    if (best.probeSerial) {
+      activeProbeSerial = best.probeSerial;
+      opts.onProbeSerial?.(best.probeSerial);
+    }
+    deviceName =
+      best.name && best.name !== best.deviceLabel
+        ? best.name
+        : `${best.deviceLabel} (${best.deviceId.slice(-5)})`;
+    opts.onDiag?.(
+      'info',
+      'native-pick-best',
+      `selected ${deviceName} (${best.rssi} dBm) from ${candidates.size} device(s)`
+    );
+    bridge.stopScan();
+    opts.onStatus(`Connecting natively to ${deviceName} (${best.rssi} dBm)…`);
+    bridge.connect(best.deviceId);
+  };
+
   const unsubscribe = subscribeNativeBridgeEvent((ev: NativeBleEvent) => {
     if (stopped) return;
     if (ev.type === 'error') {
@@ -966,25 +1041,62 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     }
     if (ev.type === 'scanResult') {
       const mfgB64 = ev.manufacturerData?.[String(COMBUSTION_COMPANY_ID)];
-      if (mfgB64) {
-        const view = base64ToDataView(mfgB64);
+      if (!mfgB64) return;
+      const view = base64ToDataView(mfgB64);
+      const info = identifyCombustionDevice(view);
+      if (info.type === 'probe' || info.type === 'repeater') {
+        if (info.serial) {
+          activeProbeSerial = info.serial;
+          opts.onProbeSerial?.(info.serial);
+        }
         const decoded = decodeCombustionStatusPayload(view, ev.name || deviceName, true);
         if (decoded) {
           lastSampleAt = Date.now();
           if (opts.passiveOnly) {
-            opts.onConnected(decoded.probeId || deviceName, 'passive');
+            opts.onConnected(decoded.probeId || deviceName, 'passive', {
+              connectionKind: 'probe',
+              probeSerial: info.serial ?? activeProbeSerial,
+            });
             opts.onStatus(`Receiving (native BLE): ${decoded.probeId || deviceName}`);
           }
           opts.onSample(decoded, ev.rssi);
         }
       }
       if (!opts.passiveOnly && !connecting && !connectedAddress) {
-        connecting = true;
-        connectedAddress = ev.deviceId;
-        deviceName = ev.name || `Probe (${ev.deviceId.slice(-5)})`;
-        bridge.stopScan();
-        opts.onStatus(`Connecting natively to ${deviceName}…`);
-        bridge.connect(ev.deviceId);
+        const existing = candidates.get(ev.deviceId);
+        const isDirect = info.type === 'probe';
+        const isNode =
+          info.type === 'display' ||
+          info.type === 'booster' ||
+          info.type === 'repeater' ||
+          info.type === 'grill_gauge' ||
+          info.type === 'engine';
+        const hasData = info.type === 'probe' || info.type === 'repeater';
+        const friendlyLabel =
+          info.type === 'booster' || info.type === 'display' || info.type === 'probe'
+            ? info.label
+            : existing?.deviceLabel || info.label;
+        const rssi =
+          existing != null
+            ? Math.round(existing.rssi * 0.5 + ev.rssi * 0.5)
+            : ev.rssi;
+        candidates.set(ev.deviceId, {
+          deviceId: ev.deviceId,
+          name: ev.name || existing?.name || friendlyLabel,
+          rssi,
+          isDirectProbe: Boolean(existing?.isDirectProbe || isDirect),
+          isMeatNetNode: Boolean(existing?.isMeatNetNode || isNode),
+          hasProbeData: Boolean(existing?.hasProbeData || hasData),
+          deviceLabel: friendlyLabel,
+          probeSerial:
+            (info.type === 'probe' || info.type === 'repeater' ? info.serial : null) ||
+            existing?.probeSerial ||
+            null,
+        });
+        if (!scanWindowTimer) {
+          opts.onStatus('Scanning for strongest Combustion / MeatNet device…');
+          scanWindowTimer = setTimeout(pickAndConnectBestCandidate, scanWindowMs);
+        }
       }
       return;
     }
@@ -997,24 +1109,44 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
         opts.onError(`Service discovery failed (status ${ev.status})`);
         return;
       }
+      const svcUuids = (ev.services || []).map((s) => s.uuid.toLowerCase());
+      const hasProbeService = svcUuids.includes(COMBUSTION_SERVICE_UUID.toLowerCase());
+      const hasUartService = svcUuids.includes(COMBUSTION_UART_SERVICE_UUID.toLowerCase());
+      connectionKind = hasProbeService ? 'probe' : hasUartService ? 'meatnet' : 'probe';
+
       isGattReady = true;
       lastSampleAt = Date.now();
       let okNotify = true;
       if (!hasSubscribedOnce) {
-        okNotify = bridge.startNotifications(
-          COMBUSTION_SERVICE_UUID,
-          COMBUSTION_PROBE_STATUS_CHAR_UUID
+        if (connectionKind === 'probe') {
+          okNotify = bridge.startNotifications(
+            COMBUSTION_SERVICE_UUID,
+            COMBUSTION_PROBE_STATUS_CHAR_UUID
+          );
+        }
+        // Subscribe to UART TX (6e400003) for MeatNet status (0x45), log sync & command ACKs
+        const okUart = bridge.startNotifications(
+          COMBUSTION_UART_SERVICE_UUID,
+          COMBUSTION_UART_TX_CHAR_UUID
         );
-        // Also subscribe to UART TX (6e400003) for historic log sync & command ACKs
-        bridge.startNotifications(COMBUSTION_UART_SERVICE_UUID, COMBUSTION_UART_TX_CHAR_UUID);
+        if (connectionKind === 'meatnet') {
+          okNotify = okUart;
+        }
         hasSubscribedOnce = true;
       }
-      bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
-      opts.onConnected(deviceName, 'gatt');
+      if (connectionKind === 'probe') {
+        bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
+      }
+      opts.onConnected(deviceName, 'gatt', {
+        connectionKind,
+        probeSerial: activeProbeSerial,
+      });
       opts.onStatus(
-        okNotify
-          ? `Connected (native GATT): ${deviceName}`
-          : `Connected (native GATT, reading): ${deviceName}`
+        connectionKind === 'meatnet'
+          ? `Connected (MeatNet GATT): ${deviceName}`
+          : okNotify
+            ? `Connected (native GATT): ${deviceName}`
+            : `Connected (native GATT, reading): ${deviceName}`
       );
       return;
     }
@@ -1022,7 +1154,22 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       if (!ev.value) return;
       const charUuid = ev.charUuid.toLowerCase();
       if (charUuid === COMBUSTION_UART_TX_CHAR_UUID.toLowerCase()) {
-        opts.onUartTx?.(base64ToDataView(ev.value));
+        const view = base64ToDataView(ev.value);
+        opts.onUartTx?.(view);
+        if (connectionKind === 'meatnet') {
+          const msgs = parseMeatNetUartMessages(view);
+          for (const msg of msgs) {
+            if (msg.kind === 'request' && msg.msgType === 0x45) {
+              const decoded = decodeMeatNetProbeStatusPayload(msg.payload);
+              if (decoded) {
+                activeProbeSerial = decoded.serial;
+                opts.onProbeSerial?.(decoded.serial);
+                lastSampleAt = Date.now();
+                opts.onSample(decoded.sample);
+              }
+            }
+          }
+        }
         return;
       }
       if (charUuid !== COMBUSTION_PROBE_STATUS_CHAR_UUID.toLowerCase()) return;
@@ -1066,12 +1213,14 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
   opts.onStatus(
     opts.passiveOnly
       ? 'Scanning natively for Combustion advertisements…'
-      : 'Scanning natively for Combustion Probe…'
+      : 'Scanning for strongest Combustion / MeatNet device…'
   );
-  bridge.startScan(JSON.stringify([COMBUSTION_SERVICE_UUID]));
+  // Unfiltered scan so Boosters (0x05), Displays (0x04), Repeaters (0x02), and Probes (0x01) are all discovered.
+  bridge.startScan(undefined);
 
   return () => {
     stopped = true;
+    if (scanWindowTimer != null) clearTimeout(scanWindowTimer);
     if (staleTimer != null) clearInterval(staleTimer);
     if (!opts.passiveOnly && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange);

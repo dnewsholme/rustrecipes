@@ -129,6 +129,152 @@ export function buildResetFoodSafeCommand(): Uint8Array {
   return buildUartRequest(0x08, new Uint8Array(0));
 }
 
+/**
+ * Frames a Combustion MeatNet Node UART request message (for Booster / Display / Repeater):
+ * [0xCA, 0xFE, crcLo, crcHi, msgType, reqId(4 LE), payloadLen, serial(4 LE), ...innerPayload]
+ */
+export function buildMeatNetNodeRequest(
+  msgType: number,
+  probeSerialHex: string,
+  innerPayload: Uint8Array,
+  requestId?: number
+): Uint8Array {
+  const serialNum = parseInt(probeSerialHex.replace(/^0x/i, ''), 16) >>> 0;
+  const reqId = (requestId ?? Math.floor(Math.random() * 0xffffffff)) >>> 0;
+  const outgoingPayloadLen = 4 + innerPayload.length;
+  const crcInput = new Uint8Array(6 + outgoingPayloadLen);
+  const crcView = new DataView(crcInput.buffer);
+  crcInput[0] = msgType & 0xff;
+  crcView.setUint32(1, reqId, true);
+  crcInput[5] = outgoingPayloadLen & 0xff;
+  crcView.setUint32(6, serialNum, true);
+  crcInput.set(innerPayload, 10);
+  const crc = crc16Ccitt(crcInput);
+
+  const frame = new Uint8Array(4 + crcInput.length);
+  frame[0] = 0xca;
+  frame[1] = 0xfe;
+  frame[2] = crc & 0xff;
+  frame[3] = (crc >> 8) & 0xff;
+  frame.set(crcInput, 4);
+  return frame;
+}
+
+/** MeatNet Set Prediction (0x05) tunneled through a Booster or Display. */
+export function buildMeatNetSetPredictionCommand(
+  probeSerialHex: string,
+  targetC: number,
+  mode: 0 | 1 | 2,
+  requestId?: number
+): Uint8Array {
+  const rawSetpoint = Math.max(0, Math.min(1023, Math.round(targetC * 10)));
+  const packed = (rawSetpoint & 0x3ff) | ((mode & 0x3) << 10);
+  const inner = new Uint8Array([packed & 0xff, (packed >> 8) & 0xff]);
+  return buildMeatNetNodeRequest(0x05, probeSerialHex, inner, requestId);
+}
+
+/** MeatNet Configure Food Safe / SafeCook (0x07) tunneled through a Booster or Display. */
+export function buildMeatNetConfigureFoodSafeCommand(
+  probeSerialHex: string,
+  productId: number,
+  requestId?: number
+): Uint8Array {
+  const inner = new Uint8Array(10);
+  const packedHeader = (productId & 0x3ff) << 3;
+  inner[0] = packedHeader & 0xff;
+  inner[1] = (packedHeader >> 8) & 0xff;
+  return buildMeatNetNodeRequest(0x07, probeSerialHex, inner, requestId);
+}
+
+/** MeatNet Reset Food Safe / SafeCook (0x08) tunneled through a Booster or Display. */
+export function buildMeatNetResetFoodSafeCommand(
+  probeSerialHex: string,
+  requestId?: number
+): Uint8Array {
+  return buildMeatNetNodeRequest(0x08, probeSerialHex, new Uint8Array(0), requestId);
+}
+
+export interface ParsedMeatNetMessage {
+  kind: 'request' | 'response';
+  msgType: number;
+  requestId: number;
+  success?: boolean;
+  payload: Uint8Array;
+}
+
+/**
+ * Parses one or more concatenated Combustion MeatNet Node UART messages (NodeRequest / NodeResponse)
+ * from a Nordic UART TX (6e400003) notification DataView.
+ */
+export function parseMeatNetUartMessages(view: DataView): ParsedMeatNetMessage[] {
+  const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  const out: ParsedMeatNetMessage[] = [];
+  let pos = 0;
+  while (pos + 10 <= bytes.length) {
+    if (bytes[pos] !== 0xca || bytes[pos + 1] !== 0xfe) {
+      break;
+    }
+    const typeRaw = bytes[pos + 4];
+    const isResponse = (typeRaw & 0x80) !== 0;
+    if (isResponse) {
+      if (pos + 15 > bytes.length) break;
+      const len = bytes[pos + 14];
+      if (pos + 15 + len > bytes.length) break;
+      const reqId = view.getUint32(pos + 5, true);
+      out.push({
+        kind: 'response',
+        msgType: typeRaw & 0x7f,
+        requestId: reqId,
+        success: bytes[pos + 13] > 0,
+        payload: bytes.slice(pos + 15, pos + 15 + len),
+      });
+      pos += 15 + len;
+    } else {
+      const len = bytes[pos + 9];
+      if (pos + 10 + len > bytes.length) break;
+      const reqId = view.getUint32(pos + 5, true);
+      out.push({
+        kind: 'request',
+        msgType: typeRaw,
+        requestId: reqId,
+        payload: bytes.slice(pos + 10, pos + 10 + len),
+      });
+      pos += 10 + len;
+    }
+  }
+  return out;
+}
+
+/**
+ * Decodes a MeatNet NodeProbeStatusRequest (0x45) payload:
+ * [serial(4 LE), ProbeStatus(>=30 bytes), hopCount(1), overheating(1)?]
+ */
+export function decodeMeatNetProbeStatusPayload(
+  payload: Uint8Array,
+  fallbackName?: string
+): { serial: string; sample: LiveProbeSample } | null {
+  if (payload.length < 34) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const serialNum = view.getUint32(0, true);
+  const serial = serialNum.toString(16).toUpperCase().padStart(8, '0');
+  const statusView = new DataView(payload.buffer, payload.byteOffset + 4, payload.byteLength - 4);
+  const sample = decodeCombustionStatusPayload(
+    statusView,
+    fallbackName || `Probe ${serial}`,
+    false
+  );
+  if (!sample) return null;
+  if (payload.length >= 54) {
+    const mask = payload[4 + 49] ?? 0;
+    const overheatingSensors: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      if ((mask & (1 << i)) !== 0) overheatingSensors.push(`T${i + 1}`);
+    }
+    sample.overheatingSensors = overheatingSensors;
+  }
+  return { serial, sample };
+}
+
 /** Read Session Information (0x03): returns { sessionId, samplePeriodMs }. */
 export function buildReadSessionInfoCommand(): Uint8Array {
   return buildUartRequest(0x03, new Uint8Array(0));

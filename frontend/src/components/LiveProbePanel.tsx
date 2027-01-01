@@ -28,6 +28,9 @@ import {
   COMBUSTION_UART_TX_CHAR_UUID,
   SAFECOOK_SIMPLIFIED_PRODUCTS,
   buildConfigureFoodSafeCommand,
+  buildMeatNetConfigureFoodSafeCommand,
+  buildMeatNetResetFoodSafeCommand,
+  buildMeatNetSetPredictionCommand,
   buildReadLogsCommand,
   buildReadSessionInfoCommand,
   buildResetFoodSafeCommand,
@@ -232,7 +235,29 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const lastProbeSetpointRef = useRef<number | null>(null);
   const lastLoadedRecipeIdRef = useRef<string>('');
   const lastPushedRecipeIdRef = useRef<string>('');
+  const connectionKindRef = useRef<'probe' | 'meatnet'>('probe');
+  const connectedProbeSerialRef = useRef<string | null>(null);
+  const [connectedProbeSerial, setConnectedProbeSerial] = useState<string | null>(null);
   const sendUartCommandsRef = useRef<((frames: Uint8Array[], successLabel: string) => Promise<boolean>) | null>(null);
+
+  const buildPredictionFrame = (targetTempC: number, mode: 0 | 1 | 2): Uint8Array => {
+    if (connectionKindRef.current === 'meatnet' && connectedProbeSerialRef.current) {
+      return buildMeatNetSetPredictionCommand(connectedProbeSerialRef.current, targetTempC, mode);
+    }
+    return buildSetPredictionCommand(targetTempC, mode);
+  };
+  const buildFoodSafeFrame = (productId: number): Uint8Array => {
+    if (connectionKindRef.current === 'meatnet' && connectedProbeSerialRef.current) {
+      return buildMeatNetConfigureFoodSafeCommand(connectedProbeSerialRef.current, productId);
+    }
+    return buildConfigureFoodSafeCommand(productId);
+  };
+  const buildResetFoodSafeFrame = (): Uint8Array => {
+    if (connectionKindRef.current === 'meatnet' && connectedProbeSerialRef.current) {
+      return buildMeatNetResetFoodSafeCommand(connectedProbeSerialRef.current);
+    }
+    return buildResetFoodSafeCommand();
+  };
   const selectedRecipeRef = useRef<Recipe | null>(selectedRecipe);
   const safeCookProductRef = useRef<number>(safeCookProduct);
 
@@ -314,6 +339,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     const isGattConnected =
       (isNativeAndroidBleAvailable() && gattState === 'connected') ||
       Boolean(bleDeviceRef.current?.gatt?.connected);
+    const meatNetNeedsSerial =
+      connectionKindRef.current === 'meatnet' && !connectedProbeSerialRef.current;
 
     const buildSummaryParts = (targetTempC: number | null, safeCookId: number | null): string[] => {
       const parts: string[] = [];
@@ -342,7 +369,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       return parts;
     };
 
-    if (isGattConnected && lastPushedRecipeIdRef.current !== selectedRecipe.id) {
+    if (isGattConnected && !meatNetNeedsSerial && lastPushedRecipeIdRef.current !== selectedRecipe.id) {
       const effectiveTargetC = isNewRecipe
         ? resolvedTarget?.tempC ?? null
         : targetCRef.current != null && Number.isFinite(targetCRef.current) && targetCRef.current > 0
@@ -360,10 +387,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           const modeToSend: 1 | 2 = predictionMode === 2 ? 2 : 1;
           if (predictionMode === 0) setPredictionMode(1);
           lastProbeSetpointRef.current = Math.round(effectiveTargetC * 10) / 10;
-          frames.push(buildSetPredictionCommand(effectiveTargetC, modeToSend));
+          frames.push(buildPredictionFrame(effectiveTargetC, modeToSend));
         }
         if (effectiveSafeCook != null) {
-          frames.push(buildConfigureFoodSafeCommand(effectiveSafeCook));
+          frames.push(buildFoodSafeFrame(effectiveSafeCook));
         }
         const parts = buildSummaryParts(effectiveTargetC, effectiveSafeCook);
         const summary = `Auto-configured probe: ${parts.join(' · ')}`;
@@ -384,7 +411,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         setConfigStatus(`Loaded from recipe: ${parts.join(' · ')} (will auto-set when probe connects)`);
       }
     }
-  }, [selectedRecipe, tempUnit, gattState, predictionMode]);
+  }, [selectedRecipe, tempUnit, gattState, predictionMode, connectedProbeSerial]);
 
   // Sync the displayed PULL temp from the probe's active prediction setpoint when it changes
   useEffect(() => {
@@ -481,6 +508,9 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     bleCharRef.current = null;
     bleDeviceRef.current = null;
     gattBusyRef.current = false;
+    connectionKindRef.current = 'probe';
+    connectedProbeSerialRef.current = null;
+    setConnectedProbeSerial(null);
     setGattState('disconnected');
   };
 
@@ -1325,13 +1355,32 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           if (typeof rssi === 'number') setLastRssi(rssi);
           recordSample(sample);
         },
-        onConnected: (name, mode) => {
+        onConnected: (name, mode, meta) => {
+          if (meta?.connectionKind) {
+            connectionKindRef.current = meta.connectionKind;
+          }
+          if (meta?.probeSerial) {
+            connectedProbeSerialRef.current = meta.probeSerial;
+            setConnectedProbeSerial(meta.probeSerial);
+          }
           setSource(mode === 'passive' ? 'ble-adv' : 'ble');
           setGattState(mode === 'gatt' ? 'connected' : 'disconnected');
-          setStatus(mode === 'gatt' ? `Connected (native GATT): ${name}` : `Receiving (native BLE): ${name}`);
+          setStatus(
+            mode === 'gatt'
+              ? meta?.connectionKind === 'meatnet'
+                ? `Connected (MeatNet GATT): ${name}`
+                : `Connected (native GATT): ${name}`
+              : `Receiving (native BLE): ${name}`
+          );
           setError(null);
           setNativeKeepScreenOn(true);
           triggerNativeHaptic(35);
+        },
+        onProbeSerial: (serial) => {
+          if (connectedProbeSerialRef.current !== serial) {
+            connectedProbeSerialRef.current = serial;
+            setConnectedProbeSerial(serial);
+          }
         },
         onReconnecting: () => {
           setGattState('reconnecting');
@@ -3729,7 +3778,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                   predictionMode === 0
                     ? 'Prediction turned off on probe.'
                     : `Target set to ${formatTemp(c, tempUnit)} on probe!`;
-                sendUartCommand(buildSetPredictionCommand(c, predictionMode), label);
+                sendUartCommand(buildPredictionFrame(c, predictionMode), label);
               }}
             >
               Apply to Probe
@@ -3762,7 +3811,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               onClick={() => {
                 const name = SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === safeCookProduct)?.label || 'SafeCook';
                 sendUartCommand(
-                  buildConfigureFoodSafeCommand(safeCookProduct),
+                  buildFoodSafeFrame(safeCookProduct),
                   `SafeCook configured: ${name}`
                 );
               }}
@@ -3774,7 +3823,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               className="btn btn-ghost btn-sm"
               style={{ minHeight: 40, justifyContent: 'center' }}
               disabled={sendingConfig}
-              onClick={() => sendUartCommand(buildResetFoodSafeCommand(), 'SafeCook timer reset.')}
+              onClick={() => sendUartCommand(buildResetFoodSafeFrame(), 'SafeCook timer reset.')}
               title="Reset SafeCook log reduction and timer on the probe"
             >
               <RotateCcw size={14} /> Reset SafeCook

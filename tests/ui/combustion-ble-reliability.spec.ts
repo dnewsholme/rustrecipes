@@ -853,4 +853,226 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
   });
+
+  test('native Android BLE prefers stronger MeatNet Booster over weak Probe and tunnels status + commands', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__connectedDeviceId = null;
+      (window as any).__nativeUartFrames = [];
+      let writeInFlight = false;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+
+      const b64ToBytes = (b64: string) => {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return Array.from(out);
+      };
+
+      const rawTemp = (c: number) => Math.round((c + 20.0) / 0.05);
+      const packAdv = (productType: number, serialNum: number, coreC: number) => {
+        const buf = new Uint8Array(20);
+        const view = new DataView(buf.buffer);
+        buf[0] = productType;
+        view.setUint32(1, serialNum, true);
+        const rt = rawTemp(coreC);
+        buf[5] = rt & 0xff;
+        buf[6] = (rt >> 8) & 0x1f;
+        buf[18] = 0x01; // Instant Read
+        return bytesToB64(buf);
+      };
+
+      // Build MeatNet NodeProbeStatusRequest (0x45) with 10-byte NodeRequest header
+      const buildMeatNetStatusFrame = (serialNum: number, coreC: number, secondsRemaining: number) => {
+        const payload = new Uint8Array(35); // 4 serial + 30 ProbeStatus + 1 hopCount
+        const pv = new DataView(payload.buffer);
+        pv.setUint32(0, serialNum, true);
+        const rt = rawTemp(coreC);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 4 + 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rt << bitOff;
+          payload[byteIdx] |= shifted & 0xff;
+          payload[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          payload[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        payload[4 + 21] = 0x00; // Normal mode
+        payload[4 + 22] = 0x00; // Battery OK, T1 core
+        let pred = 0n;
+        pred |= BigInt(3); // Predicting
+        pred |= BigInt(1) << 4n; // Removal mode
+        pred |= BigInt(1) << 6n;
+        pred |= BigInt(510 & 0x3ff) << 8n;
+        pred |= BigInt(200 & 0x3ff) << 18n;
+        pred |= BigInt(secondsRemaining & 0x1ffff) << 28n;
+        for (let i = 0; i < 7; i++) payload[4 + 23 + i] = Number((pred >> BigInt(i * 8)) & 0xffn);
+        payload[34] = 0x01; // hopCount
+
+        const frame = new Uint8Array(10 + payload.length);
+        const fv = new DataView(frame.buffer);
+        frame[0] = 0xca;
+        frame[1] = 0xfe;
+        frame[4] = 0x45; // PROBE_STATUS
+        fv.setUint32(5, 0x12345678, true); // reqId
+        frame[9] = payload.length;
+        frame.set(payload, 10);
+        return bytesToB64(frame);
+      };
+
+      const SERIAL = 0x1000a717;
+      const weakProbeAdv = packAdv(0x01, SERIAL, 40.0);
+      const boosterNodeAdv = packAdv(0x05, 0x2000b828, 40.0);
+      const boosterRepeatAdv = packAdv(0x02, SERIAL, 40.0);
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '0.2.0',
+        getVersionCode: () => 2,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          // Weak direct Probe arrives FIRST at -84 dBm
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'AA:AA:AA:AA:AA:01',
+              name: 'Combustion Probe',
+              rssi: -84,
+              manufacturerData: { '2503': weakProbeAdv },
+            });
+          }, 10);
+          // Strong MeatNet Booster arrives shortly after at -52 dBm (repeating probe data)
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'BB:BB:BB:BB:BB:02',
+              name: 'Combustion Booster',
+              rssi: -52,
+              manufacturerData: { '2503': boosterNodeAdv },
+            });
+            emit({
+              type: 'scanResult',
+              deviceId: 'BB:BB:BB:BB:BB:02',
+              name: 'Combustion Booster',
+              rssi: -52,
+              manufacturerData: { '2503': boosterRepeatAdv },
+            });
+          }, 100);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          (window as any).__connectedDeviceId = addr;
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(
+            () =>
+              emit({
+                type: 'servicesDiscovered',
+                status: 0,
+                // Booster/Display exposes Nordic UART service only (no 00000100 Probe Status service)
+                services: [
+                  {
+                    uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+                    characteristics: [
+                      '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+                      '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+                    ],
+                  },
+                ],
+              }),
+            25
+          );
+          setTimeout(
+            () =>
+              emit({
+                type: 'notification',
+                serviceUuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+                charUuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+                status: 0,
+                value: buildMeatNetStatusFrame(SERIAL, 44.5, 720),
+              }),
+            60
+          );
+        },
+        reconnect: () => true,
+        isGattConnected: () => true,
+        disconnect: () => {},
+        read: () => true,
+        write: (svc: string, ch: string, b64: string) => {
+          if (writeInFlight) return false;
+          writeInFlight = true;
+          (window as any).__nativeUartFrames.push(b64ToBytes(b64));
+          setTimeout(() => {
+            writeInFlight = false;
+            emit({ type: 'write', serviceUuid: svc, charUuid: ch, status: 0 });
+          }, 15);
+          return true;
+        },
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: () => {},
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+      };
+    });
+
+    await login(page);
+    const title = `Lamb MeatNet Test ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title,
+        tags: ['lamb', 'roast'],
+        ingredients: ['2kg lamb leg'],
+        markdown: '1. Roast lamb.',
+        pull_temp_c: 51,
+        desired_cook_temp_c: 60,
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const created = await createRes.json();
+
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+
+    // Must wait through scan window and select the stronger Booster (BB:BB:BB:BB:BB:02)
+    await page.waitForFunction(() => (window as any).__connectedDeviceId !== null, { timeout: 10000 });
+    expect(await page.evaluate(() => (window as any).__connectedDeviceId)).toBe('BB:BB:BB:BB:BB:02');
+
+    // MeatNet 0x45 status notification over UART TX must update Core temp and ETA
+    await expect(page.locator('#live-probe-core-temp')).toContainText('44.5°C', { timeout: 10000 });
+    await expect(page.locator('#live-probe-prediction')).toContainText('12m 00s');
+
+    // Selecting a recipe must send MeatNet NodeRequest frames (10-byte header + LE probe serial 0x1000A717)
+    const picker = page.locator('#combustion-target-recipe-select');
+    await picker.fill(title);
+    await page.locator('#combustion-page-view ul button', { hasText: title }).first().click();
+
+    await page.waitForFunction(() => (window as any).__nativeUartFrames.length >= 2, { timeout: 10000 });
+    const frames: number[][] = await page.evaluate(() => (window as any).__nativeUartFrames);
+    // Frame 0: Set Prediction (0x05)
+    expect(frames[0][0]).toBe(0xca);
+    expect(frames[0][1]).toBe(0xfe);
+    expect(frames[0][4]).toBe(0x05);
+    expect(frames[0][9]).toBe(6); // 4 serial + 2 prediction
+    expect(frames[0].slice(10, 14)).toEqual([0x17, 0xa7, 0x00, 0x10]); // 0x1000A717 LE
+    expect((frames[0][14] | (frames[0][15] << 8)) & 0x3ff).toBe(510);
+    // Frame 1: Configure FoodSafe (0x07)
+    expect(frames[1][4]).toBe(0x07);
+    expect(frames[1][9]).toBe(14); // 4 serial + 10 foodsafe
+    expect(frames[1].slice(10, 14)).toEqual([0x17, 0xa7, 0x00, 0x10]);
+    expect(frames[1][14]).toBe(5 << 3); // Lamb Cuts
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
+  });
 });
