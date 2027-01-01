@@ -230,7 +230,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const targetCRef = useRef<number | null>(null);
   const targetInputFocusedRef = useRef(false);
   const lastProbeSetpointRef = useRef<number | null>(null);
-  const lastAppliedRecipeIdRef = useRef<string>('');
+  const lastLoadedRecipeIdRef = useRef<string>('');
+  const lastPushedRecipeIdRef = useRef<string>('');
   const sendUartCommandsRef = useRef<((frames: Uint8Array[], successLabel: string) => Promise<boolean>) | null>(null);
   const selectedRecipeRef = useRef<Recipe | null>(selectedRecipe);
   const safeCookProductRef = useRef<number>(safeCookProduct);
@@ -280,70 +281,108 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   }, [selectedRecipe, suggestedTargetC, tempUnit, targetInput, latest?.prediction?.setpointC]);
 
   // Auto-configure probe pull target and SafeCook preset when a recipe is selected from the dropdown
+  // (or immediately upon GATT connect if the recipe was selected beforehand).
   useEffect(() => {
     if (!selectedRecipe?.id) {
-      lastAppliedRecipeIdRef.current = '';
+      lastLoadedRecipeIdRef.current = '';
+      lastPushedRecipeIdRef.current = '';
       return;
     }
-    if (selectedRecipe.id === lastAppliedRecipeIdRef.current) return;
-    lastAppliedRecipeIdRef.current = selectedRecipe.id;
 
     const resolvedTarget = resolveRecipeTargetTempC(selectedRecipe);
     const detectedSafeCook = detectRecipeSafeCookProduct(selectedRecipe);
+    const isNewRecipe = selectedRecipe.id !== lastLoadedRecipeIdRef.current;
 
-    if (resolvedTarget) {
-      const displayVal =
-        tempUnit === 'f'
-          ? Math.round((resolvedTarget.tempC * 9) / 5 + 32)
-          : Math.round(resolvedTarget.tempC * 10) / 10;
-      setTargetInput(String(displayVal));
-      setAlertFired(false);
-      lastProbeSetpointRef.current = Math.round(resolvedTarget.tempC * 10) / 10;
-    }
-    if (detectedSafeCook != null) {
-      setSafeCookProduct(detectedSafeCook);
-    }
+    if (isNewRecipe) {
+      lastLoadedRecipeIdRef.current = selectedRecipe.id;
+      lastPushedRecipeIdRef.current = '';
 
-    const parts: string[] = [];
-    if (resolvedTarget) {
-      const label =
-        resolvedTarget.source === 'pull'
-          ? 'Pull'
-          : resolvedTarget.source === 'cook'
-            ? 'Cook target'
-            : 'Suggested pull';
-      parts.push(`${label} ${formatTemp(resolvedTarget.tempC, tempUnit)}`);
-    }
-    if (
-      selectedRecipe.desired_cook_temp_c != null &&
-      resolvedTarget?.source !== 'cook'
-    ) {
-      parts.push(`Cook target ${formatTemp(selectedRecipe.desired_cook_temp_c, tempUnit)}`);
-    }
-    if (detectedSafeCook != null) {
-      const safeCookLabel =
-        SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === detectedSafeCook)?.label ?? 'SafeCook';
-      parts.push(`SafeCook: ${safeCookLabel}`);
+      if (resolvedTarget) {
+        const displayVal =
+          tempUnit === 'f'
+            ? Math.round((resolvedTarget.tempC * 9) / 5 + 32)
+            : Math.round(resolvedTarget.tempC * 10) / 10;
+        setTargetInput(String(displayVal));
+        setAlertFired(false);
+        lastProbeSetpointRef.current = Math.round(resolvedTarget.tempC * 10) / 10;
+      }
+      if (detectedSafeCook != null) {
+        setSafeCookProduct(detectedSafeCook);
+      }
     }
 
     const isGattConnected =
       (isNativeAndroidBleAvailable() && gattState === 'connected') ||
       Boolean(bleDeviceRef.current?.gatt?.connected);
 
-    if (isGattConnected && (resolvedTarget != null || detectedSafeCook != null)) {
-      const frames: Uint8Array[] = [];
-      if (resolvedTarget != null) {
-        const modeToSend: 1 | 2 = predictionMode === 2 ? 2 : 1;
-        if (predictionMode === 0) setPredictionMode(1);
-        frames.push(buildSetPredictionCommand(resolvedTarget.tempC, modeToSend));
+    const buildSummaryParts = (targetTempC: number | null, safeCookId: number | null): string[] => {
+      const parts: string[] = [];
+      if (targetTempC != null) {
+        const label =
+          isNewRecipe && resolvedTarget
+            ? resolvedTarget.source === 'pull'
+              ? 'Pull'
+              : resolvedTarget.source === 'cook'
+                ? 'Cook target'
+                : 'Suggested pull'
+            : 'Pull';
+        parts.push(`${label} ${formatTemp(targetTempC, tempUnit)}`);
       }
-      if (detectedSafeCook != null) {
-        frames.push(buildConfigureFoodSafeCommand(detectedSafeCook));
+      if (
+        selectedRecipe.desired_cook_temp_c != null &&
+        resolvedTarget?.source !== 'cook'
+      ) {
+        parts.push(`Cook target ${formatTemp(selectedRecipe.desired_cook_temp_c, tempUnit)}`);
       }
-      const summary = `Auto-configured probe: ${parts.join(' · ')}`;
-      sendUartCommandsRef.current?.(frames, summary);
-    } else if (parts.length > 0) {
-      setConfigStatus(`Loaded from recipe: ${parts.join(' · ')} (connect probe via GATT to push)`);
+      if (safeCookId != null) {
+        const safeCookLabel =
+          SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === safeCookId)?.label ?? 'SafeCook';
+        parts.push(`SafeCook: ${safeCookLabel}`);
+      }
+      return parts;
+    };
+
+    if (isGattConnected && lastPushedRecipeIdRef.current !== selectedRecipe.id) {
+      const effectiveTargetC = isNewRecipe
+        ? resolvedTarget?.tempC ?? null
+        : targetCRef.current != null && Number.isFinite(targetCRef.current) && targetCRef.current > 0
+          ? targetCRef.current
+          : resolvedTarget?.tempC ?? null;
+      const effectiveSafeCook = isNewRecipe
+        ? detectedSafeCook
+        : safeCookProductRef.current > 0
+          ? safeCookProductRef.current
+          : detectedSafeCook;
+
+      if (effectiveTargetC != null || effectiveSafeCook != null) {
+        const frames: Uint8Array[] = [];
+        if (effectiveTargetC != null) {
+          const modeToSend: 1 | 2 = predictionMode === 2 ? 2 : 1;
+          if (predictionMode === 0) setPredictionMode(1);
+          lastProbeSetpointRef.current = Math.round(effectiveTargetC * 10) / 10;
+          frames.push(buildSetPredictionCommand(effectiveTargetC, modeToSend));
+        }
+        if (effectiveSafeCook != null) {
+          frames.push(buildConfigureFoodSafeCommand(effectiveSafeCook));
+        }
+        const parts = buildSummaryParts(effectiveTargetC, effectiveSafeCook);
+        const summary = `Auto-configured probe: ${parts.join(' · ')}`;
+        const recipeIdForPush = selectedRecipe.id;
+        lastPushedRecipeIdRef.current = recipeIdForPush;
+        const promise = sendUartCommandsRef.current?.(frames, summary);
+        if (promise && typeof promise.then === 'function') {
+          promise.then((ok) => {
+            if (!ok && lastPushedRecipeIdRef.current === recipeIdForPush) {
+              lastPushedRecipeIdRef.current = '';
+            }
+          });
+        }
+      }
+    } else if (isNewRecipe) {
+      const parts = buildSummaryParts(resolvedTarget?.tempC ?? null, detectedSafeCook);
+      if (parts.length > 0) {
+        setConfigStatus(`Loaded from recipe: ${parts.join(' · ')} (will auto-set when probe connects)`);
+      }
     }
   }, [selectedRecipe, tempUnit, gattState, predictionMode]);
 
@@ -352,13 +391,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     const sp = latest?.prediction?.setpointC;
     if (sp == null || !Number.isFinite(sp) || sp <= 0) return;
     if (targetInputFocusedRef.current) return;
+    if (sendingConfig) return;
+    if (lastLoadedRecipeIdRef.current !== '' && lastPushedRecipeIdRef.current !== lastLoadedRecipeIdRef.current) {
+      return;
+    }
     const roundedC = Math.round(sp * 10) / 10;
     if (lastProbeSetpointRef.current === roundedC) return;
     lastProbeSetpointRef.current = roundedC;
     const displayVal = tempUnit === 'f' ? Math.round((roundedC * 9) / 5 + 32) : Math.round(roundedC * 10) / 10;
     setTargetInput(String(displayVal));
     setAlertFired(false);
-  }, [latest?.prediction?.setpointC, tempUnit]);
+  }, [latest?.prediction?.setpointC, tempUnit, sendingConfig]);
 
   // #2 Live rest timer tick once the user marks the cook as pulled
   useEffect(() => {
@@ -484,6 +527,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     return () => {
       manualDisconnectRef.current = true;
       streamAbortRef.current = true;
+      lastPushedRecipeIdRef.current = '';
       cleanupBle();
     };
   }, []);
@@ -1910,6 +1954,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const handleDisconnect = () => {
     manualDisconnectRef.current = true;
     streamAbortRef.current = true;
+    lastPushedRecipeIdRef.current = '';
     setSelectedScanKey(null);
     setScannedDevices([]);
     cleanupBle();
@@ -1943,6 +1988,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       }
       manualDisconnectRef.current = true;
       streamAbortRef.current = true;
+      lastPushedRecipeIdRef.current = '';
       cleanupBle();
       setSource('idle');
       setSamples([]);

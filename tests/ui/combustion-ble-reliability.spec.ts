@@ -694,4 +694,163 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
     await expect.poll(async () => page.evaluate(() => (window as any).__nativeReadCalls)).toBeGreaterThan(readsBefore);
     await expect(page.locator('#live-probe-prediction')).toContainText('10m 00s');
   });
+
+  test('selecting a recipe BEFORE connecting native Android BLE auto-pushes pull temp and SafeCook on connect', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__nativeUartFrames = [];
+      let writeInFlight = false;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+
+      const b64ToBytes = (b64: string) => {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return Array.from(out);
+      };
+
+      // Stale previous-cook GATT status with setpoint 70.0°C (must NOT overwrite the recipe's 58°C)
+      const oldGatt = new Uint8Array(30);
+      const rawTemp = Math.round((22.0 + 20.0) / 0.05);
+      for (let i = 0; i < 8; i++) {
+        const bitStart = i * 13;
+        const byteIdx = 8 + Math.floor(bitStart / 8);
+        const bitOff = bitStart % 8;
+        const shifted = rawTemp << bitOff;
+        oldGatt[byteIdx] |= shifted & 0xff;
+        oldGatt[byteIdx + 1] |= (shifted >> 8) & 0xff;
+        oldGatt[byteIdx + 2] |= (shifted >> 16) & 0xff;
+      }
+      oldGatt[21] = 0x00;
+      oldGatt[22] = 0x00;
+      let pred = 0n;
+      pred |= BigInt(2); // Cooking
+      pred |= BigInt(1) << 4n; // Removal mode
+      pred |= BigInt(1) << 6n;
+      pred |= BigInt(700 & 0x3ff) << 8n; // Old 70.0°C setpoint
+      pred |= BigInt(200 & 0x3ff) << 18n;
+      pred |= BigInt(0x1ffff) << 28n;
+      for (let i = 0; i < 7; i++) oldGatt[23 + i] = Number((pred >> BigInt(i * 8)) & 0xffn);
+      const oldGattB64 = bytesToB64(oldGatt);
+
+      const adv = new Uint8Array(20);
+      adv[0] = 0x01;
+      adv[5] = rawTemp & 0xff;
+      adv[6] = (rawTemp >> 8) & 0x1f;
+      adv[18] = 0x01;
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '0.2.0',
+        getVersionCode: () => 2,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'AA:BB:CC:DD:EE:02',
+              name: 'Pork Probe',
+              rssi: -50,
+              manufacturerData: { '2503': bytesToB64(adv) },
+            });
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(
+            () =>
+              emit({
+                type: 'servicesDiscovered',
+                status: 0,
+                services: [
+                  {
+                    uuid: '00000100-caab-3792-3d44-97ae51c1407a',
+                    characteristics: ['00000101-caab-3792-3d44-97ae51c1407a'],
+                  },
+                ],
+              }),
+            25
+          );
+        },
+        reconnect: () => true,
+        isGattConnected: () => true,
+        disconnect: () => {},
+        read: (svc: string, ch: string) => {
+          setTimeout(() => emit({ type: 'read', serviceUuid: svc, charUuid: ch, status: 0, value: oldGattB64 }), 10);
+          return true;
+        },
+        write: (svc: string, ch: string, b64: string) => {
+          if (writeInFlight) return false;
+          writeInFlight = true;
+          (window as any).__nativeUartFrames.push(b64ToBytes(b64));
+          setTimeout(() => {
+            writeInFlight = false;
+            emit({ type: 'write', serviceUuid: svc, charUuid: ch, status: 0 });
+          }, 15);
+          return true;
+        },
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: () => {},
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+      };
+    });
+
+    await login(page);
+    const title = `Pork Roast Pre-Connect ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title,
+        tags: ['pork', 'roast'],
+        ingredients: ['2kg pork loin'],
+        markdown: '1. Roast pork.',
+        pull_temp_c: 58,
+        desired_cook_temp_c: 63,
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const created = await createRes.json();
+
+    await page.goto('/combustion');
+
+    // Select recipe BEFORE connecting probe
+    const picker = page.locator('#combustion-target-recipe-select');
+    await picker.fill(title);
+    await page.locator('#combustion-page-view ul button', { hasText: title }).first().click();
+
+    await page.click('#probe-settings-toggle-btn');
+    await expect(page.locator('#probe-recipe-preset-banner')).toContainText('58.0°C');
+    await expect(page.locator('#probe-safecook-select')).toHaveValue('3');
+    expect(await page.evaluate(() => (window as any).__nativeUartFrames.length)).toBe(0);
+
+    // Now connect the probe — both UART frames must be auto-pushed on connect
+    await page.click('#probe-connect-ble-btn');
+    await page.waitForFunction(() => (window as any).__nativeUartFrames.length >= 2, { timeout: 10000 });
+
+    const frames: number[][] = await page.evaluate(() => (window as any).__nativeUartFrames);
+    expect(frames[0][4]).toBe(0x05);
+    expect((frames[0][6] | (frames[0][7] << 8)) & 0x3ff).toBe(580);
+    expect(((frames[0][6] | (frames[0][7] << 8)) >> 10) & 0x3).toBe(1);
+    expect(frames[1][4]).toBe(0x07);
+    expect(frames[1][6]).toBe(3 << 3);
+
+    // Old 70°C setpoint from initial GATT read must not overwrite recipe's 58°C
+    await expect(page.locator('#probe-pull-target-input')).toHaveValue('58');
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
+  });
 });
