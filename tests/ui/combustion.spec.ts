@@ -688,7 +688,8 @@ test.describe('Combustion Data', () => {
     const putPromise = page.waitForResponse(
       (res) => res.url().includes(`/api/v1/recipes/${recipeId}`) && res.request().method() === 'PUT'
     );
-    await row.getByRole('button', { name: 'Set Recipe Temps' }).click();
+    await row.getByRole('button', { name: 'More cook actions' }).click();
+    await page.getByRole('menuitem', { name: 'Set Recipe Temps' }).click();
     const putRes = await putPromise;
     expect(putRes.ok()).toBeTruthy();
 
@@ -705,6 +706,118 @@ test.describe('Combustion Data', () => {
     await expect(page.locator('#probe-recipe-preset-banner')).toContainText('Cook 65.4°C');
     await page.click('#probe-settings-toggle-btn');
     await expect(page.locator('#probe-settings-panel input[type="number"]').first()).toHaveValue('51');
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
+
+  test('supports tabular spec grid, overflow menu, photo gallery, smart cook again, compare cooks, and clickable insights', async ({ page }) => {
+    const uniqueTitle = `Compare & Gallery ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['2 kg brisket'],
+        markdown: '1. Smoke low and slow.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const { id: recipeId } = await createRes.json();
+
+    const pngBuffer = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const uploadRes = await page.request.post('/api/v1/uploads/image', {
+      multipart: {
+        file: {
+          name: 'gallery-test.png',
+          mimeType: 'image/png',
+          buffer: pngBuffer,
+        },
+      },
+    });
+    expect(uploadRes.ok()).toBeTruthy();
+    const uploadJson = await uploadRes.json();
+    const photoUrl = uploadJson.data?.filePath || uploadJson.filePath || uploadJson.url;
+    expect(photoUrl).toBeTruthy();
+
+    await page.request.post(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log`, {
+      data: {
+        rating: 4,
+        outcome: 'Spot On',
+        cook_source: 'Smoker',
+        cook_temp_c: 110,
+        cut_weight: '2.0 kg',
+        fuel_setup: 'Post Oak',
+        cook_duration_sec: 7200,
+        pull_temp_c: 88,
+        peak_temp_c: 94,
+        carryover_c: 6,
+        note: 'First attempt',
+        cook_photo: photoUrl,
+      },
+    });
+    await page.request.post(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log`, {
+      data: {
+        rating: 5,
+        outcome: 'Best Yet',
+        cook_source: 'Smoker',
+        cook_temp_c: 115,
+        cut_weight: '2.2 kg',
+        fuel_setup: 'Oak + Cherry',
+        cook_duration_sec: 6600,
+        pull_temp_c: 89,
+        peak_temp_c: 95,
+        carryover_c: 6,
+        note: 'Second attempt nailed it',
+      },
+    });
+
+    await page.goto('/history');
+    const latestRow = page.locator('#cooking-history-page li', { hasText: 'Second attempt nailed it' }).first();
+
+    // Tabular Cook Spec Grid labels
+    await expect(latestRow.locator('.cook-spec-grid')).toContainText('Method');
+    await expect(latestRow.locator('.cook-spec-grid')).toContainText('Internal Temps');
+    await expect(latestRow.locator('.cook-spec-grid')).toContainText('Duration');
+    await expect(latestRow.locator('.cook-spec-grid')).toContainText('Cut / Weight');
+    await expect(latestRow.locator('.cook-spec-grid')).toContainText('Fuel / Smoke');
+
+    // Photo Gallery view & With Photo filter
+    await page.click('#history-view-photos');
+    await expect(page.locator('#cook-photo-gallery')).toContainText(uniqueTitle);
+    await page.click('#history-view-list');
+
+    await page.locator('#cooking-history-page').getByRole('button', { name: /With Photo/ }).click();
+    await expect(page.locator('#cooking-history-page li', { hasText: uniqueTitle })).toHaveCount(1);
+    await page.locator('#cooking-history-page').getByRole('button', { name: /^All \(/ }).click();
+
+    // Cook source filter
+    await page.locator('#cooking-history-page select[aria-label="Cook source filter"]').selectOption('Smoker');
+    await expect(page.locator('#cooking-history-page li', { hasText: uniqueTitle })).toHaveCount(2);
+    await page.locator('#cooking-history-page select[aria-label="Cook source filter"]').selectOption('');
+
+    // Compare Cooks Modal
+    await latestRow.getByRole('button', { name: `Compare cooks for ${uniqueTitle}` }).click();
+    const compareModal = page.locator('#cook-compare-modal');
+    await expect(compareModal).toBeVisible();
+    await expect(compareModal).toContainText('First attempt');
+    await expect(compareModal).toContainText('Second attempt nailed it');
+    await compareModal.getByRole('button', { name: 'Close comparison' }).click();
+    await expect(compareModal).toHaveCount(0);
+
+    // Smart Cook Again pre-fill
+    await latestRow.getByRole('button', { name: 'Again' }).click();
+    const quickForm = page.locator('#history-quick-log-form');
+    await expect(quickForm).toBeVisible();
+    await expect(quickForm.locator('select[aria-label="Cook source"]')).toHaveValue('Smoker');
+    await expect(quickForm.locator('input[aria-label="Cook temperature"]')).toHaveValue('115');
+    await expect(quickForm.locator('input[aria-label="Cut weight or thickness"]')).toHaveValue('2.2 kg');
+    await expect(quickForm.locator('input[aria-label="Fuel or smoke setup"]')).toHaveValue('Oak + Cherry');
+
+    // Clickable Insights Bars
+    await page.click('#history-tab-insights');
+    await page.locator('#cooking-history-page').getByRole('button', { name: /Smoker/ }).first().click();
+    await expect(page.locator('#cooking-history-page select[aria-label="Cook source filter"]')).toHaveValue('Smoker');
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
