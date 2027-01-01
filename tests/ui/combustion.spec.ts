@@ -243,9 +243,9 @@ test.describe('Combustion Data', () => {
     await expect(entryRow).toContainText('Initial probe coverage test');
 
     // Edit note & rating inline (Cancel + Save)
-    await entryRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await entryRow.getByRole('button', { name: 'Edit cook' }).click();
     await entryRow.getByRole('button', { name: 'Cancel' }).click();
-    await entryRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await entryRow.getByRole('button', { name: 'Edit cook' }).click();
     await entryRow.locator('div[aria-label="Edit rating"] button').nth(4).click();
     const noteInput = entryRow.locator('input[placeholder="Add a note about this cook…"]');
     await noteInput.fill('Updated juicy steak');
@@ -379,7 +379,7 @@ test.describe('Combustion Data', () => {
     const historyRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
     await expect(historyRow).toContainText('Rest Start 59.9°C → Peak 65.4°C (+5.5°C)');
 
-    await historyRow.getByRole('button', { name: 'Edit date / note' }).click();
+    await historyRow.getByRole('button', { name: 'Edit cook' }).click();
     await historyRow.locator('input[aria-label="Rest start temperature"]').fill('51');
     await historyRow.getByRole('button', { name: 'Save' }).click();
 
@@ -394,7 +394,7 @@ test.describe('Combustion Data', () => {
     const combRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
     await expect(combRow).toContainText('Rest Start 51.0°C → Peak 65.4°C (+14.4°C)');
 
-    await combRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await combRow.getByRole('button', { name: 'Edit cook' }).click();
     await combRow.locator('input[aria-label="Rest start temperature"]').fill('52.5');
     await combRow.getByRole('button', { name: 'Save' }).click();
     await expect(combRow).toContainText('Rest Start 52.5°C → Peak 65.4°C (+12.9°C)');
@@ -458,7 +458,7 @@ test.describe('Combustion Data', () => {
 
     await page.reload();
     const probeRow = page.locator('#cooking-history-page li', { hasText: 'Oven probe test' }).first();
-    await probeRow.getByRole('button', { name: 'Edit date / note' }).click();
+    await probeRow.getByRole('button', { name: 'Edit cook' }).click();
     const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
     await editArea.locator('select[aria-label="Cook source"]').selectOption('Convection Oven');
     await editArea.locator('input[aria-label="Cook temperature"]').fill('200');
@@ -489,7 +489,7 @@ test.describe('Combustion Data', () => {
     const combRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
     await expect(combRow).toContainText('Convection Oven · 200°C');
 
-    await combRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await combRow.getByRole('button', { name: 'Edit cook' }).click();
     await combRow.locator('select[aria-label="Cook source"]').selectOption('Charcoal BBQ');
     await combRow.locator('input[aria-label="Cook temperature"]').fill('220');
     await combRow.getByRole('button', { name: 'Save' }).click();
@@ -573,7 +573,7 @@ test.describe('Combustion Data', () => {
     await outcomeSelect.selectOption('');
 
     // Edit all fields
-    await reloadedRow.getByRole('button', { name: 'Edit date / note' }).click();
+    await reloadedRow.getByRole('button', { name: 'Edit cook' }).click();
     const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
     await editArea.locator('input[aria-label="Cook duration minutes"]').fill('75');
     await editArea.locator('input[aria-label="Cut weight or thickness"]').fill('1.6 kg');
@@ -648,7 +648,7 @@ test.describe('Combustion Data', () => {
     await expect(summary.locator('.combustion-pull-summary')).toHaveCount(0);
 
     // Manually set pull temp to 51°C and verify the open chart updates immediately
-    await row.getByRole('button', { name: 'Edit date / note' }).click();
+    await row.getByRole('button', { name: 'Edit cook' }).click();
     const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
     await editArea.locator('input[aria-label="Rest start temperature"]').fill('51');
     await editArea.getByRole('button', { name: 'Save' }).click();

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Camera, ExternalLink, Link2, Thermometer, Trash2, Upload, X } from 'lucide-react';
+import { Activity, ArrowLeft, Camera, ExternalLink, Link2, Pencil, Thermometer, Trash2, Upload, X } from 'lucide-react';
 import type { Recipe, RecentCookLogEntry } from '../types';
 import { api, resolveUploadUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
@@ -187,6 +187,28 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
 
   const fmtDelta = (c: number) =>
     `+${(tempUnit === 'f' ? (c * 9) / 5 : c).toFixed(1)}°${tempUnit.toUpperCase()}`;
+
+  const startEditing = (entry: RecentCookLogEntry) => {
+    setEditingId(entry.id);
+    setEditRating(entry.rating ?? null);
+    setEditNote(entry.note || '');
+    setEditPullTemp(
+      entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
+        ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
+        : ''
+    );
+    setEditCookSource(entry.cook_source || '');
+    setEditCookTemp(formatCookTempForInput(entry.cook_temp_c, tempUnit));
+    setEditDurationMin(
+      entry.cook_duration_sec != null && entry.cook_duration_sec > 0
+        ? String(Math.round(entry.cook_duration_sec / 60))
+        : ''
+    );
+    setEditOutcome(entry.outcome || '');
+    setEditCutWeight(entry.cut_weight || '');
+    setEditFuelSetup(entry.fuel_setup || '');
+    setEditCookPhoto(entry.cook_photo || null);
+  };
 
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
     const rawPull = editPullTemp.trim();
@@ -873,44 +895,18 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                       </div>
                     ) : (
                       <>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 2 }}>
-                          {entry.rating != null && (
-                            <span style={{ color: '#f59e0b', fontSize: '0.85rem', letterSpacing: 1 }} title={`${entry.rating}/5`}>
-                              {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
-                            </span>
-                          )}
-                          {entry.note && (
-                            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ fontSize: '0.72rem', padding: '0.1rem 0.35rem', minHeight: 24 }}
-                            onClick={() => {
-                              setEditingId(entry.id);
-                              setEditRating(entry.rating ?? null);
-                              setEditNote(entry.note || '');
-                              setEditPullTemp(
-                                entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
-                                  ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
-                                  : ''
-                              );
-                              setEditCookSource(entry.cook_source || '');
-                              setEditCookTemp(formatCookTempForInput(entry.cook_temp_c, tempUnit));
-                              setEditDurationMin(
-                                entry.cook_duration_sec != null && entry.cook_duration_sec > 0
-                                  ? String(Math.round(entry.cook_duration_sec / 60))
-                                  : ''
-                              );
-                              setEditOutcome(entry.outcome || '');
-                              setEditCutWeight(entry.cut_weight || '');
-                              setEditFuelSetup(entry.fuel_setup || '');
-                              setEditCookPhoto(entry.cook_photo || null);
-                            }}
-                          >
-                            {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
-                          </button>
-                        </div>
+                        {(entry.rating != null || entry.note) && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 2 }}>
+                            {entry.rating != null && (
+                              <span style={{ color: '#f59e0b', fontSize: '0.85rem', letterSpacing: 1 }} title={`${entry.rating}/5`}>
+                                {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
+                              </span>
+                            )}
+                            {entry.note && (
+                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
+                            )}
+                          </div>
+                        )}
                       </>
                     )}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.35rem', fontSize: '0.74rem' }}>
@@ -980,6 +976,16 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                   </div>
 
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${editingId === entry.id ? 'btn-primary' : 'btn-secondary'}`}
+                      aria-label="Edit cook"
+                      title="Edit cook details"
+                      onClick={() => (editingId === entry.id ? setEditingId(null) : startEditing(entry))}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}
+                    >
+                      <Pencil size={13} /> Edit
+                    </button>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"

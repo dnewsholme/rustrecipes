@@ -39,7 +39,7 @@ test.describe('Cooking History, Date Editing, and Deep UI Coverage', () => {
       await page.locator('main').getByRole('button', { name: '°F', exact: true }).click();
 
       // Edit date / note (including the new Date made picker!)
-      await page.locator('main').getByRole('button', { name: /Edit date/i }).first().click();
+      await page.locator('main').getByRole('button', { name: 'Edit cook' }).first().click();
       const dateInput = page.locator('input[type="date"][aria-label="Date made"]').first();
       await expect(dateInput).toBeVisible();
       await dateInput.fill('2026-12-20');

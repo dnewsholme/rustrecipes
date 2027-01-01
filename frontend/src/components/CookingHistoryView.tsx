@@ -11,6 +11,7 @@ import {
   Flame,
   History,
   Link2,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -442,6 +443,29 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
     a.click();
     URL.revokeObjectURL(url);
     showToast(`Exported ${filteredHistory.length} cooks to CSV.`);
+  };
+
+  const startEditing = (entry: RecentCookLogEntry) => {
+    setEditingId(entry.id);
+    setEditRating(entry.rating ?? null);
+    setEditNote(entry.note || '');
+    setEditDate(dayKey(entry.made_at));
+    setEditCookSource(entry.cook_source || '');
+    setEditCookTemp(formatCookTempForInput(entry.cook_temp_c, tempUnit));
+    setEditDurationMin(
+      entry.cook_duration_sec != null && entry.cook_duration_sec > 0
+        ? String(Math.round(entry.cook_duration_sec / 60))
+        : ''
+    );
+    setEditOutcome(entry.outcome || '');
+    setEditCutWeight(entry.cut_weight || '');
+    setEditFuelSetup(entry.fuel_setup || '');
+    setEditCookPhoto(entry.cook_photo || null);
+    setEditPullTemp(
+      entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
+        ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
+        : ''
+    );
   };
 
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
@@ -1629,45 +1653,18 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                   </div>
                                 </div>
                               ) : (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 3 }}>
-                                  {entry.rating != null && (
-                                    <span style={{ color: '#f59e0b', fontSize: '0.86rem', letterSpacing: 1 }}>
-                                      {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
-                                    </span>
-                                  )}
-                                  {entry.note && (
-                                    <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost btn-sm"
-                                    style={{ fontSize: '0.72rem', padding: '0.1rem 0.35rem', minHeight: 24 }}
-                                    onClick={() => {
-                                      setEditingId(entry.id);
-                                      setEditRating(entry.rating ?? null);
-                                      setEditNote(entry.note || '');
-                                      setEditDate(dayKey(entry.made_at));
-                                      setEditCookSource(entry.cook_source || '');
-                                      setEditCookTemp(formatCookTempForInput(entry.cook_temp_c, tempUnit));
-                                      setEditDurationMin(
-                                        entry.cook_duration_sec != null && entry.cook_duration_sec > 0
-                                          ? String(Math.round(entry.cook_duration_sec / 60))
-                                          : ''
-                                      );
-                                      setEditOutcome(entry.outcome || '');
-                                      setEditCutWeight(entry.cut_weight || '');
-                                      setEditFuelSetup(entry.fuel_setup || '');
-                                      setEditCookPhoto(entry.cook_photo || null);
-                                      setEditPullTemp(
-                                        entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
-                                          ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
-                                          : ''
-                                      );
-                                    }}
-                                  >
-                                    {entry.note || entry.rating != null ? 'Edit date / note' : 'Edit date / + note'}
-                                  </button>
-                                </div>
+                                (entry.rating != null || entry.note) && (
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: 3 }}>
+                                    {entry.rating != null && (
+                                      <span style={{ color: '#f59e0b', fontSize: '0.86rem', letterSpacing: 1 }}>
+                                        {'★'.repeat(entry.rating)}{'☆'.repeat(Math.max(0, 5 - entry.rating))}
+                                      </span>
+                                    )}
+                                    {entry.note && (
+                                      <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{entry.note}</span>
+                                    )}
+                                  </div>
+                                )
                               )}
 
                               {/* Structured Cook Details Strip */}
@@ -1891,7 +1888,17 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                             </div>
 
                             {/* Actions */}
-                            <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${editingId === entry.id ? 'btn-primary' : 'btn-secondary'}`}
+                                aria-label="Edit cook"
+                                title="Edit cook details"
+                                onClick={() => (editingId === entry.id ? setEditingId(null) : startEditing(entry))}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}
+                              >
+                                <Pencil size={13} /> Edit
+                              </button>
                               {hasProbe && (
                                 <button
                                   type="button"
