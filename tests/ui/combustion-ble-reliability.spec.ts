@@ -2,6 +2,14 @@ import { test, expect } from './coverage';
 import { login } from './helpers';
 
 test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
+  test.afterEach(async ({ page }) => {
+    await page.request
+      .post('/api/v1/combustion/live', {
+        data: { probe_id: '*', action: 'clear' },
+      })
+      .catch(() => {});
+  });
+
   test('header Reconnect button appears for remembered device and auto-attaches active GATT session', async ({ page }) => {
     await page.addInitScript(() => {
       const listeners = new Map<string, Array<(ev: any) => void>>();

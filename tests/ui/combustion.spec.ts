@@ -111,6 +111,11 @@ test.describe('Combustion Data', () => {
       await fetch('/api/v1/combustion/live', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ probe_id: '*', action: 'clear' }),
+      });
+      await fetch('/api/v1/combustion/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ probe_id: 'ui-probe-a', core_c: 48.0, surface_c: 65.0, ambient_c: 120.0 }),
       });
       await fetch('/api/v1/combustion/live', {
