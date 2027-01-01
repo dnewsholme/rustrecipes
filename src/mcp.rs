@@ -810,7 +810,7 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "log_recipe_cooked",
-            "description": "Record that the user cooked a recipe today, with optional rating (1-5), note, and Combustion probe telemetry/CSV.",
+            "description": "Record that the user cooked a recipe today, with optional rating (1-5), note, cook source/temp, outcome, cut weight, fuel/smoke setup, cook photo, and Combustion probe telemetry/CSV.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -819,11 +819,17 @@ pub fn tool_catalog() -> Vec<Value> {
                     "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
                     "note": { "type": "string" },
                     "combustion_csv": { "type": "string", "description": "Optional URL/path to an uploaded Combustion CSV file." },
-                    "cook_duration_sec": { "type": "integer", "minimum": 0 },
+                    "cook_duration_sec": { "type": "integer", "minimum": 0, "maximum": 604800 },
                     "rest_duration_sec": { "type": "integer", "minimum": 0 },
                     "pull_temp_c": { "type": "number" },
                     "peak_temp_c": { "type": "number" },
-                    "carryover_c": { "type": "number" }
+                    "carryover_c": { "type": "number" },
+                    "cook_source": { "type": "string", "maxLength": 64 },
+                    "cook_temp_c": { "type": "number", "minimum": 0, "maximum": 600 },
+                    "outcome": { "type": "string", "maxLength": 40 },
+                    "cut_weight": { "type": "string", "maxLength": 48 },
+                    "fuel_setup": { "type": "string", "maxLength": 80 },
+                    "cook_photo": { "type": "string", "description": "Optional same-origin /uploads/*.{jpg,jpeg,png,webp,gif} path." }
                 }
             }
         }),
@@ -917,7 +923,7 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "update_cook_log",
-            "description": "Update the rating (1-5), note, made_at unix timestamp, pull_temp_c (0-300 °C, or null to clear), cook_source (e.g. Convection Oven, Air Fryer, Charcoal BBQ, or null), and/or cook_temp_c (0-600 °C, or null) on a cook log entry owned by the authenticated user. Carryover temperature is recalculated automatically when peak_temp_c is present.",
+            "description": "Update the rating (1-5), note, made_at unix timestamp, cook_duration_sec (0-604800), pull_temp_c (0-300 °C), cook_source, cook_temp_c (0-600 °C), outcome, cut_weight, fuel_setup, and/or cook_photo on a cook log entry owned by the authenticated user. Passing null clears optional fields; carryover temperature is recalculated automatically when peak_temp_c is present.",
             "inputSchema": {
                 "type": "object",
                 "required": ["log_id"],
@@ -926,9 +932,14 @@ pub fn tool_catalog() -> Vec<Value> {
                     "rating": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 },
                     "note": { "type": "string" },
                     "made_at": { "type": "integer", "minimum": 1 },
+                    "cook_duration_sec": { "type": ["integer", "null"], "minimum": 0, "maximum": 604800 },
                     "pull_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 300 },
                     "cook_source": { "type": ["string", "null"], "maxLength": 64 },
-                    "cook_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 600 }
+                    "cook_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 600 },
+                    "outcome": { "type": ["string", "null"], "maxLength": 40 },
+                    "cut_weight": { "type": ["string", "null"], "maxLength": 48 },
+                    "fuel_setup": { "type": ["string", "null"], "maxLength": 80 },
+                    "cook_photo": { "type": ["string", "null"] }
                 }
             }
         }),
@@ -1693,9 +1704,17 @@ async fn tools_call(
                     .and_then(Value::as_str)
                     .filter(|s| crate::api::is_safe_upload_csv_path(s))
                     .map(|s| s.to_string());
+                let cook_photo = args
+                    .get("cook_photo")
+                    .and_then(Value::as_str)
+                    .filter(|s| crate::api::is_safe_upload_image_path(s))
+                    .map(|s| s.to_string());
                 let meta = storage::CookLogMeta {
                     combustion_csv,
-                    cook_duration_sec: args.get("cook_duration_sec").and_then(Value::as_i64),
+                    cook_duration_sec: args
+                        .get("cook_duration_sec")
+                        .and_then(Value::as_i64)
+                        .filter(|d| (0..=604_800).contains(d)),
                     rest_duration_sec: args.get("rest_duration_sec").and_then(Value::as_i64),
                     pull_temp_c: args
                         .get("pull_temp_c")
@@ -1717,6 +1736,19 @@ async fn tools_call(
                         .get("cook_temp_c")
                         .and_then(Value::as_f64)
                         .filter(|v| v.is_finite() && (0.0..=600.0).contains(v)),
+                    outcome: args
+                        .get("outcome")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    cut_weight: args
+                        .get("cut_weight")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    fuel_setup: args
+                        .get("fuel_setup")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    cook_photo,
                 };
                 match storage::add_cook_log_with_meta(id, &c.id, rating, note, &meta) {
                     Ok(entry) => tool_text(&serde_json::to_value(entry).unwrap_or(Value::Null)),
@@ -1994,13 +2026,80 @@ async fn tools_call(
                         }
                     },
                 };
+                let cook_duration_sec = match args.get("cook_duration_sec") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(v) => match v.as_i64() {
+                        Some(d) if (0..=604_800).contains(&d) => Some(Some(d)),
+                        _ => {
+                            return Err(RpcError::params(
+                                "cook_duration_sec must be an integer between 0 and 604800, or null",
+                            ));
+                        }
+                    },
+                };
+                let outcome = match args.get("outcome") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(s)) => {
+                        if s.trim().chars().count() > 40 {
+                            return Err(RpcError::params("outcome must be 40 characters or fewer"));
+                        }
+                        Some(Some(s.clone()))
+                    }
+                    _ => return Err(RpcError::params("outcome must be a string or null")),
+                };
+                let cut_weight = match args.get("cut_weight") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(s)) => {
+                        if s.trim().chars().count() > 48 {
+                            return Err(RpcError::params(
+                                "cut_weight must be 48 characters or fewer",
+                            ));
+                        }
+                        Some(Some(s.clone()))
+                    }
+                    _ => return Err(RpcError::params("cut_weight must be a string or null")),
+                };
+                let fuel_setup = match args.get("fuel_setup") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(s)) => {
+                        if s.trim().chars().count() > 80 {
+                            return Err(RpcError::params(
+                                "fuel_setup must be 80 characters or fewer",
+                            ));
+                        }
+                        Some(Some(s.clone()))
+                    }
+                    _ => return Err(RpcError::params("fuel_setup must be a string or null")),
+                };
+                let cook_photo = match args.get("cook_photo") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(s)) => {
+                        if !crate::api::is_safe_upload_image_path(s) {
+                            return Err(RpcError::params(
+                                "cook_photo must be a valid same-origin /uploads/*.{jpg,jpeg,png,webp,gif} path or null",
+                            ));
+                        }
+                        Some(Some(s.clone()))
+                    }
+                    _ => return Err(RpcError::params("cook_photo must be a string or null")),
+                };
                 let patch = storage::CookLogUpdate {
                     rating,
                     note: note.to_string(),
                     made_at,
+                    cook_duration_sec,
                     pull_temp_c,
                     cook_source,
                     cook_temp_c,
+                    outcome,
+                    cut_weight,
+                    fuel_setup,
+                    cook_photo,
                 };
                 match storage::update_cook_log(log_id, &c.id, &patch) {
                     Ok(0) => tool_error(format!("Cook log not found: {log_id}")),
@@ -2720,15 +2819,31 @@ mod tests {
                 "jsonrpc": "2.0", "id": 11, "method": "tools/call",
                 "params": {
                     "name": "update_cook_log",
-                    "arguments": { "log_id": log.id, "rating": 5, "note": "Backdated via MCP", "made_at": new_ts }
+                    "arguments": {
+                        "log_id": log.id,
+                        "rating": 5,
+                        "note": "Backdated via MCP",
+                        "made_at": new_ts,
+                        "cook_duration_sec": 5400,
+                        "outcome": "Spot On",
+                        "cut_weight": "2.1 kg",
+                        "fuel_setup": "Applewood",
+                        "cook_photo": "/uploads/mcp-cook.png"
+                    }
                 }
             }),
         )
         .await;
         assert_eq!(upd["result"]["isError"], false);
+        let updated_entry = &storage::list_cook_logs(&dinner_id, &admin.id)[0];
+        assert_eq!(updated_entry.made_at, new_ts);
+        assert_eq!(updated_entry.cook_duration_sec, Some(5400));
+        assert_eq!(updated_entry.outcome.as_deref(), Some("Spot On"));
+        assert_eq!(updated_entry.cut_weight.as_deref(), Some("2.1 kg"));
+        assert_eq!(updated_entry.fuel_setup.as_deref(), Some("Applewood"));
         assert_eq!(
-            storage::list_cook_logs(&dinner_id, &admin.id)[0].made_at,
-            new_ts
+            updated_entry.cook_photo.as_deref(),
+            Some("/uploads/mcp-cook.png")
         );
 
         let _ = storage::delete_recipe(&dessert_id);

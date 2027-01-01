@@ -860,6 +860,10 @@ export const api = {
       carryover_c?: number | null;
       cook_source?: string | null;
       cook_temp_c?: number | null;
+      outcome?: string | null;
+      cut_weight?: string | null;
+      fuel_setup?: string | null;
+      cook_photo?: string | null;
     }
   ): Promise<import('./types').CookLogEntry> {
     return request<import('./types').CookLogEntry>(`/recipes/${encodeURIComponent(id)}/cook-log`, {
@@ -875,15 +879,28 @@ export const api = {
     note: string,
     madeAt?: number,
     pullTempC?: number | null,
-    extra?: { cookSource?: string | null; cookTempC?: number | null }
+    extra?: {
+      cookSource?: string | null;
+      cookTempC?: number | null;
+      cookDurationSec?: number | null;
+      outcome?: string | null;
+      cutWeight?: string | null;
+      fuelSetup?: string | null;
+      cookPhoto?: string | null;
+    }
   ): Promise<void> {
     const body: {
       rating: number | null;
       note: string;
       made_at?: number;
+      cook_duration_sec?: number | null;
       pull_temp_c?: number | null;
       cook_source?: string | null;
       cook_temp_c?: number | null;
+      outcome?: string | null;
+      cut_weight?: string | null;
+      fuel_setup?: string | null;
+      cook_photo?: string | null;
     } = { rating, note };
     if (madeAt != null && Number.isFinite(madeAt) && madeAt > 0) {
       body.made_at = Math.floor(madeAt);
@@ -896,6 +913,21 @@ export const api = {
     }
     if (extra?.cookTempC !== undefined) {
       body.cook_temp_c = extra.cookTempC;
+    }
+    if (extra?.cookDurationSec !== undefined) {
+      body.cook_duration_sec = extra.cookDurationSec;
+    }
+    if (extra?.outcome !== undefined) {
+      body.outcome = extra.outcome;
+    }
+    if (extra?.cutWeight !== undefined) {
+      body.cut_weight = extra.cutWeight;
+    }
+    if (extra?.fuelSetup !== undefined) {
+      body.fuel_setup = extra.fuelSetup;
+    }
+    if (extra?.cookPhoto !== undefined) {
+      body.cook_photo = extra.cookPhoto;
     }
     await request<void>(
       `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,

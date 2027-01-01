@@ -10,9 +10,9 @@ import {
   Legend,
 } from 'chart.js';
 import { Line } from 'react-chartjs-2';
-import { api } from '../api';
+import { api, resolveUploadUrl } from '../api';
 import type { Recipe } from '../types';
-import { COOK_SOURCE_GROUPS, parseCookTempToC } from '../utils/cookSources';
+import { COOK_OUTCOMES, COOK_SOURCE_GROUPS, parseCookTempToC } from '../utils/cookSources';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 import {
@@ -173,6 +173,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [showSaveDetails, setShowSaveDetails] = useState(false);
   const [cookSource, setCookSource] = useState('');
   const [cookTemp, setCookTemp] = useState('');
+  const [cookOutcome, setCookOutcome] = useState('');
+  const [cookCutWeight, setCookCutWeight] = useState('');
+  const [cookFuelSetup, setCookFuelSetup] = useState('');
+  const [cookPhoto, setCookPhoto] = useState<string | null>(null);
+  const [uploadingCookPhoto, setUploadingCookPhoto] = useState(false);
   const [predictionMode, setPredictionMode] = useState<0 | 1 | 2>(1);
   const [safeCookProduct, setSafeCookProduct] = useState<number>(2);
   const [sendingConfig, setSendingConfig] = useState(false);
@@ -2429,6 +2434,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         ...(metrics || {}),
         cook_source: cookSource.trim() || null,
         cook_temp_c: parsedCookTemp.value,
+        outcome: cookOutcome.trim() || null,
+        cut_weight: cookCutWeight.trim() || null,
+        fuel_setup: cookFuelSetup.trim() || null,
+        cook_photo: cookPhoto,
       });
       if (wasRelaying && probeIdToClear) {
         api.ingestCombustionLive({ probe_id: probeIdToClear, action: 'clear' }).catch(() => {});
@@ -2453,6 +2462,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setCookNote('');
       setCookSource('');
       setCookTemp('');
+      setCookOutcome('');
+      setCookCutWeight('');
+      setCookFuelSetup('');
+      setCookPhoto(null);
       setStatus(
         isUnassigned
           ? `Cook ended & saved (${savedCount} readings) to Unassigned History!`
@@ -3715,6 +3728,75 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 onChange={(e) => setCookTemp(e.target.value)}
                 style={{ width: 96, minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.5rem' }}
               />
+              <select
+                id="probe-cook-outcome-select"
+                className="input"
+                aria-label="Outcome"
+                value={cookOutcome}
+                onChange={(e) => setCookOutcome(e.target.value)}
+                style={{ flex: '0 1 140px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.5rem' }}
+              >
+                <option value="">Outcome (optional)</option>
+                {COOK_OUTCOMES.map((o) => (
+                  <option key={o} value={o}>{o}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                id="probe-cook-weight-input"
+                className="input"
+                aria-label="Cut weight or thickness"
+                placeholder="Weight / thickness"
+                value={cookCutWeight}
+                onChange={(e) => setCookCutWeight(e.target.value)}
+                style={{ flex: '0 1 140px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.5rem' }}
+              />
+              <input
+                type="text"
+                id="probe-cook-fuel-input"
+                className="input"
+                aria-label="Fuel or smoke setup"
+                placeholder="Wood / fuel (optional)"
+                value={cookFuelSetup}
+                onChange={(e) => setCookFuelSetup(e.target.value)}
+                style={{ flex: '0 1 155px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.5rem' }}
+              />
+              <label className="btn btn-secondary btn-sm" style={{ cursor: uploadingCookPhoto ? 'wait' : 'pointer', minHeight: 34, fontSize: '0.78rem' }}>
+                <span>{uploadingCookPhoto ? 'Uploading…' : cookPhoto ? 'Replace Photo' : 'Add Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  aria-label="Cook photo"
+                  style={{ display: 'none' }}
+                  disabled={uploadingCookPhoto}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setUploadingCookPhoto(true);
+                    try {
+                      const uploaded = await api.uploadFile(file);
+                      setCookPhoto(uploaded);
+                    } catch (err: any) {
+                      setError(err?.message || 'Failed to upload cook photo.');
+                    } finally {
+                      setUploadingCookPhoto(false);
+                    }
+                  }}
+                />
+              </label>
+              {cookPhoto && (() => {
+                const src = resolveUploadUrl(cookPhoto);
+                if (!src) return null;
+                return (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <img src={src} alt="Cook preview" style={{ width: 30, height: 30, borderRadius: 5, objectFit: 'cover', border: '1px solid var(--border)' }} />
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCookPhoto(null)} style={{ padding: '0.1rem 0.3rem', fontSize: '0.72rem' }}>
+                      ✕
+                    </button>
+                  </span>
+                );
+              })()}
             </div>
           )}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -3764,6 +3846,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setCookNote('');
               setCookSource('');
               setCookTemp('');
+              setCookOutcome('');
+              setCookCutWeight('');
+              setCookFuelSetup('');
+              setCookPhoto(null);
             }}
           >
             <Trash2 size={15} /> Discard

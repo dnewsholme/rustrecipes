@@ -501,6 +501,10 @@ pub fn db_init(
             carryover_c REAL,
             cook_source TEXT,
             cook_temp_c REAL,
+            outcome TEXT,
+            cut_weight TEXT,
+            fuel_setup TEXT,
+            cook_photo TEXT,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )",
         [],
@@ -514,6 +518,10 @@ pub fn db_init(
         "ALTER TABLE recipe_cook_log ADD COLUMN carryover_c REAL",
         "ALTER TABLE recipe_cook_log ADD COLUMN cook_source TEXT",
         "ALTER TABLE recipe_cook_log ADD COLUMN cook_temp_c REAL",
+        "ALTER TABLE recipe_cook_log ADD COLUMN outcome TEXT",
+        "ALTER TABLE recipe_cook_log ADD COLUMN cut_weight TEXT",
+        "ALTER TABLE recipe_cook_log ADD COLUMN fuel_setup TEXT",
+        "ALTER TABLE recipe_cook_log ADD COLUMN cook_photo TEXT",
     ] {
         let _ = conn.execute(col_sql, []);
     }
@@ -544,11 +552,15 @@ pub fn db_init(
                  carryover_c REAL,
                  cook_source TEXT,
                  cook_temp_c REAL,
+                 outcome TEXT,
+                 cut_weight TEXT,
+                 fuel_setup TEXT,
+                 cook_photo TEXT,
                  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
              );
              INSERT INTO recipe_cook_log_new
-                 (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c)
-             SELECT id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c
+                 (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c, outcome, cut_weight, fuel_setup, cook_photo)
+             SELECT id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c, outcome, cut_weight, fuel_setup, cook_photo
              FROM recipe_cook_log;
              DROP TABLE recipe_cook_log;
              ALTER TABLE recipe_cook_log_new RENAME TO recipe_cook_log;
@@ -2798,17 +2810,28 @@ pub fn cleanup_orphaned_uploads() -> Result<OrphanCleanupSummary, std::io::Error
         }
     }
 
-    // 2. Cook-history CSVs stored on recipe_cook_log
+    // 2. Cook-history CSVs and photos stored on recipe_cook_log
     {
         let mut stmt = conn
-            .prepare("SELECT combustion_csv FROM recipe_cook_log WHERE combustion_csv IS NOT NULL")
+            .prepare(
+                "SELECT combustion_csv, cook_photo FROM recipe_cook_log \
+                 WHERE combustion_csv IS NOT NULL OR cook_photo IS NOT NULL",
+            )
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            })
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         for row in rows {
-            let csv = row.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-            insert_ref(&csv);
+            let (csv, photo) =
+                row.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            for raw in [csv, photo].into_iter().flatten() {
+                insert_ref(&raw);
+            }
         }
     }
 
@@ -4971,6 +4994,14 @@ pub struct CookLogEntry {
     pub cook_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cook_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut_weight: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_setup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_photo: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -4983,6 +5014,10 @@ pub struct CookLogMeta {
     pub carryover_c: Option<f64>,
     pub cook_source: Option<String>,
     pub cook_temp_c: Option<f64>,
+    pub outcome: Option<String>,
+    pub cut_weight: Option<String>,
+    pub fuel_setup: Option<String>,
+    pub cook_photo: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4990,9 +5025,14 @@ pub struct CookLogUpdate {
     pub rating: Option<i32>,
     pub note: String,
     pub made_at: Option<i64>,
+    pub cook_duration_sec: Option<Option<i64>>,
     pub pull_temp_c: Option<Option<f64>>,
     pub cook_source: Option<Option<String>>,
     pub cook_temp_c: Option<Option<f64>>,
+    pub outcome: Option<Option<String>>,
+    pub cut_weight: Option<Option<String>>,
+    pub fuel_setup: Option<Option<String>>,
+    pub cook_photo: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -5051,6 +5091,14 @@ pub struct RecentCookLogEntry {
     pub cook_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cook_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut_weight: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_setup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_photo: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -5089,20 +5137,31 @@ pub fn add_cook_log_with_meta(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let cook_source = meta
-        .cook_source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(64).collect::<String>());
+    let clean_opt = |opt: &Option<String>, max_len: usize| -> Option<String> {
+        opt.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(max_len).collect::<String>())
+    };
+    let cook_source = clean_opt(&meta.cook_source, 64);
     let cook_temp_c = meta
         .cook_temp_c
         .filter(|v| v.is_finite())
         .map(|v| (v * 10.0).round() / 10.0);
+    let cook_duration_sec = meta.cook_duration_sec.filter(|&d| d > 0);
+    let outcome = clean_opt(&meta.outcome, 40);
+    let cut_weight = clean_opt(&meta.cut_weight, 48);
+    let fuel_setup = clean_opt(&meta.fuel_setup, 80);
+    let cook_photo = meta
+        .cook_photo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     conn.execute(
         "INSERT INTO recipe_cook_log \
-            (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c, outcome, cut_weight, fuel_setup, cook_photo) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         rusqlite::params![
             &id,
             recipe_id,
@@ -5111,13 +5170,17 @@ pub fn add_cook_log_with_meta(
             &clean_note,
             now,
             &csv,
-            meta.cook_duration_sec,
+            cook_duration_sec,
             meta.rest_duration_sec,
             meta.pull_temp_c,
             meta.peak_temp_c,
             meta.carryover_c,
             &cook_source,
             cook_temp_c,
+            &outcome,
+            &cut_weight,
+            &fuel_setup,
+            &cook_photo,
         ],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -5130,13 +5193,17 @@ pub fn add_cook_log_with_meta(
         note: clean_note,
         made_at: now,
         combustion_csv: csv,
-        cook_duration_sec: meta.cook_duration_sec,
+        cook_duration_sec,
         rest_duration_sec: meta.rest_duration_sec,
         pull_temp_c: meta.pull_temp_c,
         peak_temp_c: meta.peak_temp_c,
         carryover_c: meta.carryover_c,
         cook_source,
         cook_temp_c,
+        outcome,
+        cut_weight,
+        fuel_setup,
+        cook_photo,
     })
 }
 
@@ -5149,7 +5216,7 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
     let mut stmt = match conn.prepare(
         "SELECT id, recipe_id, user_id, rating, note, made_at, \
                 combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, \
-                cook_source, cook_temp_c \
+                cook_source, cook_temp_c, outcome, cut_weight, fuel_setup, cook_photo \
          FROM recipe_cook_log WHERE recipe_id = ?1 AND user_id = ?2 ORDER BY made_at DESC",
     ) {
         Ok(s) => s,
@@ -5171,6 +5238,10 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
             carryover_c: row.get(11).ok().flatten(),
             cook_source: row.get(12).ok().flatten(),
             cook_temp_c: row.get(13).ok().flatten(),
+            outcome: row.get(14).ok().flatten(),
+            cut_weight: row.get(15).ok().flatten(),
+            fuel_setup: row.get(16).ok().flatten(),
+            cook_photo: row.get(17).ok().flatten(),
         })
     })
     .map(|iter| iter.flatten().collect())
@@ -5301,7 +5372,7 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
         "SELECT c.id, c.recipe_id, COALESCE(r.title, CASE WHEN c.recipe_id = 'unassigned' THEN 'Unassigned' ELSE c.recipe_id END), c.rating, c.note, c.made_at, \
                 c.combustion_csv, c.cook_duration_sec, c.rest_duration_sec, \
                 c.pull_temp_c, c.peak_temp_c, c.carryover_c, \
-                c.cook_source, c.cook_temp_c \
+                c.cook_source, c.cook_temp_c, c.outcome, c.cut_weight, c.fuel_setup, c.cook_photo \
          FROM recipe_cook_log c \
          LEFT JOIN recipes r ON r.id = c.recipe_id \
          WHERE c.user_id = ?1 \
@@ -5327,6 +5398,10 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
             carryover_c: row.get(11)?,
             cook_source: row.get(12).ok().flatten(),
             cook_temp_c: row.get(13).ok().flatten(),
+            outcome: row.get(14).ok().flatten(),
+            cut_weight: row.get(15).ok().flatten(),
+            fuel_setup: row.get(16).ok().flatten(),
+            cook_photo: row.get(17).ok().flatten(),
         })
     })
     .map(|iter| iter.flatten().collect())
@@ -5340,87 +5415,125 @@ pub fn update_cook_log(
 ) -> Result<usize, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    type ExistingCookLogRow = (
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<String>,
-        Option<f64>,
-    );
+    struct ExistingCookLogRow {
+        made_at: i64,
+        cook_duration_sec: Option<i64>,
+        pull_temp_c: Option<f64>,
+        peak_temp_c: Option<f64>,
+        carryover_c: Option<f64>,
+        cook_source: Option<String>,
+        cook_temp_c: Option<f64>,
+        outcome: Option<String>,
+        cut_weight: Option<String>,
+        fuel_setup: Option<String>,
+        cook_photo: Option<String>,
+    }
     let existing: Option<ExistingCookLogRow> = match conn.query_row(
-        "SELECT made_at, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c \
+        "SELECT made_at, cook_duration_sec, pull_temp_c, peak_temp_c, carryover_c, \
+                cook_source, cook_temp_c, outcome, cut_weight, fuel_setup, cook_photo \
          FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
         rusqlite::params![log_id, user_id],
         |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-            ))
+            Ok(ExistingCookLogRow {
+                made_at: row.get(0)?,
+                cook_duration_sec: row.get(1)?,
+                pull_temp_c: row.get(2)?,
+                peak_temp_c: row.get(3)?,
+                carryover_c: row.get(4)?,
+                cook_source: row.get(5)?,
+                cook_temp_c: row.get(6)?,
+                outcome: row.get(7)?,
+                cut_weight: row.get(8)?,
+                fuel_setup: row.get(9)?,
+                cook_photo: row.get(10)?,
+            })
         },
     ) {
         Ok(v) => Some(v),
         Err(rusqlite::Error::QueryReturnedNoRows) => None,
         Err(e) => return Err(std::io::Error::new(std::io::ErrorKind::Other, e)),
     };
-    let Some((
-        existing_made_at,
-        existing_pull,
-        existing_peak,
-        existing_carryover,
-        existing_source,
-        existing_cook_temp,
-    )) = existing
-    else {
+    let Some(ex) = existing else {
         return Ok(0);
     };
     let clamped_rating = patch.rating.map(|r| r.clamp(1, 5));
     let clean_note = patch.note.trim();
-    let next_made_at = patch.made_at.filter(|&t| t > 0).unwrap_or(existing_made_at);
+    let next_made_at = patch.made_at.filter(|&t| t > 0).unwrap_or(ex.made_at);
+    let next_cook_duration_sec = match patch.cook_duration_sec {
+        None => ex.cook_duration_sec,
+        Some(None) => None,
+        Some(Some(d)) if d <= 0 => None,
+        Some(Some(d)) => Some(d),
+    };
     let (next_pull, next_carryover) = match patch.pull_temp_c {
-        None => (existing_pull, existing_carryover),
+        None => (ex.pull_temp_c, ex.carryover_c),
         Some(None) => (None, None),
         Some(Some(raw)) => {
             let rounded = (raw * 10.0).round() / 10.0;
-            let carry = existing_peak.map(|peak| ((peak - rounded).max(0.0) * 10.0).round() / 10.0);
+            let carry = ex
+                .peak_temp_c
+                .map(|peak| ((peak - rounded).max(0.0) * 10.0).round() / 10.0);
             (Some(rounded), carry)
         }
     };
-    let next_source = match patch.cook_source {
-        None => existing_source,
+    let apply_str_patch = |patch_val: &Option<Option<String>>,
+                           existing_val: Option<String>,
+                           max_len: usize|
+     -> Option<String> {
+        match patch_val {
+            None => existing_val,
+            Some(None) => None,
+            Some(Some(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.chars().take(max_len).collect::<String>())
+                }
+            }
+        }
+    };
+    let next_source = apply_str_patch(&patch.cook_source, ex.cook_source, 64);
+    let next_cook_temp = match patch.cook_temp_c {
+        None => ex.cook_temp_c,
         Some(None) => None,
-        Some(Some(ref s)) => {
+        Some(Some(raw)) => Some((raw * 10.0).round() / 10.0),
+    };
+    let next_outcome = apply_str_patch(&patch.outcome, ex.outcome, 40);
+    let next_cut_weight = apply_str_patch(&patch.cut_weight, ex.cut_weight, 48);
+    let next_fuel_setup = apply_str_patch(&patch.fuel_setup, ex.fuel_setup, 80);
+    let next_cook_photo = match &patch.cook_photo {
+        None => ex.cook_photo,
+        Some(None) => None,
+        Some(Some(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 None
             } else {
-                Some(trimmed.chars().take(64).collect::<String>())
+                Some(trimmed.to_string())
             }
         }
-    };
-    let next_cook_temp = match patch.cook_temp_c {
-        None => existing_cook_temp,
-        Some(None) => None,
-        Some(Some(raw)) => Some((raw * 10.0).round() / 10.0),
     };
     let updated = conn
         .execute(
             "UPDATE recipe_cook_log \
-             SET rating = ?1, note = ?2, made_at = ?3, pull_temp_c = ?4, carryover_c = ?5, \
-                 cook_source = ?6, cook_temp_c = ?7 \
-             WHERE id = ?8 AND user_id = ?9",
+             SET rating = ?1, note = ?2, made_at = ?3, cook_duration_sec = ?4, \
+                 pull_temp_c = ?5, carryover_c = ?6, cook_source = ?7, cook_temp_c = ?8, \
+                 outcome = ?9, cut_weight = ?10, fuel_setup = ?11, cook_photo = ?12 \
+             WHERE id = ?13 AND user_id = ?14",
             rusqlite::params![
                 clamped_rating,
                 clean_note,
                 next_made_at,
+                next_cook_duration_sec,
                 next_pull,
                 next_carryover,
                 next_source,
                 next_cook_temp,
+                next_outcome,
+                next_cut_weight,
+                next_fuel_setup,
+                next_cook_photo,
                 log_id,
                 user_id
             ],
@@ -5449,28 +5562,32 @@ pub fn link_unassigned_probe_cooks(
     let mut conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
 
-    #[allow(clippy::type_complexity)]
-    let probe_cooks: Vec<(
-        String,
-        String,
-        String,
-        i64,
-        Option<i32>,
-        String,
-        String,
-        Option<i64>,
-        Option<i64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<String>,
-        Option<f64>,
-    )> = {
+    struct ProbeCookRow {
+        id: String,
+        recipe_id: String,
+        user_id: String,
+        made_at: i64,
+        rating: Option<i32>,
+        note: String,
+        csv: String,
+        cook_dur: Option<i64>,
+        rest_dur: Option<i64>,
+        pull_c: Option<f64>,
+        peak_c: Option<f64>,
+        carry_c: Option<f64>,
+        cook_source: Option<String>,
+        cook_temp_c: Option<f64>,
+        outcome: Option<String>,
+        cut_weight: Option<String>,
+        fuel_setup: Option<String>,
+        cook_photo: Option<String>,
+    }
+    let probe_cooks: Vec<ProbeCookRow> = {
         let mut stmt = conn
             .prepare(
                 "SELECT id, recipe_id, user_id, made_at, rating, note, combustion_csv, \
                         cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, \
-                        cook_source, cook_temp_c \
+                        cook_source, cook_temp_c, outcome, cut_weight, fuel_setup, cook_photo \
                  FROM recipe_cook_log \
                  WHERE combustion_csv IS NOT NULL \
                    AND TRIM(combustion_csv) != '' \
@@ -5479,22 +5596,26 @@ pub fn link_unassigned_probe_cooks(
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                    r.get(10)?,
-                    r.get(11)?,
-                    r.get(12)?,
-                    r.get(13)?,
-                ))
+                Ok(ProbeCookRow {
+                    id: r.get(0)?,
+                    recipe_id: r.get(1)?,
+                    user_id: r.get(2)?,
+                    made_at: r.get(3)?,
+                    rating: r.get(4)?,
+                    note: r.get(5)?,
+                    csv: r.get(6)?,
+                    cook_dur: r.get(7)?,
+                    rest_dur: r.get(8)?,
+                    pull_c: r.get(9)?,
+                    peak_c: r.get(10)?,
+                    carry_c: r.get(11)?,
+                    cook_source: r.get(12)?,
+                    cook_temp_c: r.get(13)?,
+                    outcome: r.get(14)?,
+                    cut_weight: r.get(15)?,
+                    fuel_setup: r.get(16)?,
+                    cook_photo: r.get(17)?,
+                })
             })
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         rows.flatten().collect()
@@ -5508,23 +5629,25 @@ pub fn link_unassigned_probe_cooks(
         .transaction()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
-    for (
-        p_id,
-        p_recipe_id,
-        user_id,
-        p_made_at,
-        p_rating,
-        p_note,
-        csv,
-        cook_dur,
-        rest_dur,
-        pull_c,
-        peak_c,
-        carry_c,
-        p_cook_source,
-        p_cook_temp_c,
-    ) in probe_cooks
-    {
+    for p in probe_cooks {
+        let p_id = p.id;
+        let p_recipe_id = p.recipe_id;
+        let user_id = p.user_id;
+        let p_made_at = p.made_at;
+        let p_rating = p.rating;
+        let p_note = p.note;
+        let csv = p.csv;
+        let cook_dur = p.cook_dur;
+        let rest_dur = p.rest_dur;
+        let pull_c = p.pull_c;
+        let peak_c = p.peak_c;
+        let carry_c = p.carry_c;
+        let p_cook_source = p.cook_source;
+        let p_cook_temp_c = p.cook_temp_c;
+        let p_outcome = p.outcome;
+        let p_cut_weight = p.cut_weight;
+        let p_fuel_setup = p.fuel_setup;
+        let p_cook_photo = p.cook_photo;
         let is_unassigned = p_recipe_id == "unassigned";
         let target: Option<(String, String, Option<i32>, String, i64)> = if is_unassigned {
             tx.query_row(
@@ -5599,9 +5722,13 @@ pub fn link_unassigned_probe_cooks(
                  carryover_c = COALESCE(carryover_c, ?6), \
                  cook_source = COALESCE(cook_source, ?7), \
                  cook_temp_c = COALESCE(cook_temp_c, ?8), \
-                 rating = ?9, \
-                 note = ?10 \
-             WHERE id = ?11 AND user_id = ?12",
+                 outcome = COALESCE(outcome, ?9), \
+                 cut_weight = COALESCE(cut_weight, ?10), \
+                 fuel_setup = COALESCE(fuel_setup, ?11), \
+                 cook_photo = COALESCE(cook_photo, ?12), \
+                 rating = ?13, \
+                 note = ?14 \
+             WHERE id = ?15 AND user_id = ?16",
             rusqlite::params![
                 csv,
                 cook_dur,
@@ -5611,6 +5738,10 @@ pub fn link_unassigned_probe_cooks(
                 carry_c,
                 p_cook_source,
                 p_cook_temp_c,
+                p_outcome,
+                p_cut_weight,
+                p_fuel_setup,
+                p_cook_photo,
                 merged_rating,
                 merged_note,
                 t_id,
@@ -8736,6 +8867,7 @@ mod tests {
                 carryover_c: Some(5.5),
                 cook_source: Some("Air Fryer".to_string()),
                 cook_temp_c: Some(190.0),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -8901,12 +9033,15 @@ mod tests {
 
         let cook_csv = format!("cook-{}.csv", uuid::Uuid::new_v4().as_simple());
         let orphan_csv = format!("orphan-{}.csv", uuid::Uuid::new_v4().as_simple());
+        let cook_photo = format!("cook-photo-{}.png", uuid::Uuid::new_v4().as_simple());
         let uploads_dir = std::path::Path::new("data/uploads");
         let _ = std::fs::create_dir_all(uploads_dir);
         let cook_path = uploads_dir.join(&cook_csv);
         let orphan_path = uploads_dir.join(&orphan_csv);
+        let photo_path = uploads_dir.join(&cook_photo);
         std::fs::write(&cook_path, "Timestamp,VirtualCoreTemperature\n0,20\n").unwrap();
         std::fs::write(&orphan_path, "Timestamp,VirtualCoreTemperature\n0,20\n").unwrap();
+        std::fs::write(&photo_path, [0x89, b'P', b'N', b'G']).unwrap();
 
         let entry = add_cook_log_with_meta(
             &recipe_id,
@@ -8915,17 +9050,28 @@ mod tests {
             "test cook log",
             &CookLogMeta {
                 combustion_csv: Some(format!("uploads/{cook_csv}")),
+                cook_photo: Some(format!("uploads/{cook_photo}")),
+                outcome: Some("Best Yet".to_string()),
+                cut_weight: Some("1.8 kg".to_string()),
+                fuel_setup: Some("Oak + Hickory".to_string()),
+                cook_duration_sec: Some(5400),
                 ..Default::default()
             },
         )
         .unwrap();
+        assert_eq!(entry.outcome.as_deref(), Some("Best Yet"));
+        assert_eq!(entry.cut_weight.as_deref(), Some("1.8 kg"));
+        assert_eq!(entry.fuel_setup.as_deref(), Some("Oak + Hickory"));
+        assert_eq!(entry.cook_duration_sec, Some(5400));
 
         let res = cleanup_orphaned_uploads().unwrap();
         assert!(res.removed_uploads >= 1);
         assert!(cook_path.exists(), "cook-log CSV must be preserved");
+        assert!(photo_path.exists(), "cook-log photo must be preserved");
         assert!(!orphan_path.exists(), "unreferenced CSV must be removed");
 
         let _ = std::fs::remove_file(&cook_path);
+        let _ = std::fs::remove_file(&photo_path);
         let _ = delete_cook_log(&entry.id, &admin.id);
         let _ = delete_recipe(&recipe_id);
     }

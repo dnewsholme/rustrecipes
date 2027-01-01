@@ -42,10 +42,15 @@ import {
 } from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
 import {
+  COOK_OUTCOMES,
   COOK_SOURCE_GROUPS,
   formatCookTemp,
+  formatDurationCompact,
   getCookSourceStyle,
+  getOutcomeStyle,
+  isLiveFireCookSource,
   parseCookTempToC,
+  parseDurationMinutesToSec,
 } from '../utils/cookSources';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -223,6 +228,11 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [cookNote, setCookNote] = useState('');
   const [cookSource, setCookSource] = useState('');
   const [cookTemp, setCookTemp] = useState('');
+  const [cookDurationMin, setCookDurationMin] = useState('');
+  const [cookOutcome, setCookOutcome] = useState('');
+  const [cookCutWeight, setCookCutWeight] = useState('');
+  const [cookFuelSetup, setCookFuelSetup] = useState('');
+  const [cookPhotoFile, setCookPhotoFile] = useState<File | null>(null);
   const [savingCookLog, setSavingCookLog] = useState(false);
 
   useEffect(() => {
@@ -2110,6 +2120,11 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 showToast(parsedCookTemp.error, { kind: 'error' });
                 return;
               }
+              const parsedDur = parseDurationMinutesToSec(cookDurationMin);
+              if (parsedDur.error) {
+                showToast(parsedDur.error, { kind: 'error' });
+                return;
+              }
               setSavingCookLog(true);
               try {
                 let meta: {
@@ -2121,10 +2136,21 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                   carryover_c?: number | null;
                   cook_source?: string | null;
                   cook_temp_c?: number | null;
+                  outcome?: string | null;
+                  cut_weight?: string | null;
+                  fuel_setup?: string | null;
+                  cook_photo?: string | null;
                 } = {
                   cook_source: cookSource.trim() || null,
                   cook_temp_c: parsedCookTemp.value,
+                  cook_duration_sec: parsedDur.value,
+                  outcome: cookOutcome.trim() || null,
+                  cut_weight: cookCutWeight.trim() || null,
+                  fuel_setup: cookFuelSetup.trim() || null,
                 };
+                if (cookPhotoFile) {
+                  meta.cook_photo = await api.uploadFile(cookPhotoFile);
+                }
                 if (cookCsvFile) {
                   const csvText = await cookCsvFile.text();
                   const { extractCombustionMetricsFromCsv } = await import('./CombustionChart');
@@ -2141,6 +2167,11 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 setCookNote('');
                 setCookSource('');
                 setCookTemp('');
+                setCookDurationMin('');
+                setCookOutcome('');
+                setCookCutWeight('');
+                setCookFuelSetup('');
+                setCookPhotoFile(null);
                 setCookCsvFile(null);
               } finally {
                 setSavingCookLog(false);
@@ -2228,6 +2259,59 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               onChange={(e) => setCookTemp(e.target.value)}
               style={{ width: '92px' }}
             />
+            <input
+              type="number"
+              step="1"
+              min="1"
+              className="input"
+              aria-label="Cook duration minutes"
+              placeholder="Time (m)"
+              value={cookDurationMin}
+              onChange={(e) => setCookDurationMin(e.target.value)}
+              style={{ width: '92px' }}
+            />
+            <select
+              className="input"
+              aria-label="Outcome"
+              value={cookOutcome}
+              onChange={(e) => setCookOutcome(e.target.value)}
+              style={{ minWidth: '130px', maxWidth: '165px' }}
+            >
+              <option value="">Outcome…</option>
+              {COOK_OUTCOMES.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
+            <input
+              className="input"
+              aria-label="Cut weight or thickness"
+              placeholder="Weight / thickness"
+              value={cookCutWeight}
+              onChange={(e) => setCookCutWeight(e.target.value)}
+              style={{ width: '145px' }}
+            />
+            <input
+              className="input"
+              aria-label="Fuel or smoke setup"
+              placeholder={isLiveFireCookSource(cookSource) ? 'Wood / fuel (e.g. Oak)' : 'Fuel / smoke'}
+              value={cookFuelSetup}
+              onChange={(e) => setCookFuelSetup(e.target.value)}
+              style={{ width: '150px' }}
+            />
+            <label
+              className="btn btn-secondary btn-sm"
+              style={{ cursor: 'pointer', fontSize: '0.78rem' }}
+              title="Attach a cook photo"
+            >
+              <span>{cookPhotoFile ? cookPhotoFile.name : 'Add Photo'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                aria-label="Cook photo"
+                style={{ display: 'none' }}
+                onChange={(e) => setCookPhotoFile(e.target.files?.[0] || null)}
+              />
+            </label>
             <label
               className="btn btn-secondary btn-sm"
               style={{ cursor: 'pointer', fontSize: '0.78rem' }}
@@ -2268,8 +2352,24 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                         {new Date(entry.made_at * 1000).toLocaleDateString()}
                       </span>
                       {entry.note && <span> — {entry.note}</span>}
-                      {(entry.cook_source || entry.cook_temp_c != null || entry.cook_duration_sec != null || entry.pull_temp_c != null || entry.peak_temp_c != null || entry.combustion_csv) && (
+                      {(entry.outcome || entry.cook_source || entry.cook_temp_c != null || entry.cut_weight || entry.fuel_setup || entry.cook_duration_sec != null || entry.pull_temp_c != null || entry.peak_temp_c != null || entry.combustion_csv) && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {entry.outcome && (() => {
+                            const ost = getOutcomeStyle(entry.outcome);
+                            return (
+                              <span
+                                className="badge"
+                                style={{
+                                  background: ost.bg,
+                                  border: `1px solid ${ost.border}`,
+                                  color: ost.color,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {entry.outcome}
+                              </span>
+                            );
+                          })()}
                           {(entry.cook_source || entry.cook_temp_c != null) && (() => {
                             const cookUnit: 'c' | 'f' =
                               typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c';
@@ -2291,8 +2391,21 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                               </span>
                             );
                           })()}
+                          {entry.cut_weight && <span className="badge">{entry.cut_weight}</span>}
+                          {entry.fuel_setup && (
+                            <span
+                              className="badge"
+                              style={{
+                                background: 'rgba(217, 119, 6, 0.12)',
+                                border: '1px solid rgba(217, 119, 6, 0.3)',
+                                color: '#f59e0b',
+                              }}
+                            >
+                              {entry.fuel_setup}
+                            </span>
+                          )}
                           {entry.cook_duration_sec != null && (
-                            <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
+                            <span className="badge">Cook {formatDurationCompact(entry.cook_duration_sec)}</span>
                           )}
                           {entry.pull_temp_c != null && entry.peak_temp_c != null ? (
                             <span className="badge">
@@ -2332,6 +2445,22 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                           )}
                         </div>
                       )}
+                      {entry.cook_photo && (() => {
+                        const photoSrc = resolveUploadUrl(entry.cook_photo);
+                        if (!photoSrc) return null;
+                        return (
+                          <div style={{ marginTop: '0.35rem' }}>
+                            <a href={photoSrc} target="_blank" rel="noopener noreferrer" aria-label="View cook photo">
+                              <img
+                                src={photoSrc}
+                                alt="Cook photo"
+                                loading="lazy"
+                                style={{ width: 56, height: 56, borderRadius: 8, objectFit: 'cover', border: '1px solid var(--border)' }}
+                              />
+                            </a>
+                          </div>
+                        );
+                      })()}
                     </div>
                     <button
                       type="button"

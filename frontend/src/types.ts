@@ -389,6 +389,10 @@ export interface CookLogEntry {
   carryover_c?: number | null;
   cook_source?: string | null;
   cook_temp_c?: number | null;
+  outcome?: string | null;
+  cut_weight?: string | null;
+  fuel_setup?: string | null;
+  cook_photo?: string | null;
 }
 
 export interface CookStatRecipe {
@@ -424,6 +428,10 @@ export interface RecentCookLogEntry {
   carryover_c?: number | null;
   cook_source?: string | null;
   cook_temp_c?: number | null;
+  outcome?: string | null;
+  cut_weight?: string | null;
+  fuel_setup?: string | null;
+  cook_photo?: string | null;
 }
 
 export interface UserPreferences {

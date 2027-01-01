@@ -503,4 +503,91 @@ test.describe('Combustion Data', () => {
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log/${encodeURIComponent(probeLogEntry.id)}`);
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
+
+  test('supports outcome, cut weight, manual cook time, fuel setup, and cook photo in cooking history', async ({ page }) => {
+    const uniqueTitle = `Cook Rich Meta ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['1.8 kg pork shoulder'],
+        markdown: '1. Smoke low and slow.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const createdRecipe = await createRes.json();
+    const recipeId = createdRecipe.id;
+
+    // 1x1 transparent PNG buffer
+    const pngBuffer = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+
+    await page.goto('/history');
+    await expect(page.locator('#cooking-history-page')).toBeVisible();
+    await page.getByRole('button', { name: 'Log Cook' }).click();
+    const quickForm = page.locator('#cooking-history-page form').first();
+    await quickForm.locator('select').first().selectOption(recipeId);
+    await quickForm.locator('select[aria-label="Cook source"]').selectOption('Charcoal BBQ');
+    await quickForm.locator('input[aria-label="Cook temperature"]').fill('220');
+    await quickForm.locator('input[aria-label="Cook duration minutes"]').fill('90');
+    await quickForm.locator('input[aria-label="Cut weight or thickness"]').fill('1.8 kg');
+    await quickForm.locator('input[aria-label="Fuel or smoke setup"]').fill('Oak + Hickory');
+    await quickForm.getByRole('button', { name: 'Best Yet' }).click();
+    await quickForm.locator('input[aria-label="Cook photo"]').setInputFiles({
+      name: 'cook-result.png',
+      mimeType: 'image/png',
+      buffer: pngBuffer,
+    });
+    await expect(quickForm.locator('img[alt="Cook preview"]')).toBeVisible();
+    await quickForm.locator('input[placeholder*="Optional note"]').fill('Smoke ring was great');
+    await quickForm.getByRole('button', { name: 'Save Cook' }).click();
+
+    const row = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(row).toContainText('Best Yet');
+    await expect(row).toContainText('Charcoal BBQ · 220°C');
+    await expect(row).toContainText('1.8 kg');
+    await expect(row).toContainText('Oak + Hickory');
+    await expect(row).toContainText('Cook 1h 30m');
+
+    // Open cook photo lightbox
+    await row.locator(`button[aria-label="View cook photo for ${uniqueTitle}"]`).click();
+    await expect(page.locator('#cook-photo-lightbox')).toBeVisible();
+    await page.locator('#cook-photo-lightbox button[aria-label="Close photo"]').click();
+    await expect(page.locator('#cook-photo-lightbox')).toHaveCount(0);
+
+    // Verify persistence across reload
+    await page.reload();
+    const reloadedRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(reloadedRow).toContainText('Best Yet');
+    await expect(reloadedRow).toContainText('1.8 kg');
+    await expect(reloadedRow).toContainText('Oak + Hickory');
+    await expect(reloadedRow).toContainText('Cook 1h 30m');
+
+    // Outcome filter
+    const outcomeSelect = page.locator('#cooking-history-page select[aria-label="Outcome filter"]');
+    await outcomeSelect.selectOption('Too Dry');
+    await expect(page.locator('#cooking-history-page li', { hasText: uniqueTitle })).toHaveCount(0);
+    await outcomeSelect.selectOption('Best Yet');
+    await expect(page.locator('#cooking-history-page li', { hasText: uniqueTitle })).toBeVisible();
+    await outcomeSelect.selectOption('');
+
+    // Edit all fields
+    await reloadedRow.getByRole('button', { name: 'Edit date / note' }).click();
+    const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
+    await editArea.locator('input[aria-label="Cook duration minutes"]').fill('75');
+    await editArea.locator('input[aria-label="Cut weight or thickness"]').fill('1.6 kg');
+    await editArea.locator('input[aria-label="Fuel or smoke setup"]').fill('Applewood');
+    await editArea.getByRole('button', { name: 'Spot On' }).click();
+    await editArea.getByRole('button', { name: 'Save' }).click();
+
+    await page.reload();
+    const editedRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(editedRow).toContainText('Spot On');
+    await expect(editedRow).toContainText('Cook 1h 15m');
+    await expect(editedRow).toContainText('1.6 kg');
+    await expect(editedRow).toContainText('Applewood');
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
 });

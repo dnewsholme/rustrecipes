@@ -4,6 +4,7 @@ import {
   Award,
   BarChart3,
   Calendar,
+  Camera,
   Clock,
   Download,
   ExternalLink,
@@ -13,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Scale,
   Thermometer,
   Trash2,
   UtensilsCrossed,
@@ -21,11 +23,16 @@ import {
 import type { Recipe, RecentCookLogEntry, UserCookStats } from '../types';
 import { api, resolveMediaUrl, resolveUploadUrl } from '../api';
 import {
+  COOK_OUTCOMES,
   COOK_SOURCE_GROUPS,
   formatCookTemp,
   formatCookTempForInput,
+  formatDurationCompact,
   getCookSourceStyle,
+  getOutcomeStyle,
+  isLiveFireCookSource,
   parseCookTempToC,
+  parseDurationMinutesToSec,
 } from '../utils/cookSources';
 import { showToast } from './Toast';
 
@@ -175,7 +182,9 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [timeRange, setTimeRange] = useState<'all' | '7d' | '30d' | '90d' | 'year'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'rating' | 'duration'>('newest');
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [outcomeFilter, setOutcomeFilter] = useState('');
   const [query, setQuery] = useState('');
+  const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; title: string } | null>(null);
 
   const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
@@ -192,6 +201,12 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [editPullTemp, setEditPullTemp] = useState('');
   const [editCookSource, setEditCookSource] = useState('');
   const [editCookTemp, setEditCookTemp] = useState('');
+  const [editDurationMin, setEditDurationMin] = useState('');
+  const [editOutcome, setEditOutcome] = useState('');
+  const [editCutWeight, setEditCutWeight] = useState('');
+  const [editFuelSetup, setEditFuelSetup] = useState('');
+  const [editCookPhoto, setEditCookPhoto] = useState<string | null>(null);
+  const [uploadingEditPhoto, setUploadingEditPhoto] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
@@ -203,8 +218,23 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [quickLogNote, setQuickLogNote] = useState('');
   const [quickLogCookSource, setQuickLogCookSource] = useState('');
   const [quickLogCookTemp, setQuickLogCookTemp] = useState('');
+  const [quickLogDurationMin, setQuickLogDurationMin] = useState('');
+  const [quickLogOutcome, setQuickLogOutcome] = useState('');
+  const [quickLogCutWeight, setQuickLogCutWeight] = useState('');
+  const [quickLogFuelSetup, setQuickLogFuelSetup] = useState('');
+  const [quickLogCookPhoto, setQuickLogCookPhoto] = useState<string | null>(null);
+  const [uploadingQuickPhoto, setUploadingQuickPhoto] = useState(false);
   const [savingQuickLog, setSavingQuickLog] = useState(false);
   const quickLogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!lightboxPhoto) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxPhoto(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxPhoto]);
 
   const toggleTempUnit = () => {
     setTempUnit((prev) => {
@@ -280,11 +310,15 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
         const hasTag = rec?.tags?.some((t) => t.toLowerCase() === activeTag.toLowerCase());
         if (!hasTag) return false;
       }
+      if (outcomeFilter && (h.outcome || '').toLowerCase() !== outcomeFilter.toLowerCase()) return false;
       if (!q) return true;
       return (
         h.recipe_title.toLowerCase().includes(q) ||
         (h.note || '').toLowerCase().includes(q) ||
         (h.cook_source || '').toLowerCase().includes(q) ||
+        (h.outcome || '').toLowerCase().includes(q) ||
+        (h.cut_weight || '').toLowerCase().includes(q) ||
+        (h.fuel_setup || '').toLowerCase().includes(q) ||
         (rec?.tags || []).some((t) => t.toLowerCase().includes(q))
       );
     });
@@ -297,7 +331,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
         default: return b.made_at - a.made_at;
       }
     });
-  }, [history, filterMode, timeRange, sortBy, activeTag, query, recipeMap]);
+  }, [history, filterMode, timeRange, sortBy, activeTag, outcomeFilter, query, recipeMap]);
 
   // Group into timeline sections when sorting chronologically
   const groupedHistory = useMemo(() => {
@@ -328,11 +362,21 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       showToast(parsedTemp.error, { kind: 'error' });
       return;
     }
+    const parsedDur = parseDurationMinutesToSec(quickLogDurationMin);
+    if (parsedDur.error) {
+      showToast(parsedDur.error, { kind: 'error' });
+      return;
+    }
     setSavingQuickLog(true);
     try {
       await api.addCookLog(quickLogRecipeId, quickLogRating, quickLogNote.trim(), {
         cook_source: quickLogCookSource.trim() || null,
         cook_temp_c: parsedTemp.value,
+        cook_duration_sec: parsedDur.value,
+        outcome: quickLogOutcome.trim() || null,
+        cut_weight: quickLogCutWeight.trim() || null,
+        fuel_setup: quickLogFuelSetup.trim() || null,
+        cook_photo: quickLogCookPhoto,
       });
       setShowQuickLog(false);
       setQuickLogRecipeId('');
@@ -340,6 +384,11 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       setQuickLogNote('');
       setQuickLogCookSource('');
       setQuickLogCookTemp('');
+      setQuickLogDurationMin('');
+      setQuickLogOutcome('');
+      setQuickLogCutWeight('');
+      setQuickLogFuelSetup('');
+      setQuickLogCookPhoto(null);
       showToast('Cook logged!');
       await loadData();
     } catch (err: any) {
@@ -360,7 +409,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   };
 
   const handleExportCsv = () => {
-    const header = ['Date', 'Recipe', 'Rating', 'Cook Source', `Cook Temp (${tempUnit.toUpperCase()})`, 'Note', 'Cook Min', 'Rest Min', `Pull (${tempUnit.toUpperCase()})`, `Peak (${tempUnit.toUpperCase()})`, `Carryover (${tempUnit.toUpperCase()})`];
+    const header = ['Date', 'Recipe', 'Rating', 'Outcome', 'Cook Source', `Cook Temp (${tempUnit.toUpperCase()})`, 'Cut Weight', 'Fuel / Smoke', 'Note', 'Cook Min', 'Rest Min', `Pull (${tempUnit.toUpperCase()})`, `Peak (${tempUnit.toUpperCase()})`, `Carryover (${tempUnit.toUpperCase()})`];
     const toUnit = (c: number | null | undefined) =>
       c == null || !Number.isFinite(c) ? '' : (tempUnit === 'f' ? (c * 9) / 5 + 32 : c).toFixed(1);
     const toDelta = (c: number | null | undefined) =>
@@ -369,8 +418,11 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       new Date(h.made_at * 1000).toISOString(),
       h.recipe_title,
       h.rating ?? '',
+      h.outcome || '',
       h.cook_source || '',
       toUnit(h.cook_temp_c),
+      h.cut_weight || '',
+      h.fuel_setup || '',
       h.note || '',
       h.cook_duration_sec != null ? Math.round(h.cook_duration_sec / 60) : '',
       h.rest_duration_sec != null ? Math.round(h.rest_duration_sec / 60) : '',
@@ -411,8 +463,18 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       showToast(parsedCookTemp.error, { kind: 'error' });
       return;
     }
+    const parsedDur = parseDurationMinutesToSec(editDurationMin);
+    if (parsedDur.error) {
+      showToast(parsedDur.error, { kind: 'error' });
+      return;
+    }
     const nextCookSource = editCookSource.trim() || null;
     const nextCookTempC = parsedCookTemp.value;
+    const nextCookDurationSec = parsedDur.value;
+    const nextOutcome = editOutcome.trim() || null;
+    const nextCutWeight = editCutWeight.trim() || null;
+    const nextFuelSetup = editFuelSetup.trim() || null;
+    const nextCookPhoto = editCookPhoto;
     const nextCarryoverC =
       nextPullTempC != null && entry.peak_temp_c != null
         ? Math.round(Math.max(0, entry.peak_temp_c - nextPullTempC) * 10) / 10
@@ -427,7 +489,15 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
         editNote.trim(),
         nextMadeAt !== entry.made_at ? nextMadeAt : undefined,
         nextPullTempC,
-        { cookSource: nextCookSource, cookTempC: nextCookTempC }
+        {
+          cookSource: nextCookSource,
+          cookTempC: nextCookTempC,
+          cookDurationSec: nextCookDurationSec,
+          outcome: nextOutcome,
+          cutWeight: nextCutWeight,
+          fuelSetup: nextFuelSetup,
+          cookPhoto: nextCookPhoto,
+        }
       );
       setHistory((prev) =>
         prev.map((x) =>
@@ -437,10 +507,15 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                 rating: editRating,
                 note: editNote.trim(),
                 made_at: nextMadeAt,
+                cook_duration_sec: nextCookDurationSec,
                 pull_temp_c: nextPullTempC,
                 carryover_c: nextCarryoverC,
                 cook_source: nextCookSource,
                 cook_temp_c: nextCookTempC,
+                outcome: nextOutcome,
+                cut_weight: nextCutWeight,
+                fuel_setup: nextFuelSetup,
+                cook_photo: nextCookPhoto,
               }
             : x
         )
@@ -484,6 +559,10 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
         carryover_c: entry.carryover_c ?? null,
         cook_source: entry.cook_source ?? null,
         cook_temp_c: entry.cook_temp_c ?? null,
+        outcome: entry.outcome ?? null,
+        cut_weight: entry.cut_weight ?? null,
+        fuel_setup: entry.fuel_setup ?? null,
+        cook_photo: entry.cook_photo ?? null,
       });
       await api.deleteCookLog(entry.recipe_id, entry.id).catch(() => {});
       setReassignTargets((prev) => {
@@ -666,6 +745,15 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       .sort((a, b) => b.count - a.count || a.source.localeCompare(b.source))
       .slice(0, 8);
 
+    const outcomeCountsMap = new Map<string, number>();
+    for (const h of history) {
+      const o = (h.outcome || '').trim();
+      if (o) outcomeCountsMap.set(o, (outcomeCountsMap.get(o) || 0) + 1);
+    }
+    const outcomeCounts = Array.from(outcomeCountsMap.entries())
+      .map(([outcome, count]) => ({ outcome, count }))
+      .sort((a, b) => b.count - a.count || a.outcome.localeCompare(b.outcome));
+
     return {
       streaks,
       cooksThisMonth,
@@ -682,6 +770,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       favTime,
       ratingCounts,
       cookSourceCounts,
+      outcomeCounts,
       avgPull: avg(pullTemps),
       avgPeak: avg(peakTemps),
       avgCarryover: avg(carryovers),
@@ -868,6 +957,106 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                 onChange={(e) => setQuickLogCookTemp(e.target.value)}
                 style={{ flex: '0 1 155px', minHeight: 36, fontSize: '0.84rem' }}
               />
+              <input
+                type="number"
+                step="1"
+                min="1"
+                className="input"
+                aria-label="Cook duration minutes"
+                placeholder="Cook time (min)"
+                value={quickLogDurationMin}
+                onChange={(e) => setQuickLogDurationMin(e.target.value)}
+                style={{ flex: '0 1 135px', minHeight: 36, fontSize: '0.84rem' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                type="text"
+                className="input"
+                aria-label="Cut weight or thickness"
+                placeholder="Cut weight / thickness (e.g. 1.8 kg, 3.5 cm)"
+                value={quickLogCutWeight}
+                onChange={(e) => setQuickLogCutWeight(e.target.value)}
+                style={{ flex: '1 1 200px', minHeight: 36, fontSize: '0.84rem' }}
+              />
+              <input
+                type="text"
+                className="input"
+                aria-label="Fuel or smoke setup"
+                placeholder={isLiveFireCookSource(quickLogCookSource) ? 'Wood / fuel (e.g. Oak + Hickory, lump charcoal)' : 'Wood / fuel / setup (optional)'}
+                value={quickLogFuelSetup}
+                onChange={(e) => setQuickLogFuelSetup(e.target.value)}
+                style={{ flex: '1 1 210px', minHeight: 36, fontSize: '0.84rem' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }} role="group" aria-label="Outcome tags">
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginRight: 2 }}>Outcome:</span>
+              {COOK_OUTCOMES.map((opt) => {
+                const active = quickLogOutcome === opt;
+                const st = getOutcomeStyle(opt);
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    className="badge"
+                    aria-pressed={active}
+                    onClick={() => setQuickLogOutcome((prev) => (prev === opt ? '' : opt))}
+                    style={{
+                      cursor: 'pointer',
+                      fontSize: '0.74rem',
+                      padding: '0.2rem 0.55rem',
+                      background: active ? st.bg : 'var(--bg-input)',
+                      border: `1px solid ${active ? st.border : 'var(--border)'}`,
+                      color: active ? st.color : 'var(--text-secondary)',
+                      fontWeight: active ? 700 : 500,
+                    }}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <label
+                className="btn btn-secondary btn-sm"
+                style={{ cursor: uploadingQuickPhoto ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              >
+                <Camera size={14} />
+                <span>{uploadingQuickPhoto ? 'Uploading…' : quickLogCookPhoto ? 'Replace Photo' : 'Add Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  aria-label="Cook photo"
+                  style={{ display: 'none' }}
+                  disabled={uploadingQuickPhoto}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setUploadingQuickPhoto(true);
+                    try {
+                      const uploaded = await api.uploadFile(file);
+                      setQuickLogCookPhoto(uploaded);
+                    } catch (err: any) {
+                      showToast(err?.message || 'Failed to upload cook photo', { kind: 'error' });
+                    } finally {
+                      setUploadingQuickPhoto(false);
+                    }
+                  }}
+                />
+              </label>
+              {quickLogCookPhoto && (() => {
+                const src = resolveUploadUrl(quickLogCookPhoto);
+                if (!src) return null;
+                return (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <img src={src} alt="Cook preview" style={{ width: 34, height: 34, borderRadius: 6, objectFit: 'cover', border: '1px solid var(--border)' }} />
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setQuickLogCookPhoto(null)} aria-label="Remove cook photo" style={{ padding: '0.15rem 0.3rem' }}>
+                      <X size={13} />
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <input
@@ -1032,6 +1221,18 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                 onChange={(e) => setQuery(e.target.value)}
                 style={{ flex: '2 1 200px', minHeight: 36, fontSize: '0.85rem', padding: '0.35rem 0.65rem' }}
               />
+              <select
+                className="input"
+                value={outcomeFilter}
+                onChange={(e) => setOutcomeFilter(e.target.value)}
+                aria-label="Outcome filter"
+                style={{ flex: '0 1 145px', minHeight: 36, fontSize: '0.82rem', padding: '0.3rem 0.55rem' }}
+              >
+                <option value="">All outcomes</option>
+                {COOK_OUTCOMES.map((o) => (
+                  <option key={o} value={o}>{o}</option>
+                ))}
+              </select>
               <select
                 className="input"
                 value={timeRange}
@@ -1276,6 +1477,105 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                         style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 74 }}
                                       />
                                     </label>
+                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                      <Clock size={12} />
+                                      <input
+                                        type="number"
+                                        step="1"
+                                        min="0"
+                                        className="input"
+                                        aria-label="Cook duration minutes"
+                                        placeholder="Min"
+                                        value={editDurationMin}
+                                        onChange={(e) => setEditDurationMin(e.target.value)}
+                                        style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 68 }}
+                                      />
+                                    </label>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                    <input
+                                      type="text"
+                                      className="input"
+                                      aria-label="Cut weight or thickness"
+                                      placeholder="Cut weight / thickness…"
+                                      value={editCutWeight}
+                                      onChange={(e) => setEditCutWeight(e.target.value)}
+                                      style={{ fontSize: '0.78rem', padding: '0.25rem 0.5rem', minHeight: 30, flex: '1 1 160px' }}
+                                    />
+                                    <input
+                                      type="text"
+                                      className="input"
+                                      aria-label="Fuel or smoke setup"
+                                      placeholder="Wood / fuel / smoke…"
+                                      value={editFuelSetup}
+                                      onChange={(e) => setEditFuelSetup(e.target.value)}
+                                      style={{ fontSize: '0.78rem', padding: '0.25rem 0.5rem', minHeight: 30, flex: '1 1 170px' }}
+                                    />
+                                  </div>
+                                  <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap', alignItems: 'center' }} role="group" aria-label="Edit outcome">
+                                    {COOK_OUTCOMES.map((opt) => {
+                                      const active = editOutcome === opt;
+                                      const st = getOutcomeStyle(opt);
+                                      return (
+                                        <button
+                                          key={opt}
+                                          type="button"
+                                          className="badge"
+                                          aria-pressed={active}
+                                          onClick={() => setEditOutcome((prev) => (prev === opt ? '' : opt))}
+                                          style={{
+                                            cursor: 'pointer',
+                                            fontSize: '0.7rem',
+                                            padding: '0.14rem 0.45rem',
+                                            background: active ? st.bg : 'var(--bg-input)',
+                                            border: `1px solid ${active ? st.border : 'var(--border)'}`,
+                                            color: active ? st.color : 'var(--text-secondary)',
+                                            fontWeight: active ? 700 : 500,
+                                          }}
+                                        >
+                                          {opt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                    <label className="btn btn-secondary btn-sm" style={{ cursor: uploadingEditPhoto ? 'wait' : 'pointer', fontSize: '0.74rem', padding: '0.18rem 0.5rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                      <Camera size={12} />
+                                      <span>{uploadingEditPhoto ? 'Uploading…' : editCookPhoto ? 'Replace Photo' : 'Add Photo'}</span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        aria-label="Edit cook photo"
+                                        style={{ display: 'none' }}
+                                        disabled={uploadingEditPhoto}
+                                        onChange={async (e) => {
+                                          const file = e.target.files?.[0];
+                                          e.target.value = '';
+                                          if (!file) return;
+                                          setUploadingEditPhoto(true);
+                                          try {
+                                            const uploaded = await api.uploadFile(file);
+                                            setEditCookPhoto(uploaded);
+                                          } catch (err: any) {
+                                            showToast(err?.message || 'Failed to upload cook photo', { kind: 'error' });
+                                          } finally {
+                                            setUploadingEditPhoto(false);
+                                          }
+                                        }}
+                                      />
+                                    </label>
+                                    {editCookPhoto && (() => {
+                                      const src = resolveUploadUrl(editCookPhoto);
+                                      if (!src) return null;
+                                      return (
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                          <img src={src} alt="Cook photo preview" style={{ width: 28, height: 28, borderRadius: 5, objectFit: 'cover', border: '1px solid var(--border)' }} />
+                                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditCookPhoto(null)} aria-label="Remove cook photo" style={{ padding: '0.1rem 0.25rem', fontSize: '0.72rem' }}>
+                                            Remove
+                                          </button>
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                   <input
                                     type="text"
@@ -1315,6 +1615,15 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                       setEditDate(dayKey(entry.made_at));
                                       setEditCookSource(entry.cook_source || '');
                                       setEditCookTemp(formatCookTempForInput(entry.cook_temp_c, tempUnit));
+                                      setEditDurationMin(
+                                        entry.cook_duration_sec != null && entry.cook_duration_sec > 0
+                                          ? String(Math.round(entry.cook_duration_sec / 60))
+                                          : ''
+                                      );
+                                      setEditOutcome(entry.outcome || '');
+                                      setEditCutWeight(entry.cut_weight || '');
+                                      setEditFuelSetup(entry.fuel_setup || '');
+                                      setEditCookPhoto(entry.cook_photo || null);
                                       setEditPullTemp(
                                         entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
                                           ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
@@ -1328,12 +1637,35 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                               )}
 
                               {/* Structured Cook Details Strip */}
-                              {(entry.cook_source ||
+                              {(entry.outcome ||
+                                entry.cook_source ||
                                 entry.cook_temp_c != null ||
+                                entry.cut_weight ||
+                                entry.fuel_setup ||
                                 (entry.cook_duration_sec != null && entry.cook_duration_sec > 0) ||
                                 (entry.rest_duration_sec != null && entry.rest_duration_sec > 0) ||
                                 entry.pull_temp_c != null) && (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.45rem', fontSize: '0.74rem', fontVariantNumeric: 'tabular-nums' }}>
+                                  {entry.outcome && (() => {
+                                    const ost = getOutcomeStyle(entry.outcome);
+                                    return (
+                                      <span
+                                        className="badge"
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 4,
+                                          background: ost.bg,
+                                          border: `1px solid ${ost.border}`,
+                                          color: ost.color,
+                                          fontWeight: 700,
+                                          padding: '0.18rem 0.5rem',
+                                        }}
+                                      >
+                                        {entry.outcome}
+                                      </span>
+                                    );
+                                  })()}
                                   {(entry.cook_source || entry.cook_temp_c != null) && (() => {
                                     const st = getCookSourceStyle(entry.cook_source);
                                     const tempLabel = formatCookTemp(entry.cook_temp_c, tempUnit);
@@ -1394,18 +1726,101 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                       Pull {fmtTemp(entry.pull_temp_c)}
                                     </span>
                                   ) : null}
+                                  {entry.cut_weight && (
+                                    <span
+                                      className="badge"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        background: 'rgba(148, 163, 184, 0.12)',
+                                        border: '1px solid rgba(148, 163, 184, 0.28)',
+                                        color: 'var(--text-primary)',
+                                        padding: '0.18rem 0.5rem',
+                                      }}
+                                    >
+                                      <Scale size={11} />
+                                      {entry.cut_weight}
+                                    </span>
+                                  )}
+                                  {entry.fuel_setup && (
+                                    <span
+                                      className="badge"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        background: 'rgba(217, 119, 6, 0.12)',
+                                        border: '1px solid rgba(217, 119, 6, 0.3)',
+                                        color: '#f59e0b',
+                                        padding: '0.18rem 0.5rem',
+                                      }}
+                                    >
+                                      <Flame size={11} />
+                                      {entry.fuel_setup}
+                                    </span>
+                                  )}
                                   {entry.cook_duration_sec != null && entry.cook_duration_sec > 0 && (
                                     <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0.18rem 0.45rem' }}>
-                                      <Clock size={11} /> Cook {Math.round(entry.cook_duration_sec / 60)}m
+                                      <Clock size={11} /> Cook {formatDurationCompact(entry.cook_duration_sec)}
                                     </span>
                                   )}
                                   {entry.rest_duration_sec != null && entry.rest_duration_sec > 0 && (
                                     <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0.18rem 0.45rem' }}>
-                                      Rest {Math.round(entry.rest_duration_sec / 60)}m
+                                      Rest {formatDurationCompact(entry.rest_duration_sec)}
                                     </span>
                                   )}
                                 </div>
                               )}
+                              {entry.cook_photo && (() => {
+                                const photoSrc = resolveUploadUrl(entry.cook_photo);
+                                if (!photoSrc) return null;
+                                return (
+                                  <div style={{ marginTop: '0.45rem' }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxPhoto({ url: photoSrc, title: entry.recipe_title })}
+                                      aria-label={`View cook photo for ${entry.recipe_title}`}
+                                      style={{
+                                        padding: 0,
+                                        border: '1px solid var(--border)',
+                                        borderRadius: 10,
+                                        overflow: 'hidden',
+                                        cursor: 'pointer',
+                                        background: 'var(--bg-secondary)',
+                                        display: 'inline-flex',
+                                        position: 'relative',
+                                        width: 64,
+                                        height: 64,
+                                      }}
+                                    >
+                                      <img
+                                        src={photoSrc}
+                                        alt={`${entry.recipe_title} cook photo`}
+                                        loading="lazy"
+                                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                      />
+                                      <span
+                                        style={{
+                                          position: 'absolute',
+                                          right: 3,
+                                          bottom: 3,
+                                          width: 18,
+                                          height: 18,
+                                          borderRadius: 999,
+                                          background: 'rgba(0, 0, 0, 0.6)',
+                                          color: '#fff',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center',
+                                        }}
+                                      >
+                                        <Camera size={10} />
+                                      </span>
+                                    </button>
+                                  </div>
+                                );
+                              })()}
 
                               {/* Nutrition & Tag Pills */}
                               {((recipe?.nutrition?.calories != null && recipe.nutrition.calories > 0) || (recipe?.tags && recipe.tags.length > 0)) && (
@@ -1992,6 +2407,31 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
             </div>
           )}
 
+          {/* Cook Outcomes Breakdown */}
+          {insights.outcomeCounts.length > 0 && (
+            <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.6rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Award size={16} style={{ color: '#f59e0b' }} /> Cook Outcomes Breakdown
+              </h3>
+              <div style={{ display: 'grid', gap: '0.45rem' }}>
+                {insights.outcomeCounts.map(({ outcome, count }) => {
+                  const maxCount = insights.outcomeCounts[0].count;
+                  const pct = Math.max(8, Math.round((count / maxCount) * 100));
+                  const ost = getOutcomeStyle(outcome);
+                  return (
+                    <div key={outcome} style={{ display: 'grid', gridTemplateColumns: 'minmax(120px, 160px) 1fr auto', alignItems: 'center', gap: '0.6rem', fontSize: '0.82rem' }}>
+                      <span style={{ fontWeight: 600, color: ost.color }}>{outcome}</span>
+                      <div style={{ height: 10, borderRadius: 999, background: 'var(--bg-input)', overflow: 'hidden' }}>
+                        <div style={{ width: `${pct}%`, height: '100%', borderRadius: 999, background: ost.color }} />
+                      </div>
+                      <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--text-secondary)', minWidth: 28, textAlign: 'right' }}>{count}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Top Cooked Tags (clickable filters) */}
           {cookStats && cookStats.top_tags.length > 0 && (
             <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.6rem' }}>
@@ -2024,6 +2464,55 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Cook Photo Lightbox Modal */}
+      {lightboxPhoto && (
+        <div
+          id="cook-photo-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Cook photo for ${lightboxPhoto.title}`}
+          onClick={() => setLightboxPhoto(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 2000,
+            background: 'rgba(0, 0, 0, 0.82)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1.25rem',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'relative',
+              maxWidth: 'min(92vw, 900px)',
+              maxHeight: '90vh',
+              display: 'grid',
+              gap: '0.5rem',
+              justifyItems: 'center',
+            }}
+          >
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setLightboxPhoto(null)}
+              aria-label="Close photo"
+              style={{ position: 'absolute', top: 8, right: 8, zIndex: 2 }}
+            >
+              <X size={16} />
+            </button>
+            <img
+              src={lightboxPhoto.url}
+              alt={`${lightboxPhoto.title} cook photo`}
+              style={{ maxWidth: '100%', maxHeight: '82vh', borderRadius: 12, objectFit: 'contain', boxShadow: '0 20px 60px rgba(0,0,0,0.6)' }}
+            />
+            <span style={{ color: '#e2e8f0', fontSize: '0.88rem', fontWeight: 600 }}>{lightboxPhoto.title}</span>
+          </div>
         </div>
       )}
     </div>

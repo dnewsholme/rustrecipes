@@ -115,3 +115,91 @@ export function formatCookTempForInput(tempC: number | null | undefined, unit: '
   const rounded = Math.round(val * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
+
+export const COOK_OUTCOMES = [
+  'Best Yet',
+  'Spot On',
+  'Slightly Under',
+  'Slightly Over',
+  'Too Dry',
+  'Needs Tweaking',
+] as const;
+
+export function getOutcomeStyle(outcome?: string | null): CookSourceBadgeStyle {
+  const s = (outcome || '').toLowerCase();
+  if (s === 'best yet') {
+    return {
+      bg: 'rgba(245, 158, 11, 0.16)',
+      border: 'rgba(245, 158, 11, 0.42)',
+      color: '#f59e0b',
+    };
+  }
+  if (s === 'spot on') {
+    return {
+      bg: 'rgba(16, 185, 129, 0.14)',
+      border: 'rgba(16, 185, 129, 0.38)',
+      color: '#10b981',
+    };
+  }
+  if (s === 'slightly under') {
+    return {
+      bg: 'rgba(59, 130, 246, 0.14)',
+      border: 'rgba(59, 130, 246, 0.38)',
+      color: '#60a5fa',
+    };
+  }
+  if (s === 'slightly over') {
+    return {
+      bg: 'rgba(249, 115, 22, 0.14)',
+      border: 'rgba(249, 115, 22, 0.38)',
+      color: '#f97316',
+    };
+  }
+  if (s === 'too dry') {
+    return {
+      bg: 'rgba(239, 68, 68, 0.14)',
+      border: 'rgba(239, 68, 68, 0.38)',
+      color: '#ef4444',
+    };
+  }
+  if (s === 'needs tweaking') {
+    return {
+      bg: 'rgba(168, 85, 247, 0.14)',
+      border: 'rgba(168, 85, 247, 0.38)',
+      color: '#c084fc',
+    };
+  }
+  return {
+    bg: 'rgba(148, 163, 184, 0.14)',
+    border: 'rgba(148, 163, 184, 0.3)',
+    color: 'var(--text-secondary)',
+  };
+}
+
+export function isLiveFireCookSource(source?: string | null): boolean {
+  return /bbq|smoker|kamado|pellet|charcoal|pizza|grill|broiler/i.test(source || '');
+}
+
+export function formatDurationCompact(sec?: number | null): string {
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '';
+  const totalMin = Math.round(sec / 60);
+  if (totalMin < 1) return '<1m';
+  if (totalMin < 60) return `${totalMin}m`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+export function parseDurationMinutesToSec(raw: string): { value: number | null; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: null };
+  const parsed = Number.parseFloat(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return { value: null, error: 'Enter a valid cook duration in minutes.' };
+  }
+  if (parsed <= 0) return { value: null };
+  if (parsed > 10080) {
+    return { value: null, error: 'Cook duration must be 10,080 minutes (7 days) or less.' };
+  }
+  return { value: Math.round(parsed * 60) };
+}

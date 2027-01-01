@@ -429,6 +429,26 @@ pub(crate) fn is_safe_upload_csv_path(raw: &str) -> bool {
         && rest.to_ascii_lowercase().ends_with(".csv")
 }
 
+pub(crate) fn is_safe_upload_image_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let path = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    let Some(rest) = path.strip_prefix("uploads/") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains('/') || rest.contains('\\') || rest.contains("..") {
+        return false;
+    }
+    let lower = rest.to_ascii_lowercase();
+    lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".gif")
+}
+
 /// Optional authentication: `None` for anonymous callers.
 pub(crate) struct MaybeUser(pub Option<CurrentUser>);
 
@@ -4105,6 +4125,14 @@ struct AddCookLogRequest {
     cook_source: Option<String>,
     #[serde(default)]
     cook_temp_c: Option<f64>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    cut_weight: Option<String>,
+    #[serde(default)]
+    fuel_setup: Option<String>,
+    #[serde(default)]
+    cook_photo: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4324,10 +4352,39 @@ async fn add_cook_log_api(
     {
         return Err(bad_request("'cook_temp_c' must be between 0 and 600 °C"));
     }
+    if let Some(d) = payload.cook_duration_sec
+        && !(0..=604_800).contains(&d)
+    {
+        return Err(bad_request(
+            "'cook_duration_sec' must be between 0 and 604800 seconds",
+        ));
+    }
     if let Some(ref s) = payload.cook_source
         && s.trim().chars().count() > 64
     {
         return Err(bad_request("'cook_source' must be 64 characters or fewer"));
+    }
+    if let Some(ref s) = payload.outcome
+        && s.trim().chars().count() > 40
+    {
+        return Err(bad_request("'outcome' must be 40 characters or fewer"));
+    }
+    if let Some(ref s) = payload.cut_weight
+        && s.trim().chars().count() > 48
+    {
+        return Err(bad_request("'cut_weight' must be 48 characters or fewer"));
+    }
+    if let Some(ref s) = payload.fuel_setup
+        && s.trim().chars().count() > 80
+    {
+        return Err(bad_request("'fuel_setup' must be 80 characters or fewer"));
+    }
+    if let Some(ref photo_path) = payload.cook_photo
+        && !is_safe_upload_image_path(photo_path)
+    {
+        return Err(bad_request(
+            "'cook_photo' must be a valid same-origin /uploads/*.{jpg,jpeg,png,webp,gif} path",
+        ));
     }
     let uid = user.id.clone();
     let note = payload.note.unwrap_or_default();
@@ -4341,6 +4398,10 @@ async fn add_cook_log_api(
         carryover_c: payload.carryover_c,
         cook_source: payload.cook_source,
         cook_temp_c: payload.cook_temp_c,
+        outcome: payload.outcome,
+        cut_weight: payload.cut_weight,
+        fuel_setup: payload.fuel_setup,
+        cook_photo: payload.cook_photo,
     };
     let entry = blocking(move || storage::add_cook_log_with_meta(&id, &uid, rating, &note, &meta))
         .await?
@@ -4362,11 +4423,21 @@ struct UpdateCookLogRequest {
     note: Option<String>,
     made_at: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
+    cook_duration_sec: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pull_temp_c: Option<Option<f64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     cook_source: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     cook_temp_c: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    outcome: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cut_weight: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    fuel_setup: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cook_photo: Option<Option<String>>,
 }
 
 async fn update_cook_log_api(
@@ -4378,6 +4449,13 @@ async fn update_cook_log_api(
         && ts <= 0
     {
         return Err(bad_request("'made_at' must be a positive unix timestamp"));
+    }
+    if let Some(Some(d)) = payload.cook_duration_sec
+        && !(0..=604_800).contains(&d)
+    {
+        return Err(bad_request(
+            "'cook_duration_sec' must be between 0 and 604800 seconds",
+        ));
     }
     if let Some(Some(t)) = payload.pull_temp_c
         && (!t.is_finite() || !(0.0..=300.0).contains(&t))
@@ -4394,14 +4472,41 @@ async fn update_cook_log_api(
     {
         return Err(bad_request("'cook_source' must be 64 characters or fewer"));
     }
+    if let Some(Some(ref s)) = payload.outcome
+        && s.trim().chars().count() > 40
+    {
+        return Err(bad_request("'outcome' must be 40 characters or fewer"));
+    }
+    if let Some(Some(ref s)) = payload.cut_weight
+        && s.trim().chars().count() > 48
+    {
+        return Err(bad_request("'cut_weight' must be 48 characters or fewer"));
+    }
+    if let Some(Some(ref s)) = payload.fuel_setup
+        && s.trim().chars().count() > 80
+    {
+        return Err(bad_request("'fuel_setup' must be 80 characters or fewer"));
+    }
+    if let Some(Some(ref photo_path)) = payload.cook_photo
+        && !is_safe_upload_image_path(photo_path)
+    {
+        return Err(bad_request(
+            "'cook_photo' must be a valid same-origin /uploads/*.{jpg,jpeg,png,webp,gif} path",
+        ));
+    }
     let uid = user.id.clone();
     let patch = storage::CookLogUpdate {
         rating: payload.rating,
         note: payload.note.unwrap_or_default(),
         made_at: payload.made_at,
+        cook_duration_sec: payload.cook_duration_sec,
         pull_temp_c: payload.pull_temp_c,
         cook_source: payload.cook_source,
         cook_temp_c: payload.cook_temp_c,
+        outcome: payload.outcome,
+        cut_weight: payload.cut_weight,
+        fuel_setup: payload.fuel_setup,
+        cook_photo: payload.cook_photo,
     };
     let updated = blocking(move || storage::update_cook_log(&log_id, &uid, &patch))
         .await?
@@ -7730,6 +7835,7 @@ mod tests {
                 carryover_c: Some(5.5),
                 cook_source: Some("Air Fryer".to_string()),
                 cook_temp_c: Some(190.0),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -7766,7 +7872,12 @@ mod tests {
                             "note": "fixed pull",
                             "pull_temp_c": 51.0,
                             "cook_source": "Convection Oven",
-                            "cook_temp_c": 200.0
+                            "cook_temp_c": 200.0,
+                            "cook_duration_sec": 4500,
+                            "outcome": "Best Yet",
+                            "cut_weight": "1.8 kg",
+                            "fuel_setup": "Oak + Hickory",
+                            "cook_photo": "/uploads/test-cook.png"
                         })
                         .to_string(),
                     ))
@@ -7783,6 +7894,61 @@ mod tests {
         assert_eq!(after_set.carryover_c, Some(14.4));
         assert_eq!(after_set.cook_source.as_deref(), Some("Convection Oven"));
         assert_eq!(after_set.cook_temp_c, Some(200.0));
+        assert_eq!(after_set.cook_duration_sec, Some(4500));
+        assert_eq!(after_set.outcome.as_deref(), Some("Best Yet"));
+        assert_eq!(after_set.cut_weight.as_deref(), Some("1.8 kg"));
+        assert_eq!(after_set.fuel_setup.as_deref(), Some("Oak + Hickory"));
+        assert_eq!(
+            after_set.cook_photo.as_deref(),
+            Some("/uploads/test-cook.png")
+        );
+
+        // Reject unsafe SVG cook_photo and path traversal
+        for bad_photo in [
+            "/uploads/xss.svg",
+            "/uploads/../secret.png",
+            "https://evil.example/a.png",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                        .header("Cookie", &cookie)
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "rating": 5, "note": "bad photo", "cook_photo": bad_photo })
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {bad_photo}"
+            );
+        }
+
+        let bad_dur = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 5, "note": "too long", "cook_duration_sec": 999999 })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_dur.status(), StatusCode::BAD_REQUEST);
 
         let bad_cook_temp = app
             .clone()
