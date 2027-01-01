@@ -37,6 +37,7 @@ export interface NativeBleBridgeApi {
   stopScan(): void;
   connect(deviceAddress: string): void;
   reconnect?(): boolean;
+  setTargetProbeSerial?(serial: string): void;
   isGattConnected?(): boolean;
   disconnect(): void;
   read(serviceUuid: string, charUuid: string): boolean;
@@ -100,9 +101,18 @@ export type NativeBleEvent =
       rssi: number;
       manufacturerData?: Record<string, string>;
     }
-  | { type: 'connected'; deviceId: string }
+  | { type: 'connected'; deviceId: string; name?: string | null }
   | { type: 'disconnected'; deviceId: string; status: number; willReconnect?: boolean; attempt?: number }
-  | { type: 'reconnecting'; deviceId: string; attempt: number; delayMs: number; autoConnect?: boolean }
+  | {
+      type: 'reconnecting';
+      deviceId: string;
+      name?: string | null;
+      rssi?: number;
+      roamed?: boolean;
+      attempt: number;
+      delayMs: number;
+      autoConnect?: boolean;
+    }
   | { type: 'servicesDiscovered'; status: number; services: Array<{ uuid: string; characteristics: string[] }> }
   | { type: 'read' | 'notification'; serviceUuid: string; charUuid: string; status: number; value: string }
   | { type: 'write' | 'descriptorWrite'; serviceUuid: string; charUuid: string; status: number }
@@ -881,11 +891,25 @@ export interface CombustionScanCandidate {
  * comparable because they offer better range, battery, and 4-slot concurrency.
  */
 export function pickBestCombustionCandidate(
-  candidates: CombustionScanCandidate[]
+  candidates: CombustionScanCandidate[],
+  targetProbeSerial?: string | null
 ): CombustionScanCandidate | null {
   if (candidates.length === 0) return null;
-  const withProbeData = candidates.filter((c) => c.hasProbeData);
-  const pool = withProbeData.length > 0 ? withProbeData : candidates;
+  const target = targetProbeSerial?.trim().toUpperCase() || null;
+  let serialPool = candidates;
+  if (target) {
+    const matching = candidates.filter((c) => c.probeSerial?.toUpperCase() === target);
+    if (matching.length > 0) {
+      serialPool = matching;
+    } else {
+      const compatible = candidates.filter(
+        (c) => !c.probeSerial || c.probeSerial.toUpperCase() === target
+      );
+      if (compatible.length > 0) serialPool = compatible;
+    }
+  }
+  const withProbeData = serialPool.filter((c) => c.hasProbeData);
+  const pool = withProbeData.length > 0 ? withProbeData : serialPool;
   let best = pool[0];
   let bestScore = best.rssi + (best.isMeatNetNode && best.hasProbeData ? 3 : 0);
   for (let i = 1; i < pool.length; i++) {
@@ -939,26 +963,60 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
   let deviceName = 'Combustion Probe';
   let connecting = false;
   let isGattReady = false;
-  let hasSubscribedOnce = false;
+  let subscribedAddress: string | null = null;
+  let subscribedKind: 'probe' | 'meatnet' | null = null;
+  let roamingRescan = false;
+  let roamingFallbackAddress: string | null = null;
   let lastSampleAt = 0;
   let connectionKind: 'probe' | 'meatnet' = 'probe';
   let activeProbeSerial: string | null = null;
   const candidates = new Map<string, CombustionScanCandidate>();
   let scanWindowTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const setActiveProbeSerial = (serial: string) => {
+    activeProbeSerial = serial;
+    try {
+      bridge.setTargetProbeSerial?.(serial);
+    } catch {
+      // Older APK without setTargetProbeSerial
+    }
+    opts.onProbeSerial?.(serial);
+  };
+
+  const startBestSignalRescan = (fallbackAddr: string) => {
+    if (scanWindowTimer != null) {
+      clearTimeout(scanWindowTimer);
+      scanWindowTimer = null;
+    }
+    candidates.clear();
+    roamingRescan = true;
+    roamingFallbackAddress = fallbackAddr;
+    connecting = false;
+    isGattReady = false;
+    opts.onStatus('Scanning for strongest Combustion / MeatNet device…');
+    try {
+      bridge.startScan(undefined);
+    } catch {
+      roamingRescan = false;
+      bridge.connect(fallbackAddr);
+      return;
+    }
+    scanWindowTimer = setTimeout(pickAndConnectBestCandidate, scanWindowMs);
+  };
+
   const triggerReconnect = () => {
     if (!connectedAddress) return;
     isGattReady = false;
     lastSampleAt = Date.now();
     opts.onReconnecting?.({ attempt: 1 });
-    opts.onStatus(`Signal stalled — reconnecting to ${deviceName}…`);
+    opts.onStatus(`Signal stalled — scanning for strongest device…`);
     try {
       if (bridge.reconnect) {
         if (!bridge.reconnect()) {
-          bridge.connect(connectedAddress);
+          startBestSignalRescan(connectedAddress);
         }
       } else {
-        bridge.connect(connectedAddress);
+        startBestSignalRescan(connectedAddress);
       }
     } catch {
       // Next watchdog tick will retry
@@ -1012,14 +1070,31 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
 
   const pickAndConnectBestCandidate = () => {
     scanWindowTimer = null;
-    if (stopped || connecting || connectedAddress) return;
-    const best = pickBestCombustionCandidate(Array.from(candidates.values()));
-    if (!best) return;
+    if (stopped || connecting) return;
+    if (!roamingRescan && connectedAddress) return;
+    const wasRoaming = roamingRescan;
+    const fallbackAddr = roamingFallbackAddress;
+    roamingRescan = false;
+    roamingFallbackAddress = null;
+    const best = pickBestCombustionCandidate(
+      Array.from(candidates.values()),
+      activeProbeSerial
+    );
+    if (!best) {
+      if (wasRoaming && fallbackAddr) {
+        connecting = true;
+        connectedAddress = fallbackAddr;
+        bridge.stopScan();
+        opts.onStatus(`Reconnecting to ${deviceName}…`);
+        bridge.connect(fallbackAddr);
+      }
+      return;
+    }
     connecting = true;
+    const roamed = Boolean(wasRoaming && fallbackAddr && best.deviceId !== fallbackAddr);
     connectedAddress = best.deviceId;
     if (best.probeSerial) {
-      activeProbeSerial = best.probeSerial;
-      opts.onProbeSerial?.(best.probeSerial);
+      setActiveProbeSerial(best.probeSerial);
     }
     deviceName =
       best.name && best.name !== best.deviceLabel
@@ -1028,10 +1103,14 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     opts.onDiag?.(
       'info',
       'native-pick-best',
-      `selected ${deviceName} (${best.rssi} dBm) from ${candidates.size} device(s)`
+      `selected ${deviceName} (${best.rssi} dBm, roamed=${roamed}) from ${candidates.size} device(s)`
     );
     bridge.stopScan();
-    opts.onStatus(`Connecting natively to ${deviceName} (${best.rssi} dBm)…`);
+    opts.onStatus(
+      roamed
+        ? `Switching to stronger ${deviceName} (${best.rssi} dBm)…`
+        : `Connecting natively to ${deviceName} (${best.rssi} dBm)…`
+    );
     bridge.connect(best.deviceId);
   };
 
@@ -1048,8 +1127,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       const info = identifyCombustionDevice(view);
       if (info.type === 'probe' || info.type === 'repeater') {
         if (info.serial) {
-          activeProbeSerial = info.serial;
-          opts.onProbeSerial?.(info.serial);
+          setActiveProbeSerial(info.serial);
         }
         const decoded = decodeCombustionStatusPayload(view, ev.name || deviceName, true);
         if (decoded) {
@@ -1064,7 +1142,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
           opts.onSample(decoded, ev.rssi);
         }
       }
-      if (!opts.passiveOnly && !connecting && !connectedAddress) {
+      if (!opts.passiveOnly && ((!connecting && !connectedAddress) || roamingRescan)) {
         const existing = candidates.get(ev.deviceId);
         const isDirect = info.type === 'probe';
         const isNode =
@@ -1103,6 +1181,12 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       return;
     }
     if (ev.type === 'connected') {
+      if (ev.deviceId) {
+        connectedAddress = ev.deviceId;
+      }
+      if (ev.name) {
+        deviceName = ev.name;
+      }
       opts.onStatus(`Discovering Combustion service on ${deviceName}…`);
       return;
     }
@@ -1119,7 +1203,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
       isGattReady = true;
       lastSampleAt = Date.now();
       let okNotify = true;
-      if (!hasSubscribedOnce) {
+      if (subscribedAddress !== connectedAddress || subscribedKind !== connectionKind) {
         if (connectionKind === 'probe') {
           okNotify = bridge.startNotifications(
             COMBUSTION_SERVICE_UUID,
@@ -1134,7 +1218,8 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
         if (connectionKind === 'meatnet') {
           okNotify = okUart;
         }
-        hasSubscribedOnce = true;
+        subscribedAddress = connectedAddress;
+        subscribedKind = connectionKind;
       }
       if (connectionKind === 'probe') {
         bridge.read(COMBUSTION_SERVICE_UUID, COMBUSTION_PROBE_STATUS_CHAR_UUID);
@@ -1169,8 +1254,7 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
             if (msg.kind === 'request' && msg.msgType === 0x45) {
               const decoded = decodeMeatNetProbeStatusPayload(msg.payload);
               if (decoded) {
-                activeProbeSerial = decoded.serial;
-                opts.onProbeSerial?.(decoded.serial);
+                setActiveProbeSerial(decoded.serial);
                 lastSampleAt = Date.now();
                 opts.onSample(decoded.sample);
               }
@@ -1190,21 +1274,32 @@ export function connectNativeBleProbe(opts: ConnectNativeBleOptions): () => void
     }
     if (ev.type === 'reconnecting') {
       isGattReady = false;
+      if (ev.deviceId) {
+        connectedAddress = ev.deviceId;
+      }
+      if (ev.name) {
+        deviceName = ev.name;
+      }
       opts.onReconnecting?.({ attempt: ev.attempt, delayMs: ev.delayMs, autoConnect: ev.autoConnect });
       const modeLabel = ev.autoConnect ? 'waiting in range' : `attempt ${ev.attempt}`;
-      opts.onStatus(`Signal lost — reconnecting to ${deviceName} (${modeLabel})…`);
+      opts.onStatus(
+        ev.roamed
+          ? `Switching to stronger ${deviceName}${ev.rssi != null ? ` (${ev.rssi} dBm)` : ''}…`
+          : `Signal lost — scanning for strongest device (${modeLabel})…`
+      );
       return;
     }
     if (ev.type === 'disconnected') {
       isGattReady = false;
       if (ev.willReconnect) {
         opts.onReconnecting?.({ attempt: ev.attempt ?? 1 });
-        opts.onStatus(`Signal lost — reconnecting to ${deviceName}…`);
+        opts.onStatus('Signal lost — scanning for strongest device…');
         return;
       }
       connectedAddress = null;
       connecting = false;
-      hasSubscribedOnce = false;
+      subscribedAddress = null;
+      subscribedKind = null;
       opts.onDisconnected();
       return;
     }

@@ -1416,4 +1416,360 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
     await page.waitForFunction(() => (window as any).__muteCookAlarmCalls >= 1, { timeout: 10000 });
     await expect(page.getByText('Alarm dismissed from Display')).toBeVisible({ timeout: 10000 });
   });
+
+  test('native Android BLE roams to strongest device on reconnect (MeatNet Booster -> direct Probe) and re-subscribes', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__startNotifyCalls = [];
+      (window as any).__targetSerialCalls = [];
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+      const crc16 = (data: Uint8Array) => {
+        let crc = 0xffff;
+        for (let i = 0; i < data.length; i++) {
+          crc ^= data[i] << 8;
+          for (let b = 0; b < 8; b++) {
+            crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+          }
+        }
+        return crc;
+      };
+      const buildMeatNetStatus = (coreC: number) => {
+        const payload = new Uint8Array(34);
+        payload[0] = 0x17;
+        payload[1] = 0xa7;
+        payload[2] = 0x00;
+        payload[3] = 0x10;
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 4 + 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          payload[byteIdx] |= shifted & 0xff;
+          payload[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          payload[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        const body = new Uint8Array(6 + payload.length);
+        body[0] = 0x45;
+        body[1] = 0x01;
+        body[5] = payload.length;
+        body.set(payload, 6);
+        const crc = crc16(body);
+        const frame = new Uint8Array(4 + body.length);
+        frame[0] = 0xca;
+        frame[1] = 0xfe;
+        frame[2] = crc & 0xff;
+        frame[3] = (crc >> 8) & 0xff;
+        frame.set(body, 4);
+        return bytesToB64(frame);
+      };
+      const buildDirectStatus = (coreC: number) => {
+        const buf = new Uint8Array(30);
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          buf[byteIdx] |= shifted & 0xff;
+          buf[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          buf[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        return bytesToB64(buf);
+      };
+
+      (window as any).__simulateRoamToDirectProbe = () => {
+        emit({
+          type: 'disconnected',
+          deviceId: 'BB:BB:BB:BB:BB:01',
+          status: 8,
+          willReconnect: true,
+          attempt: 1,
+        });
+        emit({
+          type: 'reconnecting',
+          deviceId: 'AA:AA:AA:AA:AA:02',
+          name: 'Direct Probe Near',
+          rssi: -46,
+          roamed: true,
+          attempt: 1,
+          delayMs: 0,
+          autoConnect: false,
+        });
+        emit({
+          type: 'connected',
+          deviceId: 'AA:AA:AA:AA:AA:02',
+          name: 'Direct Probe Near',
+        });
+        emit({
+          type: 'servicesDiscovered',
+          deviceId: 'AA:AA:AA:AA:AA:02',
+          status: 0,
+          services: [
+            {
+              uuid: '00000100-caab-3792-3d44-97ae51c1407a',
+              characteristics: ['00000101-caab-3792-3d44-97ae51c1407a'],
+            },
+            {
+              uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+              characteristics: [
+                '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+                '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+              ],
+            },
+          ],
+        });
+        setTimeout(() => {
+          emit({
+            type: 'notification',
+            serviceUuid: '00000100-caab-3792-3d44-97ae51c1407a',
+            charUuid: '00000101-caab-3792-3d44-97ae51c1407a',
+            status: 0,
+            value: buildDirectStatus(48.2),
+          });
+        }, 30);
+      };
+
+      const boosterAdv = new Uint8Array(24);
+      boosterAdv[0] = 0x02;
+      boosterAdv[1] = 0x17;
+      boosterAdv[2] = 0xa7;
+      boosterAdv[3] = 0x00;
+      boosterAdv[4] = 0x10;
+      const rawInit = Math.round((44.0 + 20.0) / 0.05);
+      boosterAdv[5] = rawInit & 0xff;
+      boosterAdv[6] = (rawInit >> 8) & 0x1f;
+      boosterAdv[18] = 0x01;
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '1.3.3',
+        getVersionCode: () => 133,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        setTargetProbeSerial: (serial: string) => {
+          (window as any).__targetSerialCalls.push(serial);
+        },
+        startScan: () => {
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'BB:BB:BB:BB:BB:01',
+              name: 'Kitchen Booster',
+              rssi: -52,
+              manufacturerData: { '2503': bytesToB64(boosterAdv) },
+            });
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          setTimeout(() => emit({ type: 'connected', deviceId: addr, name: 'Kitchen Booster' }), 10);
+          setTimeout(() => {
+            emit({
+              type: 'servicesDiscovered',
+              deviceId: addr,
+              status: 0,
+              services: [
+                {
+                  uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+                  characteristics: [
+                    '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+                    '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+                  ],
+                },
+              ],
+            });
+            setTimeout(() => {
+              emit({
+                type: 'notification',
+                serviceUuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+                charUuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+                status: 0,
+                value: buildMeatNetStatus(45.0),
+              });
+            }, 30);
+          }, 25);
+        },
+        disconnect: () => {},
+        read: () => true,
+        write: () => true,
+        startNotifications: (svc: string, ch: string) => {
+          (window as any).__startNotifyCalls.push(`${svc}/${ch}`.toLowerCase());
+          return true;
+        },
+        stopNotifications: () => true,
+        updateLiveCook: () => {},
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+      };
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+
+    await expect(page.locator('#live-probe-core-temp')).toContainText('45.0°C', { timeout: 10000 });
+    expect(await page.evaluate(() => (window as any).__targetSerialCalls)).toContain('1000A717');
+
+    // Roam from MeatNet Booster -> stronger direct Probe
+    await page.evaluate(() => {
+      (window as any).__simulateRoamToDirectProbe();
+    });
+
+    await expect(page.locator('#live-probe-core-temp')).toContainText('48.2°C', { timeout: 10000 });
+    const notifyCalls: string[] = await page.evaluate(() => (window as any).__startNotifyCalls);
+    expect(notifyCalls).toContain(
+      '00000100-caab-3792-3d44-97ae51c1407a/00000101-caab-3792-3d44-97ae51c1407a'
+    );
+  });
+
+  test('native Android BLE fallback rescans and picks stronger Display when reconnect fires without bridge.reconnect', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__connectHistory = [];
+      let scanCount = 0;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+      const makeAdv = (productType: number, tempC: number) => {
+        const buf = new Uint8Array(24);
+        buf[0] = productType;
+        buf[1] = 0x17;
+        buf[2] = 0xa7;
+        buf[3] = 0x00;
+        buf[4] = 0x10;
+        const raw = Math.round((tempC + 20.0) / 0.05);
+        buf[5] = raw & 0xff;
+        buf[6] = (raw >> 8) & 0x1f;
+        buf[18] = 0x01;
+        return bytesToB64(buf);
+      };
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '1.2.9',
+        getVersionCode: () => 129,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          scanCount++;
+          const currentScan = scanCount;
+          setTimeout(() => {
+            if (currentScan === 1) {
+              emit({
+                type: 'scanResult',
+                deviceId: 'AA:AA:AA:AA:AA:01',
+                name: 'Weak Probe',
+                rssi: -58,
+                manufacturerData: { '2503': makeAdv(0x01, 42.0) },
+              });
+            } else {
+              emit({
+                type: 'scanResult',
+                deviceId: 'AA:AA:AA:AA:AA:01',
+                name: 'Weak Probe',
+                rssi: -88,
+                manufacturerData: { '2503': makeAdv(0x01, 42.0) },
+              });
+              emit({
+                type: 'scanResult',
+                deviceId: 'CC:CC:CC:CC:CC:03',
+                name: 'Hall Display',
+                rssi: -44,
+                manufacturerData: { '2503': makeAdv(0x02, 42.0) },
+              });
+            }
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          (window as any).__connectHistory.push(addr);
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(
+            () =>
+              emit({
+                type: 'servicesDiscovered',
+                deviceId: addr,
+                status: 0,
+                services: [
+                  {
+                    uuid: addr.startsWith('CC')
+                      ? '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
+                      : '00000100-caab-3792-3d44-97ae51c1407a',
+                    characteristics: addr.startsWith('CC')
+                      ? ['6e400003-b5a3-f393-e0a9-e50e24dcca9e']
+                      : ['00000101-caab-3792-3d44-97ae51c1407a'],
+                  },
+                ],
+              }),
+            25
+          );
+        },
+        disconnect: () => {},
+        read: () => true,
+        write: () => true,
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: () => {},
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+      };
+
+      (window as any).__triggerVisibilityReconnect = () => {
+        emit({
+          type: 'disconnected',
+          deviceId: 'AA:AA:AA:AA:AA:01',
+          status: 8,
+          willReconnect: true,
+          attempt: 1,
+        });
+        const realNow = Date.now;
+        Date.now = () => realNow() + 20000;
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        setTimeout(() => {
+          Date.now = realNow;
+        }, 50);
+      };
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+
+    await page.waitForFunction(
+      () => (window as any).__connectHistory.length >= 1,
+      { timeout: 10000 }
+    );
+    expect(await page.evaluate(() => (window as any).__connectHistory[0])).toBe('AA:AA:AA:AA:AA:01');
+
+    // Trigger stale reconnect on older APK (no bridge.reconnect) -> must rescan and pick CC:CC:CC:CC:CC:03
+    await page.evaluate(() => {
+      (window as any).__triggerVisibilityReconnect();
+    });
+
+    await page.waitForFunction(
+      () => (window as any).__connectHistory.length >= 2,
+      { timeout: 10000 }
+    );
+    expect(await page.evaluate(() => (window as any).__connectHistory[1])).toBe('CC:CC:CC:CC:CC:03');
+  });
 });
