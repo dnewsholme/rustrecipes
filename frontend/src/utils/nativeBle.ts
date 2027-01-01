@@ -15,6 +15,8 @@ export interface NativeLiveCookPayload {
   surfaceC: number | null;
   ambientC: number | null;
   targetC: number | null;
+  desiredCookC?: number | null;
+  safeCookLabel?: string | null;
   startC: number | null;
   etaSeconds: number;
   stage: string;
@@ -781,6 +783,61 @@ export function sendNativeUartCommand(frame: Uint8Array, withResponse = true): b
   } catch {
     return false;
   }
+}
+
+/**
+ * Sends a UART frame over native Android BluetoothGatt and waits for its corresponding
+ * `onCharacteristicWrite` ACK before returning (avoiding overlapping writes on older APKs).
+ */
+export function sendNativeUartCommandAsync(
+  frame: Uint8Array,
+  withResponse = true,
+  timeoutMs = 4000
+): Promise<boolean> {
+  if (!withResponse) {
+    return Promise.resolve(sendNativeUartCommand(frame, false));
+  }
+  const bridge = getNativeBleBridge();
+  if (!bridge) return Promise.resolve(false);
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const targetChar = COMBUSTION_UART_RX_CHAR_UUID.toLowerCase();
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      // Graceful fallback for older APKs that may not emit write callbacks reliably.
+      resolve(true);
+    }, timeoutMs);
+
+    const unsubscribe = subscribeNativeBridgeEvent((ev: NativeBleEvent) => {
+      if (settled || ev.type !== 'write') return;
+      if (ev.charUuid.toLowerCase() !== targetChar) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(ev.status === 0);
+    });
+
+    let started = false;
+    try {
+      started = bridge.write(
+        COMBUSTION_UART_SERVICE_UUID,
+        COMBUSTION_UART_RX_CHAR_UUID,
+        bytesToBase64(frame),
+        true
+      );
+    } catch {
+      started = false;
+    }
+    if (!started && !settled) {
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(false);
+    }
+  });
 }
 
 export function base64ToDataView(b64: string): DataView {

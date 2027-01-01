@@ -306,4 +306,179 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
       await page.request.delete(`/api/v1/recipes/${encodeURIComponent(id)}`);
     }
   });
+
+  test('native Android BLE bridge serializes recipe UART writes and forwards cook metadata', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__nativeUartFrames = [];
+      (window as any).__nativeWriteErrors = [];
+      (window as any).__nativeLiveCookPayloads = [];
+      let writeInFlight = false;
+
+      const emit = (ev: any) => {
+        if (typeof (window as any).__rrNativeBleEvent === 'function') {
+          (window as any).__rrNativeBleEvent(ev);
+        }
+      };
+
+      const bytesToB64 = (bytes: Uint8Array) => {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return btoa(s);
+      };
+
+      const b64ToBytes = (b64: string) => {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return Array.from(out);
+      };
+
+      // Build a minimal valid Combustion Instant Read advertisement (0x01, serial, 8x13-bit temps = 42.5°C, mode=1 Instant Read)
+      const adv = new Uint8Array(20);
+      adv[0] = 0x01; // Probe
+      const rawTemp = Math.round((42.5 + 20.0) / 0.05); // 1250
+      adv[5] = rawTemp & 0xff;
+      adv[6] = (rawTemp >> 8) & 0x1f;
+      adv[18] = 0x01; // Instant Read mode
+
+      (window as any).RustRecipesNativeBle = {
+        isAvailable: () => true,
+        getVersionName: () => '0.2.0',
+        getVersionCode: () => 2,
+        changeServerUrl: () => {},
+        checkForUpdate: () => {},
+        ensurePermissions: () => {},
+        startScan: () => {
+          setTimeout(() => {
+            emit({
+              type: 'scanResult',
+              deviceId: 'AA:BB:CC:DD:EE:FF',
+              name: 'Native Probe',
+              rssi: -52,
+              manufacturerData: { '2503': bytesToB64(adv) },
+            });
+          }, 15);
+        },
+        stopScan: () => {},
+        connect: (addr: string) => {
+          setTimeout(() => emit({ type: 'connected', deviceId: addr }), 10);
+          setTimeout(
+            () =>
+              emit({
+                type: 'servicesDiscovered',
+                status: 0,
+                services: [
+                  {
+                    uuid: '00000100-caab-3792-3d44-97ae51c1407a',
+                    characteristics: ['00000101-caab-3792-3d44-97ae51c1407a'],
+                  },
+                ],
+              }),
+            25
+          );
+        },
+        disconnect: () => {},
+        read: () => true,
+        write: (svc: string, ch: string, b64: string) => {
+          if (writeInFlight) {
+            (window as any).__nativeWriteErrors.push('ERROR_GATT_WRITE_REQUEST_BUSY');
+            return false;
+          }
+          writeInFlight = true;
+          const bytes = b64ToBytes(b64);
+          (window as any).__nativeUartFrames.push(bytes);
+          setTimeout(() => {
+            writeInFlight = false;
+            emit({ type: 'write', serviceUuid: svc, charUuid: ch, status: 0 });
+          }, 20);
+          return true;
+        },
+        startNotifications: () => true,
+        stopNotifications: () => true,
+        updateLiveCook: (json: string) => {
+          try {
+            (window as any).__nativeLiveCookPayloads.push(JSON.parse(json));
+          } catch {}
+        },
+        stopLiveCook: () => {},
+        setKeepScreenOn: () => {},
+      };
+    });
+
+    await login(page);
+    const title = `Lamb Roast Native ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title,
+        tags: ['lamb', 'roast'],
+        ingredients: ['2kg leg of lamb'],
+        markdown: '1. Roast lamb.',
+        pull_temp_c: 51,
+        desired_cook_temp_c: 60,
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const created = await createRes.json();
+
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+    await page.waitForFunction(
+      () =>
+        Array.isArray((window as any).__nativeLiveCookPayloads) &&
+        (window as any).__nativeLiveCookPayloads.length >= 1,
+      { timeout: 10000 }
+    );
+
+    // Select Lamb Roast while natively connected
+    const picker = page.locator('#combustion-target-recipe-select');
+    await picker.fill(title);
+    await page.locator('#combustion-page-view ul button', { hasText: title }).first().click();
+
+    await page.waitForFunction(
+      () => (window as any).__nativeUartFrames.length >= 2,
+      { timeout: 10000 }
+    );
+    const writeErrors: string[] = await page.evaluate(() => (window as any).__nativeWriteErrors);
+    expect(writeErrors).toHaveLength(0);
+
+    const frames: number[][] = await page.evaluate(() => (window as any).__nativeUartFrames);
+    expect(frames[0][4]).toBe(0x05);
+    expect((frames[0][6] | (frames[0][7] << 8)) & 0x3ff).toBe(510);
+    expect(frames[1][4]).toBe(0x07);
+    expect(frames[1][6]).toBe(5 << 3);
+
+    // Wait briefly so React refs sync, then emit a GATT probe status notification (mode=1 Instant Read at 45.0°C)
+    await page.waitForTimeout(50);
+    await page.evaluate(() => {
+      const gattPayload = new Uint8Array(24);
+      const rawTemp = Math.round((45.0 + 20.0) / 0.05);
+      gattPayload[8] = rawTemp & 0xff;
+      gattPayload[9] = (rawTemp >> 8) & 0x1f;
+      gattPayload[21] = 0x01; // Instant Read mode
+      let s = '';
+      for (let i = 0; i < gattPayload.length; i++) s += String.fromCharCode(gattPayload[i]);
+      (window as any).__rrNativeBleEvent({
+        type: 'notification',
+        serviceUuid: '00000100-caab-3792-3d44-97ae51c1407a',
+        charUuid: '00000101-caab-3792-3d44-97ae51c1407a',
+        status: 0,
+        value: btoa(s),
+      });
+    });
+
+    await page.waitForFunction(
+      (expectedTitle: string) =>
+        ((window as any).__nativeLiveCookPayloads || []).some(
+          (p: any) =>
+            p.title === expectedTitle &&
+            p.targetC === 51 &&
+            p.desiredCookC === 60 &&
+            p.safeCookLabel === 'Lamb Cuts'
+        ),
+      title,
+      { timeout: 10000 }
+    );
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
+  });
 });

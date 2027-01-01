@@ -54,7 +54,7 @@ import {
   hasNativeCookAlarmSupport,
   isNativeAndroidBleAvailable,
   requestNativeBatteryExemption,
-  sendNativeUartCommand,
+  sendNativeUartCommandAsync,
   setNativeKeepScreenOn,
   startNativeMeatNetScan,
   stopNativeLiveCook,
@@ -232,6 +232,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const lastProbeSetpointRef = useRef<number | null>(null);
   const lastAppliedRecipeIdRef = useRef<string>('');
   const sendUartCommandsRef = useRef<((frames: Uint8Array[], successLabel: string) => Promise<boolean>) | null>(null);
+  const selectedRecipeRef = useRef<Recipe | null>(selectedRecipe);
+  const safeCookProductRef = useRef<number>(safeCookProduct);
 
   const nativeBleDisconnectRef = useRef<(() => void) | null>(null);
   const bleSupported = useMemo(() => isWebBluetoothSupported() || isNativeAndroidBleAvailable(), []);
@@ -254,6 +256,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   useEffect(() => {
     targetCRef.current = targetC;
   }, [targetC]);
+
+  useEffect(() => {
+    selectedRecipeRef.current = selectedRecipe;
+  }, [selectedRecipe]);
+
+  useEffect(() => {
+    safeCookProductRef.current = safeCookProduct;
+  }, [safeCookProduct]);
 
   useEffect(() => {
     selectedScanKeyRef.current = selectedScanKey;
@@ -754,20 +764,25 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
     // Feed Android 16+ Live Updates pill & background foreground service when running inside the native APK
     if (isNativeAndroidBleAvailable()) {
-      const parsedTarget = Number(targetInput);
       const targetC =
-        Number.isFinite(parsedTarget) && parsedTarget > 0
-          ? tempUnit === 'f'
-            ? ((parsedTarget - 32) * 5) / 9
-            : parsedTarget
+        targetCRef.current != null && Number.isFinite(targetCRef.current) && targetCRef.current > 0
+          ? targetCRef.current
           : decoded.prediction?.setpointC ?? null;
       const startC = samplesRef.current[0]?.coreC ?? decoded.coreC;
+      const curRecipe = selectedRecipeRef.current;
+      const curSafeCookId = safeCookProductRef.current;
+      const curSafeCookLabel =
+        curSafeCookId > 0
+          ? (SAFECOOK_SIMPLIFIED_PRODUCTS.find((p) => p.id === curSafeCookId)?.label ?? null)
+          : null;
       updateNativeLiveCook({
-        title: decoded.probeId || 'Live Combustion Cook',
+        title: curRecipe?.title || decoded.probeId || 'Live Combustion Cook',
         coreC: decoded.coreC,
         surfaceC: decoded.surfaceC ?? lastSampleRef.current?.surfaceC ?? null,
         ambientC: decoded.ambientC ?? lastSampleRef.current?.ambientC ?? null,
         targetC,
+        desiredCookC: curRecipe?.desired_cook_temp_c ?? null,
+        safeCookLabel: curSafeCookLabel,
         startC,
         etaSeconds: decoded.prediction?.secondsRemaining ?? -1,
         stage: decoded.prediction?.stateLabel || 'Cooking',
@@ -1408,16 +1423,13 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setSendingConfig(true);
       try {
         for (let i = 0; i < frames.length; i++) {
-          const ok = sendNativeUartCommand(frames[i], true);
+          const ok = await sendNativeUartCommandAsync(frames[i], true);
           if (ok) {
             pushBleDiag('info', 'native-uart-write', `ok (${hexList[i]})`);
           } else {
             pushBleDiag('warn', 'native-uart-write', `failed (${hexList[i]})`);
             setError('Native Bluetooth UART write failed. Make sure the probe is connected via GATT.');
             return false;
-          }
-          if (frames.length > 1 && i < frames.length - 1) {
-            await new Promise((r) => setTimeout(r, 60));
           }
         }
         setConfigStatus(successLabel);
