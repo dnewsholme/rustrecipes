@@ -814,8 +814,32 @@ test.describe('Combustion Data', () => {
     await expect(quickForm.locator('input[aria-label="Cut weight or thickness"]')).toHaveValue('2.2 kg');
     await expect(quickForm.locator('input[aria-label="Fuel or smoke setup"]')).toHaveValue('Oak + Cherry');
 
-    // Clickable Insights Bars
+    // Clickable Insights Bars & New Fun Stats
     await page.click('#history-tab-insights');
+    await expect(page.locator('#insights-meal-by-day')).toBeVisible();
+    await expect(page.locator('#insights-meal-by-day')).toContainText(uniqueTitle);
+    await expect(page.locator('#insights-fun-records')).toBeVisible();
+    await expect(page.locator('#insights-fun-records')).toContainText('Nailed It Rate');
+
+    // Year in Review (Kitchen Replay) Modal
+    await page.click('#history-year-review-btn');
+    const replayModal = page.locator('#cook-year-review-modal');
+    await expect(replayModal).toBeVisible();
+    await expect(replayModal).toContainText('Your Chef Persona');
+    await replayModal.getByRole('button', { name: /Next/ }).click();
+    await expect(replayModal).toContainText('Your Signature Dishes');
+    await replayModal.getByRole('button', { name: /Next/ }).click();
+    await expect(replayModal).toContainText('Weekly Rhythm');
+    await replayModal.getByRole('button', { name: /Next/ }).click();
+    await expect(replayModal).toContainText('Heat, Fire & Technique');
+    await replayModal.getByRole('button', { name: /Next/ }).click();
+    await expect(replayModal).toContainText('Probe & Precision Records');
+    await replayModal.getByRole('button', { name: /Next/ }).click();
+    await expect(replayModal.locator('#year-review-copy-btn')).toBeVisible();
+    await replayModal.getByRole('button', { name: 'Close Year in Review' }).click();
+    await expect(replayModal).toHaveCount(0);
+
+    // Clickable Cook Methods bar filters /history
     await page.locator('#cooking-history-page').getByRole('button', { name: /Smoker/ }).first().click();
     await expect(page.locator('#cooking-history-page select[aria-label="Cook source filter"]')).toHaveValue('Smoker');
 

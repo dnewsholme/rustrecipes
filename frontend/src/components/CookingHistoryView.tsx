@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Scale,
+  Sparkles,
   Thermometer,
   Trash2,
   UtensilsCrossed,
@@ -42,6 +43,7 @@ import {
   parseDurationMinutesToSec,
 } from '../utils/cookSources';
 import { showToast } from './Toast';
+import { CookYearReviewModal, computeChefPersona } from './CookYearReviewModal';
 
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -200,6 +202,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [compareRecipeId, setCompareRecipeId] = useState<string | null>(null);
   const [showQuickMore, setShowQuickMore] = useState(false);
   const [showEditMore, setShowEditMore] = useState(false);
+  const [showYearReview, setShowYearReview] = useState(false);
 
   const [tempUnit, setTempUnit] = useState<'c' | 'f'>(() =>
     typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c'
@@ -885,6 +888,68 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       .map(([outcome, count]) => ({ outcome, count }))
       .sort((a, b) => b.count - a.count || a.outcome.localeCompare(b.outcome));
 
+    // Most cooked meal by day of week (Mon -> Sun)
+    const weekdayRecipeMaps: Array<Map<string, { recipeId: string; title: string; count: number }>> =
+      Array.from({ length: 7 }, () => new Map());
+    let weekendCount = 0;
+    let totalCookSecAll = 0;
+    let liveFireCount = 0;
+    let outcomeTagged = 0;
+    let outcomeWins = 0;
+    let hottestSetTempEntry: RecentCookLogEntry | null = null;
+    const fuelCountsMap = new Map<string, number>();
+
+    for (const h of history) {
+      const dow = new Date(h.made_at * 1000).getDay();
+      if (dow === 0 || dow === 6) weekendCount += 1;
+      if (h.cook_duration_sec != null && h.cook_duration_sec > 0) totalCookSecAll += h.cook_duration_sec;
+      if (h.cook_source && isLiveFireCookSource(h.cook_source)) liveFireCount += 1;
+      if (h.outcome) {
+        outcomeTagged += 1;
+        if (h.outcome === 'Best Yet' || h.outcome === 'Spot On') outcomeWins += 1;
+      }
+      if (h.cook_temp_c != null && (!hottestSetTempEntry || h.cook_temp_c > (hottestSetTempEntry.cook_temp_c ?? -Infinity))) {
+        hottestSetTempEntry = h;
+      }
+      const fuel = (h.fuel_setup || '').trim();
+      if (fuel) fuelCountsMap.set(fuel, (fuelCountsMap.get(fuel) || 0) + 1);
+      if (h.recipe_id !== 'unassigned') {
+        const m = weekdayRecipeMaps[dow];
+        const cur = m.get(h.recipe_id) || { recipeId: h.recipe_id, title: h.recipe_title, count: 0 };
+        cur.count += 1;
+        m.set(h.recipe_id, cur);
+      }
+    }
+
+    const topMealByWeekday = ORDERED_WEEKDAYS.map((dow) => {
+      const top = Array.from(weekdayRecipeMaps[dow].values()).sort((a, b) => b.count - a.count)[0] || null;
+      return {
+        dow,
+        dayLabel: WEEKDAYS[dow],
+        totalCooks: weekdayCounts[dow],
+        topRecipeId: top?.recipeId || null,
+        topRecipeTitle: top?.title || null,
+        topCount: top?.count || 0,
+      };
+    });
+    const weekendPct = history.length > 0 ? Math.round((weekendCount / history.length) * 100) : 0;
+    const weekdayPct = history.length > 0 ? 100 - weekendPct : 0;
+    const busiestDateEntry = Object.entries(countsByDay).sort((a, b) => b[1] - a[1])[0] || null;
+    const busiestDate = busiestDateEntry ? { key: busiestDateEntry[0], count: busiestDateEntry[1] } : null;
+    const totalCookHours = totalCookSecAll / 3600;
+    const outcomeWinRatePct = outcomeTagged > 0 ? Math.round((outcomeWins / outcomeTagged) * 100) : null;
+    const topFuelEntry = Array.from(fuelCountsMap.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+    const topFuelSetup = topFuelEntry ? { name: topFuelEntry[0], count: topFuelEntry[1] } : null;
+    const persona = computeChefPersona({
+      totalCount,
+      uniqueCount,
+      repeatRatePct,
+      probeCount: probeHistory.length,
+      weekendPct,
+      topCookSource: cookSourceCounts[0]?.source || null,
+      liveFireCount,
+    });
+
     return {
       streaks,
       cooksThisMonth,
@@ -902,6 +967,16 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
       ratingCounts,
       cookSourceCounts,
       outcomeCounts,
+      topMealByWeekday,
+      weekendPct,
+      weekdayPct,
+      busiestDate,
+      totalCookHours,
+      outcomeWinRatePct,
+      outcomeTagged,
+      hottestSetTempEntry,
+      topFuelSetup,
+      persona,
       avgPull: avg(pullTemps),
       avgPeak: avg(peakTemps),
       avgCarryover: avg(carryovers),
@@ -976,6 +1051,25 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="history-year-review-btn"
+              className="btn btn-sm"
+              disabled={history.length === 0}
+              onClick={() => setShowYearReview(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontWeight: 700,
+                background: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
+                color: '#fff',
+                border: 'none',
+                opacity: history.length === 0 ? 0.45 : 1,
+              }}
+            >
+              <Sparkles size={14} /> <span>Year in Review</span>
+            </button>
             <button
               type="button"
               id="history-temp-unit-btn"
@@ -1935,115 +2029,150 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                 )
                               )}
 
-                              {/* Tabular Cook Spec Grid + Optional Photo */}
+                              {/* Refined Tabular Cook Spec Table + Optional Photo */}
                               {(() => {
-                                const hasSpecs = Boolean(
-                                  entry.cook_source ||
-                                  entry.cook_temp_c != null ||
-                                  entry.pull_temp_c != null ||
+                                const hasMethod = Boolean(entry.cook_source || entry.cook_temp_c != null);
+                                const hasTemps = entry.pull_temp_c != null;
+                                const hasDuration = Boolean(
                                   (entry.cook_duration_sec != null && entry.cook_duration_sec > 0) ||
-                                  (entry.rest_duration_sec != null && entry.rest_duration_sec > 0) ||
-                                  entry.cut_weight ||
-                                  entry.fuel_setup
+                                  (entry.rest_duration_sec != null && entry.rest_duration_sec > 0)
                                 );
+                                const hasWeight = Boolean(entry.cut_weight);
+                                const hasFuel = Boolean(entry.fuel_setup);
+                                const hasSpecs = hasMethod || hasTemps || hasDuration || hasWeight || hasFuel;
                                 const photoSrc = entry.cook_photo ? resolveUploadUrl(entry.cook_photo) : null;
                                 if (!hasSpecs && !photoSrc) return null;
-                                const cellLabel: React.CSSProperties = {
+
+                                const thStyle: React.CSSProperties = {
+                                  textAlign: 'left',
+                                  padding: '0.38rem 0.72rem',
                                   fontSize: '0.62rem',
                                   fontWeight: 700,
-                                  letterSpacing: '0.06em',
+                                  letterSpacing: '0.07em',
                                   textTransform: 'uppercase',
                                   color: 'var(--text-muted)',
-                                  marginBottom: 2,
+                                  background: 'rgba(148, 163, 184, 0.08)',
+                                  borderBottom: '1px solid rgba(148, 163, 184, 0.18)',
+                                  borderRight: '1px solid rgba(148, 163, 184, 0.12)',
+                                  whiteSpace: 'nowrap',
                                 };
-                                const cellVal: React.CSSProperties = {
-                                  fontSize: '0.79rem',
+                                const tdStyle: React.CSSProperties = {
+                                  padding: '0.48rem 0.72rem',
+                                  fontSize: '0.8rem',
                                   fontWeight: 600,
                                   fontVariantNumeric: 'tabular-nums',
                                   color: 'var(--text-primary)',
+                                  borderRight: '1px solid rgba(148, 163, 184, 0.12)',
+                                  whiteSpace: 'nowrap',
                                 };
+                                const cols: Array<{ key: string; header: React.ReactNode; cell: React.ReactNode }> = [];
+                                if (hasMethod) {
+                                  const st = getCookSourceStyle(entry.cook_source);
+                                  const tempLabel = formatCookTemp(entry.cook_temp_c, tempUnit);
+                                  cols.push({
+                                    key: 'method',
+                                    header: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Flame size={10} /> Method</span>,
+                                    cell: (
+                                      <span style={{ color: st.color, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                        <span>
+                                          {entry.cook_source && tempLabel
+                                            ? `${entry.cook_source} · ${tempLabel}`
+                                            : entry.cook_source || `Set ${tempLabel}`}
+                                        </span>
+                                      </span>
+                                    ),
+                                  });
+                                }
+                                if (hasTemps) {
+                                  cols.push({
+                                    key: 'temps',
+                                    header: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Thermometer size={10} /> Internal Temps</span>,
+                                    cell: (
+                                      <span style={{ color: '#10b981', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                        {entry.peak_temp_c != null
+                                          ? `Rest Start ${fmtTemp(entry.pull_temp_c)} → Peak ${fmtTemp(entry.peak_temp_c)}${entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}`
+                                          : `Rest Start ${fmtTemp(entry.pull_temp_c)}`}
+                                      </span>
+                                    ),
+                                  });
+                                }
+                                if (hasDuration) {
+                                  cols.push({
+                                    key: 'duration',
+                                    header: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Clock size={10} /> Duration</span>,
+                                    cell: (
+                                      <span>
+                                        {entry.cook_duration_sec != null && entry.cook_duration_sec > 0 && `Cook ${formatDurationCompact(entry.cook_duration_sec)}`}
+                                        {entry.rest_duration_sec != null && entry.rest_duration_sec > 0 && (
+                                          <span style={{ color: 'var(--text-secondary)' }}>
+                                            {entry.cook_duration_sec != null && entry.cook_duration_sec > 0 ? ' · ' : ''}
+                                            Rest {formatDurationCompact(entry.rest_duration_sec)}
+                                          </span>
+                                        )}
+                                      </span>
+                                    ),
+                                  });
+                                }
+                                if (hasWeight) {
+                                  cols.push({
+                                    key: 'weight',
+                                    header: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Scale size={10} /> Cut / Weight</span>,
+                                    cell: <span>{entry.cut_weight}</span>,
+                                  });
+                                }
+                                if (hasFuel) {
+                                  cols.push({
+                                    key: 'fuel',
+                                    header: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Flame size={10} /> Fuel / Smoke</span>,
+                                    cell: <span style={{ color: '#f59e0b' }}>{entry.fuel_setup}</span>,
+                                  });
+                                }
                                 return (
-                                  <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'stretch', marginTop: '0.5rem', flexWrap: 'wrap' }}>
+                                  <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', marginTop: '0.55rem', flexWrap: 'wrap' }}>
                                     {hasSpecs && (
                                       <div
                                         className="cook-spec-grid"
                                         style={{
                                           flex: '1 1 280px',
-                                          display: 'grid',
-                                          gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
-                                          gap: 1,
-                                          background: 'var(--border)',
-                                          border: '1px solid var(--border)',
-                                          borderRadius: 10,
-                                          overflow: 'hidden',
+                                          overflowX: 'auto',
+                                          borderRadius: 12,
+                                          border: '1px solid rgba(148, 163, 184, 0.22)',
+                                          background: 'var(--bg-secondary)',
+                                          boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.03)',
                                         }}
                                       >
-                                        {(entry.cook_source || entry.cook_temp_c != null) && (() => {
-                                          const st = getCookSourceStyle(entry.cook_source);
-                                          const tempLabel = formatCookTemp(entry.cook_temp_c, tempUnit);
-                                          return (
-                                            <div style={{ background: 'var(--bg-secondary)', padding: '0.42rem 0.62rem' }}>
-                                              <div style={cellLabel}>Method</div>
-                                              <div style={{ ...cellVal, color: st.color, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                                <Flame size={11} />
-                                                <span>
-                                                  {entry.cook_source && tempLabel
-                                                    ? `${entry.cook_source} · ${tempLabel}`
-                                                    : entry.cook_source || `Set ${tempLabel}`}
-                                                </span>
-                                              </div>
-                                            </div>
-                                          );
-                                        })()}
-                                        {entry.pull_temp_c != null && (
-                                          <div style={{ background: 'var(--bg-secondary)', padding: '0.42rem 0.62rem', gridColumn: entry.peak_temp_c != null ? 'span 2' : undefined }}>
-                                            <div style={cellLabel}>Internal Temps</div>
-                                            <div style={{ ...cellVal, color: '#10b981', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                              <Thermometer size={11} />
-                                              <span>
-                                                {entry.peak_temp_c != null
-                                                  ? `Rest Start ${fmtTemp(entry.pull_temp_c)} → Peak ${fmtTemp(entry.peak_temp_c)}${entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}`
-                                                  : `Rest Start ${fmtTemp(entry.pull_temp_c)}`}
-                                              </span>
-                                            </div>
-                                          </div>
-                                        )}
-                                        {((entry.cook_duration_sec != null && entry.cook_duration_sec > 0) ||
-                                          (entry.rest_duration_sec != null && entry.rest_duration_sec > 0)) && (
-                                          <div style={{ background: 'var(--bg-secondary)', padding: '0.42rem 0.62rem' }}>
-                                            <div style={cellLabel}>Duration</div>
-                                            <div style={{ ...cellVal, display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                                              <Clock size={11} style={{ color: 'var(--text-muted)' }} />
-                                              {entry.cook_duration_sec != null && entry.cook_duration_sec > 0 && (
-                                                <span>Cook {formatDurationCompact(entry.cook_duration_sec)}</span>
-                                              )}
-                                              {entry.rest_duration_sec != null && entry.rest_duration_sec > 0 && (
-                                                <span style={{ color: 'var(--text-secondary)' }}>
-                                                  {entry.cook_duration_sec != null && entry.cook_duration_sec > 0 ? '· ' : ''}
-                                                  Rest {formatDurationCompact(entry.rest_duration_sec)}
-                                                </span>
-                                              )}
-                                            </div>
-                                          </div>
-                                        )}
-                                        {entry.cut_weight && (
-                                          <div style={{ background: 'var(--bg-secondary)', padding: '0.42rem 0.62rem' }}>
-                                            <div style={cellLabel}>Cut / Weight</div>
-                                            <div style={{ ...cellVal, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                              <Scale size={11} style={{ color: 'var(--text-muted)' }} />
-                                              <span>{entry.cut_weight}</span>
-                                            </div>
-                                          </div>
-                                        )}
-                                        {entry.fuel_setup && (
-                                          <div style={{ background: 'var(--bg-secondary)', padding: '0.42rem 0.62rem' }}>
-                                            <div style={cellLabel}>Fuel / Smoke</div>
-                                            <div style={{ ...cellVal, color: '#f59e0b', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                              <Flame size={11} />
-                                              <span>{entry.fuel_setup}</span>
-                                            </div>
-                                          </div>
-                                        )}
+                                        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                          <thead>
+                                            <tr>
+                                              {cols.map((col, idx) => (
+                                                <th
+                                                  key={col.key}
+                                                  style={{
+                                                    ...thStyle,
+                                                    borderRight: idx === cols.length - 1 ? 'none' : thStyle.borderRight,
+                                                  }}
+                                                >
+                                                  {col.header}
+                                                </th>
+                                              ))}
+                                            </tr>
+                                          </thead>
+                                          <tbody>
+                                            <tr>
+                                              {cols.map((col, idx) => (
+                                                <td
+                                                  key={col.key}
+                                                  style={{
+                                                    ...tdStyle,
+                                                    borderRight: idx === cols.length - 1 ? 'none' : tdStyle.borderRight,
+                                                  }}
+                                                >
+                                                  {col.cell}
+                                                </td>
+                                              ))}
+                                            </tr>
+                                          </tbody>
+                                        </table>
                                       </div>
                                     )}
                                     {photoSrc && (
@@ -2053,17 +2182,16 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                         aria-label={`View cook photo for ${entry.recipe_title}`}
                                         style={{
                                           padding: 0,
-                                          border: '1px solid var(--border)',
-                                          borderRadius: 10,
+                                          border: '1px solid rgba(148, 163, 184, 0.28)',
+                                          borderRadius: 12,
                                           overflow: 'hidden',
                                           cursor: 'pointer',
                                           background: 'var(--bg-secondary)',
                                           display: 'inline-flex',
                                           position: 'relative',
-                                          width: 68,
-                                          minHeight: 68,
+                                          width: 72,
+                                          height: 72,
                                           flexShrink: 0,
-                                          alignSelf: 'center',
                                         }}
                                       >
                                         <img
@@ -2075,12 +2203,12 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                         <span
                                           style={{
                                             position: 'absolute',
-                                            right: 3,
-                                            bottom: 3,
-                                            width: 18,
-                                            height: 18,
+                                            right: 4,
+                                            bottom: 4,
+                                            width: 19,
+                                            height: 19,
                                             borderRadius: 999,
-                                            background: 'rgba(0, 0, 0, 0.6)',
+                                            background: 'rgba(0, 0, 0, 0.65)',
                                             color: '#fff',
                                             display: 'inline-flex',
                                             alignItems: 'center',
@@ -2321,6 +2449,182 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
 
       {activeTab === 'insights' && (
         <div id="cooking-insights-panel" style={{ display: 'grid', gap: '1rem' }}>
+          {/* Kitchen Replay CTA Banner */}
+          {history.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowYearReview(true)}
+              style={{
+                width: '100%',
+                textAlign: 'left',
+                padding: '1rem 1.25rem',
+                borderRadius: 14,
+                border: '1px solid rgba(251, 191, 36, 0.35)',
+                background: 'linear-gradient(135deg, rgba(124, 45, 18, 0.65) 0%, rgba(30, 27, 75, 0.72) 100%)',
+                color: '#f8fafc',
+                cursor: 'pointer',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'grid', gap: 4 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.09em', textTransform: 'uppercase', color: '#fde68a' }}>
+                  <Sparkles size={14} /> Kitchen Replay
+                </div>
+                <div style={{ fontSize: '1.15rem', fontWeight: 800 }}>
+                  Your Chef Persona: <span style={{ color: insights.persona.color }}>{insights.persona.title}</span>
+                </div>
+                <div style={{ fontSize: '0.8rem', opacity: 0.86 }}>{insights.persona.subtitle}</div>
+              </div>
+              <span
+                style={{
+                  padding: '0.45rem 0.95rem',
+                  borderRadius: 999,
+                  background: '#fbbf24',
+                  color: '#0f172a',
+                  fontWeight: 800,
+                  fontSize: '0.82rem',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Open Year in Review →
+              </span>
+            </button>
+          )}
+
+          {/* Most Cooked Meal by Day of Week */}
+          <div id="insights-meal-by-day" className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Calendar size={16} style={{ color: '#60a5fa' }} /> Most Cooked Meal by Day
+              </h3>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                {insights.weekdayPct}% Weekdays · {insights.weekendPct}% Weekends
+              </span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(118px, 1fr))', gap: '0.5rem' }}>
+              {insights.topMealByWeekday.map((d) => {
+                const isBusiest = insights.favWeekday === d.dayLabel && d.totalCooks > 0;
+                return (
+                  <div
+                    key={d.dayLabel}
+                    style={{
+                      padding: '0.6rem 0.65rem',
+                      borderRadius: 10,
+                      border: isBusiest ? '1px solid rgba(96, 165, 250, 0.45)' : '1px solid var(--border)',
+                      background: isBusiest ? 'rgba(96, 165, 250, 0.1)' : 'var(--bg-input)',
+                      display: 'grid',
+                      gap: 4,
+                      alignContent: 'start',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.7rem', fontWeight: 800, color: isBusiest ? '#60a5fa' : 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      <span>{d.dayLabel}</span>
+                      <span style={{ fontVariantNumeric: 'tabular-nums' }}>{d.totalCooks > 0 ? `${d.totalCooks}` : '—'}</span>
+                    </div>
+                    {d.topRecipeId && d.topRecipeTitle ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectRecipe(d.topRecipeId!)}
+                        style={{
+                          padding: 0,
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--text-primary)',
+                          fontSize: '0.78rem',
+                          fontWeight: 700,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          lineHeight: 1.3,
+                        }}
+                        title={`${d.topRecipeTitle} (${d.topCount}× on ${d.dayLabel})`}
+                      >
+                        {d.topRecipeTitle}
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>—</span>
+                    )}
+                    {d.topCount > 0 && (
+                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                        {d.topCount}× cooked
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Fun Kitchen Records & Rhythm */}
+          <div id="insights-fun-records" className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.7rem' }}>
+            <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Award size={16} style={{ color: '#f59e0b' }} /> Fun Kitchen Records
+            </h3>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.55rem', fontVariantNumeric: 'tabular-nums' }}>
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 10, background: 'var(--bg-input)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Nailed It Rate</div>
+                <div style={{ fontSize: '1.22rem', fontWeight: 800, color: '#10b981', marginTop: 2 }}>
+                  {insights.outcomeWinRatePct != null ? `${insights.outcomeWinRatePct}%` : '—'}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                  {insights.outcomeTagged > 0 ? 'Best Yet / Spot On' : 'Tag outcomes to track'}
+                </div>
+              </div>
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 10, background: 'var(--bg-input)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Active Cook Time</div>
+                <div style={{ fontSize: '1.22rem', fontWeight: 800, color: '#60a5fa', marginTop: 2 }}>
+                  {insights.totalCookHours > 0 ? `${insights.totalCookHours.toFixed(1)}h` : '—'}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Across logged cooks</div>
+              </div>
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 10, background: 'var(--bg-input)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Busiest Day Ever</div>
+                <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#f59e0b', marginTop: 2 }}>
+                  {insights.busiestDate ? `${insights.busiestDate.count} cooks` : '—'}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                  {insights.busiestDate ? insights.busiestDate.key : '—'}
+                </div>
+              </div>
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 10, background: 'var(--bg-input)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Hottest Set Temp</div>
+                <div style={{ fontSize: '1.22rem', fontWeight: 800, color: '#f97316', marginTop: 2 }}>
+                  {insights.hottestSetTempEntry?.cook_temp_c != null
+                    ? formatCookTemp(insights.hottestSetTempEntry.cook_temp_c, tempUnit)
+                    : '—'}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {insights.hottestSetTempEntry?.recipe_title || 'Log cook temps'}
+                </div>
+              </div>
+              <div style={{ padding: '0.65rem 0.75rem', borderRadius: 10, background: 'var(--bg-input)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Favorite Fuel</div>
+                <div style={{ fontSize: '1.04rem', fontWeight: 800, color: '#fbbf24', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {insights.topFuelSetup ? insights.topFuelSetup.name : '—'}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                  {insights.topFuelSetup ? `Used ${insights.topFuelSetup.count}×` : 'Log BBQ fuel/wood'}
+                </div>
+              </div>
+            </div>
+            {/* Weekend vs Weekday split bar */}
+            {history.length > 0 && (
+              <div style={{ display: 'grid', gap: 5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  <span>Weekdays ({insights.weekdayPct}%)</span>
+                  <span>Weekends ({insights.weekendPct}%)</span>
+                </div>
+                <div style={{ display: 'flex', height: 10, borderRadius: 999, overflow: 'hidden', background: 'var(--bg-input)' }}>
+                  <div style={{ width: `${insights.weekdayPct}%`, background: '#60a5fa' }} />
+                  <div style={{ width: `${insights.weekendPct}%`, background: '#f59e0b' }} />
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* 12-Week Cooking Activity Heatmap */}
           <div className="card" style={{ padding: '1rem 1.25rem', display: 'grid', gap: '0.7rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
@@ -2886,21 +3190,25 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
         const carries = compareEntries.map((c) => c.carryover_c).filter((v): v is number => v != null);
         const avgCarry = carries.length ? carries.reduce((a, b) => a + b, 0) / carries.length : null;
         const thStyle: React.CSSProperties = {
+          position: 'sticky',
+          top: 0,
+          zIndex: 1,
           textAlign: 'left',
-          padding: '0.5rem 0.65rem',
-          fontSize: '0.68rem',
-          fontWeight: 700,
-          letterSpacing: '0.05em',
+          padding: '0.62rem 0.85rem',
+          fontSize: '0.66rem',
+          fontWeight: 800,
+          letterSpacing: '0.07em',
           textTransform: 'uppercase',
           color: 'var(--text-muted)',
-          borderBottom: '1px solid var(--border)',
+          background: 'var(--bg-input)',
+          borderBottom: '1px solid rgba(148, 163, 184, 0.25)',
           whiteSpace: 'nowrap',
         };
         const tdStyle: React.CSSProperties = {
-          padding: '0.55rem 0.65rem',
-          fontSize: '0.8rem',
-          borderBottom: '1px solid var(--border)',
-          verticalAlign: 'top',
+          padding: '0.65rem 0.85rem',
+          fontSize: '0.82rem',
+          borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+          verticalAlign: 'middle',
           fontVariantNumeric: 'tabular-nums',
         };
         return (
@@ -3026,6 +3334,17 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Year in Review (Kitchen Replay) Modal */}
+      {showYearReview && (
+        <CookYearReviewModal
+          history={history}
+          recipes={recipes}
+          tempUnit={tempUnit}
+          onClose={() => setShowYearReview(false)}
+          onSelectRecipe={onSelectRecipe}
+        />
+      )}
 
       {/* Cook Photo Lightbox Modal */}
       {lightboxPhoto && (
