@@ -1027,6 +1027,7 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                         tempUnit={tempUnit}
                         recipeTitle={entry.recipe_title}
                         showAllSensors={showAllSensors}
+                        pullTempC={entry.pull_temp_c ?? null}
                       />
                     </React.Suspense>
                   </div>

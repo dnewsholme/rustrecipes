@@ -590,4 +590,73 @@ test.describe('Combustion Data', () => {
 
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
+
+  test('displays manually set pull temp on expanded Combustion chart', async ({ page }) => {
+    const uniqueTitle = `Manual Pull Chart ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['1 leg of lamb'],
+        markdown: '1. Roast lamb.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const { id: recipeId } = await createRes.json();
+
+    // Flat ambient (so auto-pull detection will NOT fire), core rises from 20 -> 51 -> 65.4 -> 60
+    const csvLines = [
+      'Timestamp,VirtualCoreTemperature,VirtualSurfaceTemperature,VirtualAmbientTemperature',
+      '0,20.0,30.0,180.0',
+      '600,35.0,55.0,180.0',
+      '1200,45.0,70.0,180.0',
+      '1800,51.0,78.0,180.0',
+      '2400,60.0,82.0,180.0',
+      '3000,65.4,80.0,180.0',
+      '3600,62.0,70.0,180.0',
+    ].join('\n');
+
+    const uploadRes = await page.request.post('/api/v1/uploads/csv', {
+      multipart: {
+        file: {
+          name: 'manual-pull-chart.csv',
+          mimeType: 'text/csv',
+          buffer: Buffer.from(csvLines, 'utf-8'),
+        },
+      },
+    });
+    expect(uploadRes.ok()).toBeTruthy();
+    const uploadJson = await uploadRes.json();
+    const csvUrl = uploadJson.data?.filePath || uploadJson.filePath || uploadJson.url;
+    expect(csvUrl).toBeTruthy();
+
+    const logRes = await page.request.post(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log`, {
+      data: {
+        rating: 5,
+        note: 'Chart pull sync test',
+        combustion_csv: csvUrl,
+        cook_duration_sec: 3600,
+        peak_temp_c: 65.4,
+      },
+    });
+    expect(logRes.ok()).toBeTruthy();
+
+    await page.goto('/history');
+    const row = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await row.getByRole('button', { name: 'Show Chart' }).click();
+    const summary = row.locator('#combustion-annotations-summary');
+    await expect(summary).toBeVisible();
+    await expect(summary.locator('.combustion-pull-summary')).toHaveCount(0);
+
+    // Manually set pull temp to 51°C and verify the open chart updates immediately
+    await row.getByRole('button', { name: 'Edit date / note' }).click();
+    const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
+    await editArea.locator('input[aria-label="Pull temperature"]').fill('51');
+    await editArea.getByRole('button', { name: 'Save' }).click();
+
+    await expect(summary.locator('.combustion-pull-summary')).toContainText('Pull: 51.0°C');
+    await expect(summary).toContainText('14.4°C carryover');
+    await expect(row.locator('canvas#combustionChart')).toBeVisible();
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
 });

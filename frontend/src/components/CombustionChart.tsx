@@ -34,6 +34,7 @@ interface CombustionChartProps {
   cookLogs?: CookLogEntry[];
   onApplyCookTime?: (cookTimeText: string) => void | Promise<void>;
   showAllSensors?: boolean;
+  pullTempC?: number | null;
 }
 
 export interface ExtractedCookMetrics {
@@ -175,7 +176,8 @@ function detectCookStartIdx(timestampsSec: number[], ambientC: (number | null)[]
 
 function detectCombustionEvents(
   data: ParsedCombustionData,
-  tempUnit: 'c' | 'f'
+  tempUnit: 'c' | 'f',
+  manualPullTempC?: number | null
 ): CombustionPhaseSummary | null {
   const { timestampsSec, coreC, surfaceC, ambientC } = data;
   const n = timestampsSec.length;
@@ -231,6 +233,43 @@ function detectCombustionEvents(
         }
       }
     }
+  }
+
+  // 3b. Manual pull temperature override: locate where the rising core curve reaches manualPullTempC
+  const hasManualPull = manualPullTempC != null && Number.isFinite(manualPullTempC);
+  if (hasManualPull) {
+    let matchedIdx: number | null = null;
+    let prevIdx: number | null = null;
+    for (let i = cookStartIdx; i <= peakIdx; i++) {
+      const ci = coreC[i];
+      if (ci == null) continue;
+      if (ci >= manualPullTempC) {
+        if (prevIdx != null && coreC[prevIdx] != null) {
+          const prevDiff = Math.abs(coreC[prevIdx]! - manualPullTempC);
+          const currDiff = Math.abs(ci - manualPullTempC);
+          matchedIdx = prevDiff <= currDiff ? prevIdx : i;
+        } else {
+          matchedIdx = i;
+        }
+        break;
+      }
+      prevIdx = i;
+    }
+    if (matchedIdx == null) {
+      let bestIdx = peakIdx;
+      let bestDiff = Infinity;
+      for (let i = cookStartIdx; i <= peakIdx; i++) {
+        const ci = coreC[i];
+        if (ci == null) continue;
+        const diff = Math.abs(ci - manualPullTempC);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      matchedIdx = bestIdx;
+    }
+    pullIdx = matchedIdx;
   }
 
   // 4. Probe Removed detection
@@ -329,7 +368,11 @@ function detectCombustionEvents(
       ? Math.max(0, timestampsSec[endIdx] - timestampsSec[pullIdx])
       : null;
 
-  const pullCoreC = pullIdx != null ? coreC[pullIdx] : null;
+  const pullCoreC = hasManualPull
+    ? manualPullTempC!
+    : pullIdx != null
+      ? coreC[pullIdx]
+      : null;
   const carryoverC =
     pullCoreC != null && peakCoreC >= pullCoreC ? peakCoreC - pullCoreC : null;
 
@@ -411,6 +454,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
   cookLogs,
   onApplyCookTime,
   showAllSensors = false,
+  pullTempC = null,
 }) => {
   const [rawData, setRawData] = useState<ParsedCombustionData | null>(null);
   const [compareData, setCompareData] = useState<{ name: string; data: ParsedCombustionData } | null>(null);
@@ -461,8 +505,8 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
   }, [csvUrl]);
 
   const annotations = useMemo(
-    () => (rawData ? detectCombustionEvents(rawData, tempUnit) : null),
-    [rawData, tempUnit]
+    () => (rawData ? detectCombustionEvents(rawData, tempUnit, pullTempC) : null),
+    [rawData, tempUnit, pullTempC]
   );
 
   // Target temp in °C (parsed from user input in active unit)
@@ -724,16 +768,38 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
     [tempUnit, showRateOfRise]
   );
 
+  const pluginStateRef = useRef({
+    annotations,
+    sliceStart,
+    sliceEnd,
+    targetTempC,
+    tempUnit,
+  });
+  pluginStateRef.current = {
+    annotations,
+    sliceStart,
+    sliceEnd,
+    targetTempC,
+    tempUnit,
+  };
+
+  useEffect(() => {
+    if (chartRef.current && typeof chartRef.current.update === 'function') {
+      chartRef.current.update('none');
+    }
+  }, [annotations, sliceStart, sliceEnd, targetTempC, tempUnit]);
+
   const annotationsPlugin = useMemo(
     () => ({
       id: 'combustionAnnotations',
       beforeDatasetsDraw(chart: any) {
-        if (!annotations) return;
+        const { annotations: curAnnotations, sliceStart: curSliceStart, sliceEnd: curSliceEnd } = pluginStateRef.current;
+        if (!curAnnotations) return;
         const { ctx, chartArea, scales } = chart;
         if (!chartArea || !scales?.x) return;
         const xScale = scales.x;
         const maxLocalIdx = (chart.data.labels?.length ?? 1) - 1;
-        const toLocal = (idx: number) => idx - sliceStart;
+        const toLocal = (idx: number) => idx - curSliceStart;
 
         const drawBand = (startOrig: number, endOrig: number, color: string) => {
           const lo = Math.max(0, Math.min(maxLocalIdx, toLocal(startOrig)));
@@ -749,19 +815,26 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
 
         ctx.save();
         // Cooking band
-        drawBand(annotations.cookStartIdx, annotations.pullIdx ?? annotations.peakIdx, 'rgba(249, 115, 22, 0.06)');
+        drawBand(curAnnotations.cookStartIdx, curAnnotations.pullIdx ?? curAnnotations.peakIdx, 'rgba(249, 115, 22, 0.06)');
         // BBQ Stall band
-        if (annotations.stallStartIdx != null && annotations.stallEndIdx != null) {
-          drawBand(annotations.stallStartIdx, annotations.stallEndIdx, 'rgba(234, 179, 8, 0.14)');
+        if (curAnnotations.stallStartIdx != null && curAnnotations.stallEndIdx != null) {
+          drawBand(curAnnotations.stallStartIdx, curAnnotations.stallEndIdx, 'rgba(234, 179, 8, 0.14)');
         }
         // Resting band
-        if (annotations.pullIdx != null) {
-          const restEnd = annotations.probeRemovedIdx ?? sliceEnd;
-          drawBand(annotations.pullIdx, restEnd, 'rgba(59, 130, 246, 0.08)');
+        if (curAnnotations.pullIdx != null) {
+          const restEnd = curAnnotations.probeRemovedIdx ?? curSliceEnd;
+          drawBand(curAnnotations.pullIdx, restEnd, 'rgba(59, 130, 246, 0.08)');
         }
         ctx.restore();
       },
       afterDatasetsDraw(chart: any) {
+        const {
+          annotations: curAnnotations,
+          sliceStart: curSliceStart,
+          sliceEnd: curSliceEnd,
+          targetTempC: curTargetTempC,
+          tempUnit: curTempUnit,
+        } = pluginStateRef.current;
         const { ctx, chartArea, scales } = chart;
         if (!chartArea || !scales?.x || !scales?.y) return;
         const xScale = scales.x;
@@ -772,8 +845,8 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         ctx.textBaseline = 'middle';
 
         // Horizontal target temp line
-        if (targetTempC != null) {
-          const targetDisplay = tempUnit === 'f' ? (targetTempC * 9) / 5 + 32 : targetTempC;
+        if (curTargetTempC != null) {
+          const targetDisplay = curTempUnit === 'f' ? (curTargetTempC * 9) / 5 + 32 : curTargetTempC;
           const y = yScale.getPixelForValue(targetDisplay);
           if (y >= chartArea.top && y <= chartArea.bottom) {
             ctx.beginPath();
@@ -785,7 +858,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
             ctx.stroke();
             ctx.setLineDash([]);
 
-            const label = `Target ${targetDisplay.toFixed(1)}°${tempUnit.toUpperCase()}`;
+            const label = `Target ${targetDisplay.toFixed(1)}°${curTempUnit.toUpperCase()}`;
             const w = ctx.measureText(label).width + 10;
             const py = Math.max(chartArea.top + 2, y - 18);
             ctx.fillStyle = '#0d9488';
@@ -796,10 +869,10 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         }
 
         // Vertical event markers
-        if (annotations) {
-          for (const marker of annotations.markers) {
-            const localIdx = marker.index - sliceStart;
-            if (localIdx < 0 || localIdx > sliceEnd - sliceStart) continue;
+        if (curAnnotations) {
+          for (const marker of curAnnotations.markers) {
+            const localIdx = marker.index - curSliceStart;
+            if (localIdx < 0 || localIdx > curSliceEnd - curSliceStart) continue;
             const x = xScale.getPixelForValue(localIdx);
             if (x < chartArea.left || x > chartArea.right) continue;
 
@@ -837,7 +910,7 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
         ctx.restore();
       },
     }),
-    [annotations, sliceStart, sliceEnd, targetTempC, tempUnit]
+    []
   );
 
   useEffect(() => {
@@ -1147,6 +1220,12 @@ export const CombustionChart: React.FC<CombustionChartProps> = ({
             >
               <strong style={{ color: '#3b82f6' }}>Rest:</strong> {formatDuration(annotations.restDurationSec)}
             </button>
+          )}
+
+          {annotations.pullCoreC != null && (
+            <span className="combustion-pull-summary">
+              <strong style={{ color: '#f59e0b' }}>Pull:</strong> {fmtTempVal(annotations.pullCoreC)}
+            </span>
           )}
 
           <span>

@@ -1733,6 +1733,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               tempUnit={temp === 'f' ? 'f' : 'c'}
               recipeTitle={recipe.title}
               cookLogs={cookLog}
+              pullTempC={cookLog.find((c: any) => c.combustion_csv === recipe.combustion_csv)?.pull_temp_c ?? null}
               previousCsvUrl={
                 cookLog.find((c: any) => c.combustion_csv && c.combustion_csv !== recipe.combustion_csv)?.combustion_csv || null
               }
@@ -2491,6 +2492,7 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                               : 'c'
                           }
                           recipeTitle={recipe.title}
+                          pullTempC={entry.pull_temp_c ?? null}
                         />
                       </React.Suspense>
                     </div>

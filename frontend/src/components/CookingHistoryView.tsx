@@ -1937,6 +1937,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                   tempUnit={tempUnit}
                                   recipeTitle={entry.recipe_title}
                                   showAllSensors={showAllSensors}
+                                  pullTempC={entry.pull_temp_c ?? null}
                                 />
                               </React.Suspense>
                             </div>
