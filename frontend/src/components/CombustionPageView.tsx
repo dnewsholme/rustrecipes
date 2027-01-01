@@ -5,6 +5,13 @@ import { api, resolveUploadUrl } from '../api';
 import { LiveProbePanel } from './LiveProbePanel';
 import { showToast } from './Toast';
 import { base64ToFile, consumePendingSharedFile } from '../utils/nativeBle';
+import {
+  COOK_SOURCE_GROUPS,
+  formatCookTemp,
+  formatCookTempForInput,
+  getCookSourceStyle,
+  parseCookTempToC,
+} from '../utils/cookSources';
 
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
@@ -156,6 +163,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [editRating, setEditRating] = useState<number | null>(null);
   const [editNote, setEditNote] = useState('');
   const [editPullTemp, setEditPullTemp] = useState('');
+  const [editCookSource, setEditCookSource] = useState('');
+  const [editCookTemp, setEditCookTemp] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -182,6 +191,13 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
       }
       nextPullTempC = rounded;
     }
+    const parsedCookTemp = parseCookTempToC(editCookTemp, tempUnit);
+    if (parsedCookTemp.error) {
+      showToast(parsedCookTemp.error, { kind: 'error' });
+      return;
+    }
+    const nextCookSource = editCookSource.trim() || null;
+    const nextCookTempC = parsedCookTemp.value;
     const nextCarryoverC =
       nextPullTempC != null && entry.peak_temp_c != null
         ? Math.round(Math.max(0, entry.peak_temp_c - nextPullTempC) * 10) / 10
@@ -194,7 +210,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         editRating,
         editNote.trim(),
         undefined,
-        nextPullTempC
+        nextPullTempC,
+        { cookSource: nextCookSource, cookTempC: nextCookTempC }
       );
       setHistory((prev) =>
         prev.map((x) =>
@@ -205,6 +222,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                 note: editNote.trim(),
                 pull_temp_c: nextPullTempC,
                 carryover_c: nextCarryoverC,
+                cook_source: nextCookSource,
+                cook_temp_c: nextCookTempC,
               }
             : x
         )
@@ -246,7 +265,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
       if (!q) return true;
       return (
         h.recipe_title.toLowerCase().includes(q) ||
-        (h.note || '').toLowerCase().includes(q)
+        (h.note || '').toLowerCase().includes(q) ||
+        (h.cook_source || '').toLowerCase().includes(q)
       );
     });
   }, [probeHistory, historyQuery, showAllUnassignedOnly]);
@@ -309,6 +329,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
         pull_temp_c: entry.pull_temp_c ?? null,
         peak_temp_c: entry.peak_temp_c ?? null,
         carryover_c: entry.carryover_c ?? null,
+        cook_source: entry.cook_source ?? null,
+        cook_temp_c: entry.cook_temp_c ?? null,
       });
       await api.deleteCookLog(entry.recipe_id, entry.id).catch(() => {});
       setReassignTargets((prev) => {
@@ -620,19 +642,57 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                           onChange={(e) => setEditNote(e.target.value)}
                           style={{ fontSize: '0.8rem', padding: '0.3rem 0.55rem', minHeight: 32 }}
                         />
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                          <span>Pull (°{tempUnit.toUpperCase()})</span>
-                          <input
-                            type="number"
-                            step="0.1"
-                            className="input"
-                            aria-label="Pull temperature"
-                            placeholder={tempUnit === 'f' ? 'e.g. 124' : 'e.g. 51'}
-                            value={editPullTemp}
-                            onChange={(e) => setEditPullTemp(e.target.value)}
-                            style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 88 }}
-                          />
-                        </label>
+                        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                            <span>Method</span>
+                            <select
+                              className="input"
+                              aria-label="Cook source"
+                              value={editCookSource}
+                              onChange={(e) => setEditCookSource(e.target.value)}
+                              style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, minWidth: 140 }}
+                            >
+                              <option value="">None</option>
+                              {COOK_SOURCE_GROUPS.map((group) => (
+                                <optgroup key={group.label} label={group.label}>
+                                  {group.options.map((opt) => (
+                                    <option key={opt} value={opt}>{opt}</option>
+                                  ))}
+                                </optgroup>
+                              ))}
+                              {editCookSource &&
+                                !COOK_SOURCE_GROUPS.some((g) => g.options.includes(editCookSource)) && (
+                                  <option value={editCookSource}>{editCookSource}</option>
+                                )}
+                            </select>
+                          </label>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                            <span>Set (°{tempUnit.toUpperCase()})</span>
+                            <input
+                              type="number"
+                              step="1"
+                              className="input"
+                              aria-label="Cook temperature"
+                              placeholder={tempUnit === 'f' ? 'e.g. 375' : 'e.g. 190'}
+                              value={editCookTemp}
+                              onChange={(e) => setEditCookTemp(e.target.value)}
+                              style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 88 }}
+                            />
+                          </label>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                            <span>Pull (°{tempUnit.toUpperCase()})</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              className="input"
+                              aria-label="Pull temperature"
+                              placeholder={tempUnit === 'f' ? 'e.g. 124' : 'e.g. 51'}
+                              value={editPullTemp}
+                              onChange={(e) => setEditPullTemp(e.target.value)}
+                              style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 88 }}
+                            />
+                          </label>
+                        </div>
                         <div style={{ display: 'flex', gap: '0.35rem' }}>
                           <button
                             type="button"
@@ -675,6 +735,8 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                                   ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
                                   : ''
                               );
+                              setEditCookSource(entry.cook_source || '');
+                              setEditCookTemp(formatCookTempForInput(entry.cook_temp_c, tempUnit));
                             }}
                           >
                             {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
@@ -683,6 +745,25 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                       </>
                     )}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.35rem', fontSize: '0.74rem' }}>
+                      {(entry.cook_source || entry.cook_temp_c != null) && (() => {
+                        const style = getCookSourceStyle(entry.cook_source);
+                        const tempStr = formatCookTemp(entry.cook_temp_c, tempUnit);
+                        const label = [entry.cook_source, tempStr].filter(Boolean).join(' · ');
+                        return (
+                          <span
+                            className="badge"
+                            style={{
+                              background: style.bg,
+                              border: `1px solid ${style.border}`,
+                              color: style.color,
+                              fontWeight: 600,
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {label}
+                          </span>
+                        );
+                      })()}
                       {entry.cook_duration_sec != null && (
                         <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
                       )}

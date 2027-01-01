@@ -4101,6 +4101,10 @@ struct AddCookLogRequest {
     peak_temp_c: Option<f64>,
     #[serde(default)]
     carryover_c: Option<f64>,
+    #[serde(default)]
+    cook_source: Option<String>,
+    #[serde(default)]
+    cook_temp_c: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -4315,6 +4319,16 @@ async fn add_cook_log_api(
             "'combustion_csv' must be a valid same-origin /uploads/*.csv path",
         ));
     }
+    if let Some(t) = payload.cook_temp_c
+        && (!t.is_finite() || !(0.0..=600.0).contains(&t))
+    {
+        return Err(bad_request("'cook_temp_c' must be between 0 and 600 °C"));
+    }
+    if let Some(ref s) = payload.cook_source
+        && s.trim().chars().count() > 64
+    {
+        return Err(bad_request("'cook_source' must be 64 characters or fewer"));
+    }
     let uid = user.id.clone();
     let note = payload.note.unwrap_or_default();
     let rating = payload.rating;
@@ -4325,6 +4339,8 @@ async fn add_cook_log_api(
         pull_temp_c: payload.pull_temp_c,
         peak_temp_c: payload.peak_temp_c,
         carryover_c: payload.carryover_c,
+        cook_source: payload.cook_source,
+        cook_temp_c: payload.cook_temp_c,
     };
     let entry = blocking(move || storage::add_cook_log_with_meta(&id, &uid, rating, &note, &meta))
         .await?
@@ -4347,6 +4363,10 @@ struct UpdateCookLogRequest {
     made_at: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pull_temp_c: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cook_source: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    cook_temp_c: Option<Option<f64>>,
 }
 
 async fn update_cook_log_api(
@@ -4364,16 +4384,28 @@ async fn update_cook_log_api(
     {
         return Err(bad_request("'pull_temp_c' must be between 0 and 300 °C"));
     }
+    if let Some(Some(t)) = payload.cook_temp_c
+        && (!t.is_finite() || !(0.0..=600.0).contains(&t))
+    {
+        return Err(bad_request("'cook_temp_c' must be between 0 and 600 °C"));
+    }
+    if let Some(Some(ref s)) = payload.cook_source
+        && s.trim().chars().count() > 64
+    {
+        return Err(bad_request("'cook_source' must be 64 characters or fewer"));
+    }
     let uid = user.id.clone();
-    let rating = payload.rating;
-    let note = payload.note.unwrap_or_default();
-    let made_at = payload.made_at;
-    let pull_temp_c = payload.pull_temp_c;
-    let updated = blocking(move || {
-        storage::update_cook_log(&log_id, &uid, rating, &note, made_at, pull_temp_c)
-    })
-    .await?
-    .map_err(|e| ApiError::Internal(format!("failed to update cook log: {e}")))?;
+    let patch = storage::CookLogUpdate {
+        rating: payload.rating,
+        note: payload.note.unwrap_or_default(),
+        made_at: payload.made_at,
+        pull_temp_c: payload.pull_temp_c,
+        cook_source: payload.cook_source,
+        cook_temp_c: payload.cook_temp_c,
+    };
+    let updated = blocking(move || storage::update_cook_log(&log_id, &uid, &patch))
+        .await?
+        .map_err(|e| ApiError::Internal(format!("failed to update cook log: {e}")))?;
     if updated == 0 {
         return Err(ApiError::NotFound);
     }
@@ -7696,6 +7728,8 @@ mod tests {
                 pull_temp_c: Some(59.9),
                 peak_temp_c: Some(65.4),
                 carryover_c: Some(5.5),
+                cook_source: Some("Air Fryer".to_string()),
+                cook_temp_c: Some(190.0),
             },
         )
         .unwrap();
@@ -7727,8 +7761,14 @@ mod tests {
                     .header("Cookie", &cookie)
                     .header("Content-Type", "application/json")
                     .body(Body::from(
-                        serde_json::json!({ "rating": 5, "note": "fixed pull", "pull_temp_c": 51.0 })
-                            .to_string(),
+                        serde_json::json!({
+                            "rating": 5,
+                            "note": "fixed pull",
+                            "pull_temp_c": 51.0,
+                            "cook_source": "Convection Oven",
+                            "cook_temp_c": 200.0
+                        })
+                        .to_string(),
                     ))
                     .unwrap(),
             )
@@ -7741,8 +7781,28 @@ mod tests {
             .unwrap();
         assert_eq!(after_set.pull_temp_c, Some(51.0));
         assert_eq!(after_set.carryover_c, Some(14.4));
+        assert_eq!(after_set.cook_source.as_deref(), Some("Convection Oven"));
+        assert_eq!(after_set.cook_temp_c, Some(200.0));
 
-        // Omitting pull_temp_c preserves existing pull_temp_c and carryover_c
+        let bad_cook_temp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 5, "note": "too hot", "cook_temp_c": 999.0 })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_cook_temp.status(), StatusCode::BAD_REQUEST);
+
+        // Omitting pull_temp_c/cook_source/cook_temp_c preserves existing values
         let omit_pull = app
             .clone()
             .oneshot(
@@ -7765,8 +7825,10 @@ mod tests {
             .unwrap();
         assert_eq!(after_omit.pull_temp_c, Some(51.0));
         assert_eq!(after_omit.carryover_c, Some(14.4));
+        assert_eq!(after_omit.cook_source.as_deref(), Some("Convection Oven"));
+        assert_eq!(after_omit.cook_temp_c, Some(200.0));
 
-        // Passing pull_temp_c: null clears pull_temp_c and carryover_c
+        // Passing null clears pull_temp_c, carryover_c, cook_source, and cook_temp_c
         let clear_pull = app
             .clone()
             .oneshot(
@@ -7776,8 +7838,14 @@ mod tests {
                     .header("Cookie", &cookie)
                     .header("Content-Type", "application/json")
                     .body(Body::from(
-                        serde_json::json!({ "rating": 4, "note": "clear pull", "pull_temp_c": null })
-                            .to_string(),
+                        serde_json::json!({
+                            "rating": 4,
+                            "note": "clear pull",
+                            "pull_temp_c": null,
+                            "cook_source": null,
+                            "cook_temp_c": null
+                        })
+                        .to_string(),
                     ))
                     .unwrap(),
             )
@@ -7790,6 +7858,8 @@ mod tests {
             .unwrap();
         assert_eq!(after_clear.pull_temp_c, None);
         assert_eq!(after_clear.carryover_c, None);
+        assert_eq!(after_clear.cook_source, None);
+        assert_eq!(after_clear.cook_temp_c, None);
 
         let _ = storage::delete_recipe(&rid);
         let _ = storage::delete_user(&uid);

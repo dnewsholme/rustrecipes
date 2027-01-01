@@ -407,4 +407,100 @@ test.describe('Combustion Data', () => {
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log/${encodeURIComponent(logEntry.id)}`);
     await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
   });
+
+  test('supports cook source and cook temp in cooking history and combustion probe histories', async ({ page }) => {
+    const uniqueTitle = `Cook Source Test ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['500g chicken wings'],
+        markdown: '1. Cook wings until crispy.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const createdRecipe = await createRes.json();
+    const recipeId = createdRecipe.id;
+
+    // 1. Quick-log a cook in /history with Air Fryer @ 190°C
+    await page.goto('/history');
+    await expect(page.locator('#cooking-history-page')).toBeVisible();
+    await page.getByRole('button', { name: 'Log Cook' }).click();
+    const quickForm = page.locator('#cooking-history-page form').first();
+    await quickForm.locator('select').first().selectOption(recipeId);
+    await quickForm.locator('select[aria-label="Cook source"]').selectOption('Air Fryer');
+    await quickForm.locator('input[aria-label="Cook temperature"]').fill('190');
+    await quickForm.locator('input[placeholder*="Optional note"]').fill('Crispy air fryer batch');
+    await quickForm.getByRole('button', { name: 'Save Cook' }).click();
+
+    const quickRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(quickRow).toContainText('Air Fryer · 190°C');
+    await expect(quickRow).toContainText('Crispy air fryer batch');
+
+    await page.reload();
+    const reloadedQuickRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(reloadedQuickRow).toContainText('Air Fryer · 190°C');
+
+    // 2. Edit an entry with probe data in /history to set Convection Oven @ 200°C + Pull 51°C
+    const probeLogRes = await page.request.post(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log`, {
+      data: {
+        rating: 4,
+        note: 'Oven probe test',
+        combustion_csv: '/uploads/cook-source-test.csv',
+        cook_duration_sec: 2400,
+        rest_duration_sec: 300,
+        pull_temp_c: 55.0,
+        peak_temp_c: 65.4,
+        carryover_c: 10.4,
+      },
+    });
+    expect(probeLogRes.ok()).toBeTruthy();
+    const probeLogEntry = await probeLogRes.json();
+
+    await page.reload();
+    const probeRow = page.locator('#cooking-history-page li', { hasText: 'Oven probe test' }).first();
+    await probeRow.getByRole('button', { name: 'Edit date / note' }).click();
+    const editArea = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).filter({ has: page.locator('select[aria-label="Cook source"]') }).first();
+    await editArea.locator('select[aria-label="Cook source"]').selectOption('Convection Oven');
+    await editArea.locator('input[aria-label="Cook temperature"]').fill('200');
+    await editArea.locator('input[aria-label="Pull temperature"]').fill('51');
+    await editArea.getByRole('button', { name: 'Save' }).click();
+
+    const editedProbeRow = page.locator('#cooking-history-page li', { hasText: 'Oven probe test' }).first();
+    await expect(editedProbeRow).toContainText('Convection Oven · 200°C');
+    await expect(editedProbeRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+
+    // 3. Toggle to °F and verify conversion (200°C -> 392°F)
+    await page.locator('#cooking-history-page').getByRole('button', { name: /°C/ }).first().click();
+    await expect(editedProbeRow).toContainText('Convection Oven · 392°F');
+    // Toggle back to °C
+    await page.locator('#cooking-history-page').getByRole('button', { name: /°F/ }).first().click();
+    await expect(editedProbeRow).toContainText('Convection Oven · 200°C');
+
+    // 4. Search filtering by cook source
+    const searchInput = page.locator('#cooking-history-page input[placeholder*="Search recipe"]');
+    await searchInput.fill('Convection Oven');
+    await expect(page.locator('#cooking-history-page li', { hasText: 'Oven probe test' })).toBeVisible();
+    await expect(page.locator('#cooking-history-page li', { hasText: 'Crispy air fryer batch' })).toHaveCount(0);
+    await searchInput.fill('');
+
+    // 5. Verify & edit cook source/temp on /combustion Probe Histories tab
+    await page.goto('/combustion');
+    await page.click('#combustion-tab-history');
+    const combRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
+    await expect(combRow).toContainText('Convection Oven · 200°C');
+
+    await combRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await combRow.locator('select[aria-label="Cook source"]').selectOption('Charcoal BBQ');
+    await combRow.locator('input[aria-label="Cook temperature"]').fill('220');
+    await combRow.getByRole('button', { name: 'Save' }).click();
+    await expect(combRow).toContainText('Charcoal BBQ · 220°C');
+
+    await page.reload();
+    await page.click('#combustion-tab-history');
+    const reloadedCombRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
+    await expect(reloadedCombRow).toContainText('Charcoal BBQ · 220°C');
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log/${encodeURIComponent(probeLogEntry.id)}`);
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
 });

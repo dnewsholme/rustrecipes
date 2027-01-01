@@ -917,7 +917,7 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "update_cook_log",
-            "description": "Update the rating (1-5), note, made_at unix timestamp, and/or pull_temp_c (0-300 °C, or null to clear) on a cook log / Combustion history entry owned by the authenticated user. Carryover temperature is recalculated automatically when peak_temp_c is present.",
+            "description": "Update the rating (1-5), note, made_at unix timestamp, pull_temp_c (0-300 °C, or null to clear), cook_source (e.g. Convection Oven, Air Fryer, Charcoal BBQ, or null), and/or cook_temp_c (0-600 °C, or null) on a cook log entry owned by the authenticated user. Carryover temperature is recalculated automatically when peak_temp_c is present.",
             "inputSchema": {
                 "type": "object",
                 "required": ["log_id"],
@@ -926,7 +926,9 @@ pub fn tool_catalog() -> Vec<Value> {
                     "rating": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 },
                     "note": { "type": "string" },
                     "made_at": { "type": "integer", "minimum": 1 },
-                    "pull_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 300 }
+                    "pull_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 300 },
+                    "cook_source": { "type": ["string", "null"], "maxLength": 64 },
+                    "cook_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 600 }
                 }
             }
         }),
@@ -1707,6 +1709,14 @@ async fn tools_call(
                         .get("carryover_c")
                         .and_then(Value::as_f64)
                         .filter(|v| v.is_finite()),
+                    cook_source: args
+                        .get("cook_source")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string()),
+                    cook_temp_c: args
+                        .get("cook_temp_c")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite() && (0.0..=600.0).contains(v)),
                 };
                 match storage::add_cook_log_with_meta(id, &c.id, rating, note, &meta) {
                     Ok(entry) => tool_text(&serde_json::to_value(entry).unwrap_or(Value::Null)),
@@ -1959,7 +1969,40 @@ async fn tools_call(
                         }
                     },
                 };
-                match storage::update_cook_log(log_id, &c.id, rating, note, made_at, pull_temp_c) {
+                let cook_source = match args.get("cook_source") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(s)) => {
+                        if s.trim().chars().count() > 64 {
+                            return Err(RpcError::params(
+                                "cook_source must be 64 characters or fewer",
+                            ));
+                        }
+                        Some(Some(s.clone()))
+                    }
+                    _ => return Err(RpcError::params("cook_source must be a string or null")),
+                };
+                let cook_temp_c = match args.get("cook_temp_c") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(v) => match v.as_f64() {
+                        Some(t) if t.is_finite() && (0.0..=600.0).contains(&t) => Some(Some(t)),
+                        _ => {
+                            return Err(RpcError::params(
+                                "cook_temp_c must be a number between 0 and 600 °C, or null",
+                            ));
+                        }
+                    },
+                };
+                let patch = storage::CookLogUpdate {
+                    rating,
+                    note: note.to_string(),
+                    made_at,
+                    pull_temp_c,
+                    cook_source,
+                    cook_temp_c,
+                };
+                match storage::update_cook_log(log_id, &c.id, &patch) {
                     Ok(0) => tool_error(format!("Cook log not found: {log_id}")),
                     Ok(_) => tool_text(&json!({ "ok": true, "updated": log_id })),
                     Err(e) => tool_error(format!("Failed to update cook log: {e}")),

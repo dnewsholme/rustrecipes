@@ -499,6 +499,8 @@ pub fn db_init(
             pull_temp_c REAL,
             peak_temp_c REAL,
             carryover_c REAL,
+            cook_source TEXT,
+            cook_temp_c REAL,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )",
         [],
@@ -510,6 +512,8 @@ pub fn db_init(
         "ALTER TABLE recipe_cook_log ADD COLUMN pull_temp_c REAL",
         "ALTER TABLE recipe_cook_log ADD COLUMN peak_temp_c REAL",
         "ALTER TABLE recipe_cook_log ADD COLUMN carryover_c REAL",
+        "ALTER TABLE recipe_cook_log ADD COLUMN cook_source TEXT",
+        "ALTER TABLE recipe_cook_log ADD COLUMN cook_temp_c REAL",
     ] {
         let _ = conn.execute(col_sql, []);
     }
@@ -538,11 +542,13 @@ pub fn db_init(
                  pull_temp_c REAL,
                  peak_temp_c REAL,
                  carryover_c REAL,
+                 cook_source TEXT,
+                 cook_temp_c REAL,
                  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
              );
              INSERT INTO recipe_cook_log_new
-                 (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c)
-             SELECT id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c
+                 (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c)
+             SELECT id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c
              FROM recipe_cook_log;
              DROP TABLE recipe_cook_log;
              ALTER TABLE recipe_cook_log_new RENAME TO recipe_cook_log;
@@ -4961,6 +4967,10 @@ pub struct CookLogEntry {
     pub peak_temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub carryover_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_temp_c: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -4971,6 +4981,18 @@ pub struct CookLogMeta {
     pub pull_temp_c: Option<f64>,
     pub peak_temp_c: Option<f64>,
     pub carryover_c: Option<f64>,
+    pub cook_source: Option<String>,
+    pub cook_temp_c: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CookLogUpdate {
+    pub rating: Option<i32>,
+    pub note: String,
+    pub made_at: Option<i64>,
+    pub pull_temp_c: Option<Option<f64>>,
+    pub cook_source: Option<Option<String>>,
+    pub cook_temp_c: Option<Option<f64>>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -5025,6 +5047,10 @@ pub struct RecentCookLogEntry {
     pub peak_temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub carryover_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cook_temp_c: Option<f64>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -5063,10 +5089,20 @@ pub fn add_cook_log_with_meta(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let cook_source = meta
+        .cook_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(64).collect::<String>());
+    let cook_temp_c = meta
+        .cook_temp_c
+        .filter(|v| v.is_finite())
+        .map(|v| (v * 10.0).round() / 10.0);
     conn.execute(
         "INSERT INTO recipe_cook_log \
-            (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            (id, recipe_id, user_id, rating, note, made_at, combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         rusqlite::params![
             &id,
             recipe_id,
@@ -5080,6 +5116,8 @@ pub fn add_cook_log_with_meta(
             meta.pull_temp_c,
             meta.peak_temp_c,
             meta.carryover_c,
+            &cook_source,
+            cook_temp_c,
         ],
     )
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -5097,6 +5135,8 @@ pub fn add_cook_log_with_meta(
         pull_temp_c: meta.pull_temp_c,
         peak_temp_c: meta.peak_temp_c,
         carryover_c: meta.carryover_c,
+        cook_source,
+        cook_temp_c,
     })
 }
 
@@ -5108,7 +5148,8 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let mut stmt = match conn.prepare(
         "SELECT id, recipe_id, user_id, rating, note, made_at, \
-                combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c \
+                combustion_csv, cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, \
+                cook_source, cook_temp_c \
          FROM recipe_cook_log WHERE recipe_id = ?1 AND user_id = ?2 ORDER BY made_at DESC",
     ) {
         Ok(s) => s,
@@ -5128,6 +5169,8 @@ pub fn list_cook_logs(recipe_id: &str, user_id: &str) -> Vec<CookLogEntry> {
             pull_temp_c: row.get(9).ok().flatten(),
             peak_temp_c: row.get(10).ok().flatten(),
             carryover_c: row.get(11).ok().flatten(),
+            cook_source: row.get(12).ok().flatten(),
+            cook_temp_c: row.get(13).ok().flatten(),
         })
     })
     .map(|iter| iter.flatten().collect())
@@ -5257,7 +5300,8 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
     let mut stmt = match conn.prepare(
         "SELECT c.id, c.recipe_id, COALESCE(r.title, CASE WHEN c.recipe_id = 'unassigned' THEN 'Unassigned' ELSE c.recipe_id END), c.rating, c.note, c.made_at, \
                 c.combustion_csv, c.cook_duration_sec, c.rest_duration_sec, \
-                c.pull_temp_c, c.peak_temp_c, c.carryover_c \
+                c.pull_temp_c, c.peak_temp_c, c.carryover_c, \
+                c.cook_source, c.cook_temp_c \
          FROM recipe_cook_log c \
          LEFT JOIN recipes r ON r.id = c.recipe_id \
          WHERE c.user_id = ?1 \
@@ -5281,6 +5325,8 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
             pull_temp_c: row.get(9)?,
             peak_temp_c: row.get(10)?,
             carryover_c: row.get(11)?,
+            cook_source: row.get(12).ok().flatten(),
+            cook_temp_c: row.get(13).ok().flatten(),
         })
     })
     .map(|iter| iter.flatten().collect())
@@ -5290,68 +5336,96 @@ pub fn list_recent_cook_logs(user_id: &str, limit: usize) -> Vec<RecentCookLogEn
 pub fn update_cook_log(
     log_id: &str,
     user_id: &str,
-    rating: Option<i32>,
-    note: &str,
-    made_at: Option<i64>,
-    pull_temp_c: Option<Option<f64>>,
+    patch: &CookLogUpdate,
 ) -> Result<usize, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-    let clamped_rating = rating.map(|r| r.clamp(1, 5));
-    let clean_note = note.trim();
-    let updated = match pull_temp_c {
-        None => {
-            if let Some(ts) = made_at.filter(|&t| t > 0) {
-                conn.execute(
-                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3 WHERE id = ?4 AND user_id = ?5",
-                    rusqlite::params![clamped_rating, clean_note, ts, log_id, user_id],
-                )
-            } else {
-                conn.execute(
-                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2 WHERE id = ?3 AND user_id = ?4",
-                    rusqlite::params![clamped_rating, clean_note, log_id, user_id],
-                )
-            }
-        }
-        Some(None) => {
-            if let Some(ts) = made_at.filter(|&t| t > 0) {
-                conn.execute(
-                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3, pull_temp_c = NULL, carryover_c = NULL WHERE id = ?4 AND user_id = ?5",
-                    rusqlite::params![clamped_rating, clean_note, ts, log_id, user_id],
-                )
-            } else {
-                conn.execute(
-                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, pull_temp_c = NULL, carryover_c = NULL WHERE id = ?3 AND user_id = ?4",
-                    rusqlite::params![clamped_rating, clean_note, log_id, user_id],
-                )
-            }
-        }
+    type ExistingCookLogRow = (
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<String>,
+        Option<f64>,
+    );
+    let existing: Option<ExistingCookLogRow> = match conn.query_row(
+        "SELECT made_at, pull_temp_c, peak_temp_c, carryover_c, cook_source, cook_temp_c \
+         FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![log_id, user_id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        },
+    ) {
+        Ok(v) => Some(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(std::io::Error::new(std::io::ErrorKind::Other, e)),
+    };
+    let Some((
+        existing_made_at,
+        existing_pull,
+        existing_peak,
+        existing_carryover,
+        existing_source,
+        existing_cook_temp,
+    )) = existing
+    else {
+        return Ok(0);
+    };
+    let clamped_rating = patch.rating.map(|r| r.clamp(1, 5));
+    let clean_note = patch.note.trim();
+    let next_made_at = patch.made_at.filter(|&t| t > 0).unwrap_or(existing_made_at);
+    let (next_pull, next_carryover) = match patch.pull_temp_c {
+        None => (existing_pull, existing_carryover),
+        Some(None) => (None, None),
         Some(Some(raw)) => {
             let rounded = (raw * 10.0).round() / 10.0;
-            let existing_peak: Option<f64> = conn
-                .query_row(
-                    "SELECT peak_temp_c FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
-                    rusqlite::params![log_id, user_id],
-                    |row| row.get(0),
-                )
-                .ok()
-                .flatten();
-            let next_carryover =
-                existing_peak.map(|peak| ((peak - rounded).max(0.0) * 10.0).round() / 10.0);
-            if let Some(ts) = made_at.filter(|&t| t > 0) {
-                conn.execute(
-                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3, pull_temp_c = ?4, carryover_c = ?5 WHERE id = ?6 AND user_id = ?7",
-                    rusqlite::params![clamped_rating, clean_note, ts, rounded, next_carryover, log_id, user_id],
-                )
+            let carry = existing_peak.map(|peak| ((peak - rounded).max(0.0) * 10.0).round() / 10.0);
+            (Some(rounded), carry)
+        }
+    };
+    let next_source = match patch.cook_source {
+        None => existing_source,
+        Some(None) => None,
+        Some(Some(ref s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
             } else {
-                conn.execute(
-                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, pull_temp_c = ?3, carryover_c = ?4 WHERE id = ?5 AND user_id = ?6",
-                    rusqlite::params![clamped_rating, clean_note, rounded, next_carryover, log_id, user_id],
-                )
+                Some(trimmed.chars().take(64).collect::<String>())
             }
         }
-    }
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    };
+    let next_cook_temp = match patch.cook_temp_c {
+        None => existing_cook_temp,
+        Some(None) => None,
+        Some(Some(raw)) => Some((raw * 10.0).round() / 10.0),
+    };
+    let updated = conn
+        .execute(
+            "UPDATE recipe_cook_log \
+             SET rating = ?1, note = ?2, made_at = ?3, pull_temp_c = ?4, carryover_c = ?5, \
+                 cook_source = ?6, cook_temp_c = ?7 \
+             WHERE id = ?8 AND user_id = ?9",
+            rusqlite::params![
+                clamped_rating,
+                clean_note,
+                next_made_at,
+                next_pull,
+                next_carryover,
+                next_source,
+                next_cook_temp,
+                log_id,
+                user_id
+            ],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     if updated > 0 {
         bump_recipes_version();
     }
@@ -5389,11 +5463,14 @@ pub fn link_unassigned_probe_cooks(
         Option<f64>,
         Option<f64>,
         Option<f64>,
+        Option<String>,
+        Option<f64>,
     )> = {
         let mut stmt = conn
             .prepare(
                 "SELECT id, recipe_id, user_id, made_at, rating, note, combustion_csv, \
-                        cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c \
+                        cook_duration_sec, rest_duration_sec, pull_temp_c, peak_temp_c, carryover_c, \
+                        cook_source, cook_temp_c \
                  FROM recipe_cook_log \
                  WHERE combustion_csv IS NOT NULL \
                    AND TRIM(combustion_csv) != '' \
@@ -5415,6 +5492,8 @@ pub fn link_unassigned_probe_cooks(
                     r.get(9)?,
                     r.get(10)?,
                     r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
                 ))
             })
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -5442,6 +5521,8 @@ pub fn link_unassigned_probe_cooks(
         pull_c,
         peak_c,
         carry_c,
+        p_cook_source,
+        p_cook_temp_c,
     ) in probe_cooks
     {
         let is_unassigned = p_recipe_id == "unassigned";
@@ -5516,9 +5597,11 @@ pub fn link_unassigned_probe_cooks(
                  pull_temp_c = COALESCE(pull_temp_c, ?4), \
                  peak_temp_c = COALESCE(peak_temp_c, ?5), \
                  carryover_c = COALESCE(carryover_c, ?6), \
-                 rating = ?7, \
-                 note = ?8 \
-             WHERE id = ?9 AND user_id = ?10",
+                 cook_source = COALESCE(cook_source, ?7), \
+                 cook_temp_c = COALESCE(cook_temp_c, ?8), \
+                 rating = ?9, \
+                 note = ?10 \
+             WHERE id = ?11 AND user_id = ?12",
             rusqlite::params![
                 csv,
                 cook_dur,
@@ -5526,6 +5609,8 @@ pub fn link_unassigned_probe_cooks(
                 pull_c,
                 peak_c,
                 carry_c,
+                p_cook_source,
+                p_cook_temp_c,
                 merged_rating,
                 merged_note,
                 t_id,
@@ -8602,7 +8687,17 @@ mod tests {
         let orig_ts = log.made_at;
         let backdated = orig_ts - 3 * 86_400;
         assert_eq!(
-            update_cook_log(&log.id, &uid, Some(5), "Backdated", Some(backdated), None).unwrap(),
+            update_cook_log(
+                &log.id,
+                &uid,
+                &CookLogUpdate {
+                    rating: Some(5),
+                    note: "Backdated".to_string(),
+                    made_at: Some(backdated),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
             1
         );
         let logs = list_cook_logs(&rid, &uid);
@@ -8612,12 +8707,21 @@ mod tests {
 
         // Updating without made_at preserves existing made_at
         assert_eq!(
-            update_cook_log(&log.id, &uid, Some(4), "Keep date", None, None).unwrap(),
+            update_cook_log(
+                &log.id,
+                &uid,
+                &CookLogUpdate {
+                    rating: Some(4),
+                    note: "Keep date".to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
             1
         );
         assert_eq!(list_cook_logs(&rid, &uid)[0].made_at, backdated);
 
-        // Updating and clearing pull_temp_c recalculates carryover_c when peak_temp_c is set
+        // Updating and clearing pull_temp_c, cook_source, and cook_temp_c
         let probe_log = add_cook_log_with_meta(
             &rid,
             &uid,
@@ -8630,17 +8734,26 @@ mod tests {
                 pull_temp_c: Some(59.9),
                 peak_temp_c: Some(65.4),
                 carryover_c: Some(5.5),
+                cook_source: Some("Air Fryer".to_string()),
+                cook_temp_c: Some(190.0),
             },
         )
         .unwrap();
+        assert_eq!(probe_log.cook_source.as_deref(), Some("Air Fryer"));
+        assert_eq!(probe_log.cook_temp_c, Some(190.0));
+
         assert_eq!(
             update_cook_log(
                 &probe_log.id,
                 &uid,
-                Some(5),
-                "Probe cook",
-                None,
-                Some(Some(51.0))
+                &CookLogUpdate {
+                    rating: Some(5),
+                    note: "Probe cook".to_string(),
+                    pull_temp_c: Some(Some(51.0)),
+                    cook_source: Some(Some("Convection Oven".to_string())),
+                    cook_temp_c: Some(Some(200.0)),
+                    ..Default::default()
+                },
             )
             .unwrap(),
             1
@@ -8651,9 +8764,26 @@ mod tests {
             .unwrap();
         assert_eq!(updated_probe.pull_temp_c, Some(51.0));
         assert_eq!(updated_probe.carryover_c, Some(14.4));
+        assert_eq!(
+            updated_probe.cook_source.as_deref(),
+            Some("Convection Oven")
+        );
+        assert_eq!(updated_probe.cook_temp_c, Some(200.0));
 
         assert_eq!(
-            update_cook_log(&probe_log.id, &uid, Some(5), "Probe cook", None, Some(None)).unwrap(),
+            update_cook_log(
+                &probe_log.id,
+                &uid,
+                &CookLogUpdate {
+                    rating: Some(5),
+                    note: "Probe cook".to_string(),
+                    pull_temp_c: Some(None),
+                    cook_source: Some(None),
+                    cook_temp_c: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
             1
         );
         let cleared_probe = list_cook_logs(&rid, &uid)
@@ -8662,6 +8792,8 @@ mod tests {
             .unwrap();
         assert_eq!(cleared_probe.pull_temp_c, None);
         assert_eq!(cleared_probe.carryover_c, None);
+        assert_eq!(cleared_probe.cook_source, None);
+        assert_eq!(cleared_probe.cook_temp_c, None);
 
         let exported = export_user_data(&uid).unwrap();
         assert_eq!(exported.user_id, uid);

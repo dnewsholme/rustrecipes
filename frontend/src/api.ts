@@ -858,6 +858,8 @@ export const api = {
       pull_temp_c?: number | null;
       peak_temp_c?: number | null;
       carryover_c?: number | null;
+      cook_source?: string | null;
+      cook_temp_c?: number | null;
     }
   ): Promise<import('./types').CookLogEntry> {
     return request<import('./types').CookLogEntry>(`/recipes/${encodeURIComponent(id)}/cook-log`, {
@@ -872,19 +874,28 @@ export const api = {
     rating: number | null,
     note: string,
     madeAt?: number,
-    pullTempC?: number | null
+    pullTempC?: number | null,
+    extra?: { cookSource?: string | null; cookTempC?: number | null }
   ): Promise<void> {
     const body: {
       rating: number | null;
       note: string;
       made_at?: number;
       pull_temp_c?: number | null;
+      cook_source?: string | null;
+      cook_temp_c?: number | null;
     } = { rating, note };
     if (madeAt != null && Number.isFinite(madeAt) && madeAt > 0) {
       body.made_at = Math.floor(madeAt);
     }
     if (pullTempC !== undefined) {
       body.pull_temp_c = pullTempC;
+    }
+    if (extra?.cookSource !== undefined) {
+      body.cook_source = extra.cookSource;
+    }
+    if (extra?.cookTempC !== undefined) {
+      body.cook_temp_c = extra.cookTempC;
     }
     await request<void>(
       `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,

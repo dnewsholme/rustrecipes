@@ -12,6 +12,7 @@ import {
 import { Line } from 'react-chartjs-2';
 import { api } from '../api';
 import type { Recipe } from '../types';
+import { COOK_SOURCE_GROUPS, parseCookTempToC } from '../utils/cookSources';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 import {
@@ -170,6 +171,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const [showProbeSettings, setShowProbeSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'cook' | 'connection'>('cook');
   const [showSaveDetails, setShowSaveDetails] = useState(false);
+  const [cookSource, setCookSource] = useState('');
+  const [cookTemp, setCookTemp] = useState('');
   const [predictionMode, setPredictionMode] = useState<0 | 1 | 2>(1);
   const [safeCookProduct, setSafeCookProduct] = useState<number>(2);
   const [sendingConfig, setSendingConfig] = useState(false);
@@ -2404,6 +2407,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       handleDisconnect();
       return;
     }
+    const parsedCookTemp = parseCookTempToC(cookTemp, tempUnit);
+    if (parsedCookTemp.error) {
+      setError(parsedCookTemp.error);
+      return;
+    }
     setSaving(true);
     setError(null);
     const targetRecipeId = recipeId || 'unassigned';
@@ -2419,6 +2427,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       await api.addCookLog(targetRecipeId, cookRating, cookNote.trim() || 'Live probe cook', {
         combustion_csv: uploadedUrl,
         ...(metrics || {}),
+        cook_source: cookSource.trim() || null,
+        cook_temp_c: parsedCookTemp.value,
       });
       if (wasRelaying && probeIdToClear) {
         api.ingestCombustionLive({ probe_id: probeIdToClear, action: 'clear' }).catch(() => {});
@@ -2441,6 +2451,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setRestElapsedSec(0);
       setCookRating(null);
       setCookNote('');
+      setCookSource('');
+      setCookTemp('');
       setStatus(
         isUnassigned
           ? `Cook ended & saved (${savedCount} readings) to Unassigned History!`
@@ -3675,6 +3687,34 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
                 onChange={(e) => setCookNote(e.target.value)}
                 style={{ flex: '1 1 200px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.6rem' }}
               />
+              <select
+                id="probe-cook-source-select"
+                className="input"
+                aria-label="Cook source"
+                value={cookSource}
+                onChange={(e) => setCookSource(e.target.value)}
+                style={{ flex: '0 1 165px', minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.5rem' }}
+              >
+                <option value="">Cook method (optional)</option>
+                {COOK_SOURCE_GROUPS.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.options.map((opt) => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <input
+                type="number"
+                step="1"
+                id="probe-cook-temp-input"
+                className="input"
+                aria-label={`Cook temp (°${tempUnit.toUpperCase()})`}
+                placeholder={`Set °${tempUnit.toUpperCase()}`}
+                value={cookTemp}
+                onChange={(e) => setCookTemp(e.target.value)}
+                style={{ width: 96, minHeight: 34, fontSize: '0.82rem', padding: '0.3rem 0.5rem' }}
+              />
             </div>
           )}
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -3722,6 +3762,8 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
               setRestElapsedSec(0);
               setCookRating(null);
               setCookNote('');
+              setCookSource('');
+              setCookTemp('');
             }}
           >
             <Trash2 size={15} /> Discard

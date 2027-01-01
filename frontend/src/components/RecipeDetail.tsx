@@ -41,6 +41,12 @@ import {
   writeNfcRecipeTag,
 } from '../utils/nativeBle';
 import { findRecipeAllergens } from '../utils/allergens';
+import {
+  COOK_SOURCE_GROUPS,
+  formatCookTemp,
+  getCookSourceStyle,
+  parseCookTempToC,
+} from '../utils/cookSources';
 const CombustionChart = React.lazy(() =>
   import('./CombustionChart').then((m) => ({ default: m.CombustionChart }))
 );
@@ -215,6 +221,8 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
   const [cookLog, setCookLog] = useState<any[]>([]);
   const [cookRating, setCookRating] = useState<number>(5);
   const [cookNote, setCookNote] = useState('');
+  const [cookSource, setCookSource] = useState('');
+  const [cookTemp, setCookTemp] = useState('');
   const [savingCookLog, setSavingCookLog] = useState(false);
 
   useEffect(() => {
@@ -2095,6 +2103,13 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              const cookUnit: 'c' | 'f' =
+                typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c';
+              const parsedCookTemp = parseCookTempToC(cookTemp, cookUnit);
+              if (parsedCookTemp.error) {
+                showToast(parsedCookTemp.error, { kind: 'error' });
+                return;
+              }
               setSavingCookLog(true);
               try {
                 let meta: {
@@ -2104,13 +2119,19 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                   pull_temp_c?: number | null;
                   peak_temp_c?: number | null;
                   carryover_c?: number | null;
-                } = {};
+                  cook_source?: string | null;
+                  cook_temp_c?: number | null;
+                } = {
+                  cook_source: cookSource.trim() || null,
+                  cook_temp_c: parsedCookTemp.value,
+                };
                 if (cookCsvFile) {
                   const csvText = await cookCsvFile.text();
                   const { extractCombustionMetricsFromCsv } = await import('./CombustionChart');
                   const metrics = extractCombustionMetricsFromCsv(csvText);
                   const uploadedUrl = await api.uploadFile(cookCsvFile);
                   meta = {
+                    ...meta,
                     combustion_csv: uploadedUrl,
                     ...(metrics || {}),
                   };
@@ -2118,6 +2139,8 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                 const entry = await api.addCookLog(recipe.id, cookRating, cookNote, meta);
                 setCookLog((prev) => [entry, ...prev]);
                 setCookNote('');
+                setCookSource('');
+                setCookTemp('');
                 setCookCsvFile(null);
               } finally {
                 setSavingCookLog(false);
@@ -2175,6 +2198,36 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
               onChange={(e) => setCookNote(e.target.value)}
               style={{ flex: 1, minWidth: '180px' }}
             />
+            <select
+              className="input"
+              aria-label="Cook source"
+              value={cookSource}
+              onChange={(e) => setCookSource(e.target.value)}
+              style={{ minWidth: '145px', maxWidth: '190px' }}
+            >
+              <option value="">Method (optional)</option>
+              {COOK_SOURCE_GROUPS.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.options.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <input
+              type="number"
+              step="1"
+              className="input"
+              aria-label="Cook temperature"
+              placeholder={
+                typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f'
+                  ? 'Set °F'
+                  : 'Set °C'
+              }
+              value={cookTemp}
+              onChange={(e) => setCookTemp(e.target.value)}
+              style={{ width: '92px' }}
+            />
             <label
               className="btn btn-secondary btn-sm"
               style={{ cursor: 'pointer', fontSize: '0.78rem' }}
@@ -2215,8 +2268,29 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                         {new Date(entry.made_at * 1000).toLocaleDateString()}
                       </span>
                       {entry.note && <span> — {entry.note}</span>}
-                      {(entry.cook_duration_sec != null || entry.pull_temp_c != null || entry.peak_temp_c != null || entry.combustion_csv) && (
+                      {(entry.cook_source || entry.cook_temp_c != null || entry.cook_duration_sec != null || entry.pull_temp_c != null || entry.peak_temp_c != null || entry.combustion_csv) && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {(entry.cook_source || entry.cook_temp_c != null) && (() => {
+                            const cookUnit: 'c' | 'f' =
+                              typeof localStorage !== 'undefined' && localStorage.getItem('temp_unit') === 'f' ? 'f' : 'c';
+                            const style = getCookSourceStyle(entry.cook_source);
+                            const tempStr = formatCookTemp(entry.cook_temp_c, cookUnit);
+                            const label = [entry.cook_source, tempStr].filter(Boolean).join(' · ');
+                            return (
+                              <span
+                                className="badge"
+                                style={{
+                                  background: style.bg,
+                                  border: `1px solid ${style.border}`,
+                                  color: style.color,
+                                  fontWeight: 600,
+                                  fontVariantNumeric: 'tabular-nums',
+                                }}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })()}
                           {entry.cook_duration_sec != null && (
                             <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
                           )}

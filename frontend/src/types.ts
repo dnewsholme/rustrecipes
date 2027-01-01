@@ -387,6 +387,8 @@ export interface CookLogEntry {
   pull_temp_c?: number | null;
   peak_temp_c?: number | null;
   carryover_c?: number | null;
+  cook_source?: string | null;
+  cook_temp_c?: number | null;
 }
 
 export interface CookStatRecipe {
@@ -420,6 +422,8 @@ export interface RecentCookLogEntry {
   pull_temp_c?: number | null;
   peak_temp_c?: number | null;
   carryover_c?: number | null;
+  cook_source?: string | null;
+  cook_temp_c?: number | null;
 }
 
 export interface UserPreferences {
