@@ -917,14 +917,16 @@ pub fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "update_cook_log",
-            "description": "Update the rating (1-5) and/or note on a cook log / Combustion history entry owned by the authenticated user.",
+            "description": "Update the rating (1-5), note, made_at unix timestamp, and/or pull_temp_c (0-300 °C, or null to clear) on a cook log / Combustion history entry owned by the authenticated user. Carryover temperature is recalculated automatically when peak_temp_c is present.",
             "inputSchema": {
                 "type": "object",
                 "required": ["log_id"],
                 "properties": {
                     "log_id": { "type": "string" },
                     "rating": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 },
-                    "note": { "type": "string" }
+                    "note": { "type": "string" },
+                    "made_at": { "type": "integer", "minimum": 1 },
+                    "pull_temp_c": { "type": ["number", "null"], "minimum": 0, "maximum": 300 }
                 }
             }
         }),
@@ -1945,7 +1947,19 @@ async fn tools_call(
                     .get("made_at")
                     .and_then(Value::as_i64)
                     .filter(|&t| t > 0);
-                match storage::update_cook_log(log_id, &c.id, rating, note, made_at) {
+                let pull_temp_c = match args.get("pull_temp_c") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(v) => match v.as_f64() {
+                        Some(t) if t.is_finite() && (0.0..=300.0).contains(&t) => Some(Some(t)),
+                        _ => {
+                            return Err(RpcError::params(
+                                "pull_temp_c must be a number between 0 and 300 °C, or null",
+                            ));
+                        }
+                    },
+                };
+                match storage::update_cook_log(log_id, &c.id, rating, note, made_at, pull_temp_c) {
                     Ok(0) => tool_error(format!("Cook log not found: {log_id}")),
                     Ok(_) => tool_text(&json!({ "ok": true, "updated": log_id })),
                     Err(e) => tool_error(format!("Failed to update cook log: {e}")),

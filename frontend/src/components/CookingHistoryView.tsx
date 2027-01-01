@@ -181,6 +181,7 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   const [editRating, setEditRating] = useState<number | null>(null);
   const [editNote, setEditNote] = useState('');
   const [editDate, setEditDate] = useState('');
+  const [editPullTemp, setEditPullTemp] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [linkingId, setLinkingId] = useState<string | null>(null);
@@ -364,6 +365,26 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
   };
 
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
+    const rawPull = editPullTemp.trim();
+    let nextPullTempC: number | null = null;
+    if (rawPull !== '') {
+      const parsed = Number.parseFloat(rawPull);
+      if (!Number.isFinite(parsed)) {
+        showToast('Enter a valid pull temperature.', { kind: 'error' });
+        return;
+      }
+      const cVal = tempUnit === 'f' ? ((parsed - 32) * 5) / 9 : parsed;
+      const rounded = Math.round(cVal * 10) / 10;
+      if (rounded < 0 || rounded > 300) {
+        showToast('Pull temperature must be between 0 and 300 °C.', { kind: 'error' });
+        return;
+      }
+      nextPullTempC = rounded;
+    }
+    const nextCarryoverC =
+      nextPullTempC != null && entry.peak_temp_c != null
+        ? Math.round(Math.max(0, entry.peak_temp_c - nextPullTempC) * 10) / 10
+        : null;
     setSavingEdit(true);
     const nextMadeAt = editDate ? dateInputToEpoch(editDate, entry.made_at) : entry.made_at;
     try {
@@ -372,12 +393,20 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
         entry.id,
         editRating,
         editNote.trim(),
-        nextMadeAt !== entry.made_at ? nextMadeAt : undefined
+        nextMadeAt !== entry.made_at ? nextMadeAt : undefined,
+        nextPullTempC
       );
       setHistory((prev) =>
         prev.map((x) =>
           x.id === entry.id
-            ? { ...x, rating: editRating, note: editNote.trim(), made_at: nextMadeAt }
+            ? {
+                ...x,
+                rating: editRating,
+                note: editNote.trim(),
+                made_at: nextMadeAt,
+                pull_temp_c: nextPullTempC,
+                carryover_c: nextCarryoverC,
+              }
             : x
         )
       );
@@ -1113,6 +1142,19 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                         style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30 }}
                                       />
                                     </label>
+                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                      <span>Pull (°{tempUnit.toUpperCase()})</span>
+                                      <input
+                                        type="number"
+                                        step="0.1"
+                                        className="input"
+                                        aria-label="Pull temperature"
+                                        placeholder={tempUnit === 'f' ? 'e.g. 124' : 'e.g. 51'}
+                                        value={editPullTemp}
+                                        onChange={(e) => setEditPullTemp(e.target.value)}
+                                        style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 88 }}
+                                      />
+                                    </label>
                                   </div>
                                   <input
                                     type="text"
@@ -1150,6 +1192,11 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                       setEditRating(entry.rating ?? null);
                                       setEditNote(entry.note || '');
                                       setEditDate(dayKey(entry.made_at));
+                                      setEditPullTemp(
+                                        entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
+                                          ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
+                                          : ''
+                                      );
                                     }}
                                   >
                                     {entry.note || entry.rating != null ? 'Edit date / note' : 'Edit date / + note'}
@@ -1165,12 +1212,16 @@ export const CookingHistoryView: React.FC<CookingHistoryViewProps> = ({
                                 {entry.rest_duration_sec != null && entry.rest_duration_sec > 0 && (
                                   <span className="badge">Rest {Math.round(entry.rest_duration_sec / 60)}m</span>
                                 )}
-                                {entry.pull_temp_c != null && entry.peak_temp_c != null && (
+                                {entry.pull_temp_c != null && entry.peak_temp_c != null ? (
                                   <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
                                     Pull {fmtTemp(entry.pull_temp_c)} → Peak {fmtTemp(entry.peak_temp_c)}
                                     {entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}
                                   </span>
-                                )}
+                                ) : entry.pull_temp_c != null ? (
+                                  <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                    Pull {fmtTemp(entry.pull_temp_c)}
+                                  </span>
+                                ) : null}
                                 {recipe?.nutrition?.calories != null && recipe.nutrition.calories > 0 && (
                                   <span className="badge" style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--text-secondary)' }}>
                                     {Math.round(recipe.nutrition.calories)} kcal

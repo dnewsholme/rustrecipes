@@ -2215,17 +2215,19 @@ export const RecipeDetail: React.FC<RecipeDetailProps> = ({
                         {new Date(entry.made_at * 1000).toLocaleDateString()}
                       </span>
                       {entry.note && <span> — {entry.note}</span>}
-                      {(entry.cook_duration_sec != null || entry.peak_temp_c != null || entry.combustion_csv) && (
+                      {(entry.cook_duration_sec != null || entry.pull_temp_c != null || entry.peak_temp_c != null || entry.combustion_csv) && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', marginTop: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                           {entry.cook_duration_sec != null && (
                             <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
                           )}
-                          {entry.pull_temp_c != null && entry.peak_temp_c != null && (
+                          {entry.pull_temp_c != null && entry.peak_temp_c != null ? (
                             <span className="badge">
                               Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
                               {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
                             </span>
-                          )}
+                          ) : entry.pull_temp_c != null ? (
+                            <span className="badge">Pull {entry.pull_temp_c.toFixed(1)}°C</span>
+                          ) : null}
                           {entry.combustion_csv && (
                             <>
                               <button

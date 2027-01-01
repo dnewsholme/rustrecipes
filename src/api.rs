@@ -4332,11 +4332,21 @@ async fn add_cook_log_api(
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct UpdateCookLogRequest {
     rating: Option<i32>,
     note: Option<String>,
     made_at: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pull_temp_c: Option<Option<f64>>,
 }
 
 async fn update_cook_log_api(
@@ -4349,13 +4359,21 @@ async fn update_cook_log_api(
     {
         return Err(bad_request("'made_at' must be a positive unix timestamp"));
     }
+    if let Some(Some(t)) = payload.pull_temp_c
+        && (!t.is_finite() || !(0.0..=300.0).contains(&t))
+    {
+        return Err(bad_request("'pull_temp_c' must be between 0 and 300 °C"));
+    }
     let uid = user.id.clone();
     let rating = payload.rating;
     let note = payload.note.unwrap_or_default();
     let made_at = payload.made_at;
-    let updated = blocking(move || storage::update_cook_log(&log_id, &uid, rating, &note, made_at))
-        .await?
-        .map_err(|e| ApiError::Internal(format!("failed to update cook log: {e}")))?;
+    let pull_temp_c = payload.pull_temp_c;
+    let updated = blocking(move || {
+        storage::update_cook_log(&log_id, &uid, rating, &note, made_at, pull_temp_c)
+    })
+    .await?
+    .map_err(|e| ApiError::Internal(format!("failed to update cook log: {e}")))?;
     if updated == 0 {
         return Err(ApiError::NotFound);
     }
@@ -7664,6 +7682,114 @@ mod tests {
         let updated_logs = storage::list_cook_logs(&rid, &uid);
         assert_eq!(updated_logs[0].made_at, backdated);
         assert_eq!(updated_logs[0].rating, Some(5));
+
+        // Cook log PATCH with pull_temp_c (recalculates carryover_c, preserves when omitted, clears on null)
+        let probe_log = storage::add_cook_log_with_meta(
+            &rid,
+            &uid,
+            Some(5),
+            "Lamb test",
+            &storage::CookLogMeta {
+                combustion_csv: None,
+                cook_duration_sec: Some(3809),
+                rest_duration_sec: Some(490),
+                pull_temp_c: Some(59.9),
+                peak_temp_c: Some(65.4),
+                carryover_c: Some(5.5),
+            },
+        )
+        .unwrap();
+
+        let bad_pull = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 5, "note": "bad pull", "pull_temp_c": 500.0 })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_pull.status(), StatusCode::BAD_REQUEST);
+
+        let set_pull = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 5, "note": "fixed pull", "pull_temp_c": 51.0 })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_pull.status(), StatusCode::OK);
+        let after_set = storage::list_cook_logs(&rid, &uid)
+            .into_iter()
+            .find(|e| e.id == probe_log.id)
+            .unwrap();
+        assert_eq!(after_set.pull_temp_c, Some(51.0));
+        assert_eq!(after_set.carryover_c, Some(14.4));
+
+        // Omitting pull_temp_c preserves existing pull_temp_c and carryover_c
+        let omit_pull = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 4, "note": "keep pull" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(omit_pull.status(), StatusCode::OK);
+        let after_omit = storage::list_cook_logs(&rid, &uid)
+            .into_iter()
+            .find(|e| e.id == probe_log.id)
+            .unwrap();
+        assert_eq!(after_omit.pull_temp_c, Some(51.0));
+        assert_eq!(after_omit.carryover_c, Some(14.4));
+
+        // Passing pull_temp_c: null clears pull_temp_c and carryover_c
+        let clear_pull = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/recipes/{rid}/cook-log/{}", probe_log.id))
+                    .header("Cookie", &cookie)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "rating": 4, "note": "clear pull", "pull_temp_c": null })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clear_pull.status(), StatusCode::OK);
+        let after_clear = storage::list_cook_logs(&rid, &uid)
+            .into_iter()
+            .find(|e| e.id == probe_log.id)
+            .unwrap();
+        assert_eq!(after_clear.pull_temp_c, None);
+        assert_eq!(after_clear.carryover_c, None);
 
         let _ = storage::delete_recipe(&rid);
         let _ = storage::delete_user(&uid);

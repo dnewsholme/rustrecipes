@@ -871,11 +871,20 @@ export const api = {
     logId: string,
     rating: number | null,
     note: string,
-    madeAt?: number
+    madeAt?: number,
+    pullTempC?: number | null
   ): Promise<void> {
-    const body: { rating: number | null; note: string; made_at?: number } = { rating, note };
+    const body: {
+      rating: number | null;
+      note: string;
+      made_at?: number;
+      pull_temp_c?: number | null;
+    } = { rating, note };
     if (madeAt != null && Number.isFinite(madeAt) && madeAt > 0) {
       body.made_at = Math.floor(madeAt);
+    }
+    if (pullTempC !== undefined) {
+      body.pull_temp_c = pullTempC;
     }
     await request<void>(
       `/recipes/${encodeURIComponent(id)}/cook-log/${encodeURIComponent(logId)}`,

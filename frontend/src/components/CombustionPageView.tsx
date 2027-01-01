@@ -155,20 +155,62 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRating, setEditRating] = useState<number | null>(null);
   const [editNote, setEditNote] = useState('');
+  const [editPullTemp, setEditPullTemp] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const fmtTemp = (c: number) =>
+    `${(tempUnit === 'f' ? (c * 9) / 5 + 32 : c).toFixed(1)}°${tempUnit.toUpperCase()}`;
+
+  const fmtDelta = (c: number) =>
+    `+${(tempUnit === 'f' ? (c * 9) / 5 : c).toFixed(1)}°${tempUnit.toUpperCase()}`;
+
   const handleSaveEdit = async (entry: RecentCookLogEntry) => {
+    const rawPull = editPullTemp.trim();
+    let nextPullTempC: number | null = null;
+    if (rawPull !== '') {
+      const parsed = Number.parseFloat(rawPull);
+      if (!Number.isFinite(parsed)) {
+        showToast('Enter a valid pull temperature.', { kind: 'error' });
+        return;
+      }
+      const cVal = tempUnit === 'f' ? ((parsed - 32) * 5) / 9 : parsed;
+      const rounded = Math.round(cVal * 10) / 10;
+      if (rounded < 0 || rounded > 300) {
+        showToast('Pull temperature must be between 0 and 300 °C.', { kind: 'error' });
+        return;
+      }
+      nextPullTempC = rounded;
+    }
+    const nextCarryoverC =
+      nextPullTempC != null && entry.peak_temp_c != null
+        ? Math.round(Math.max(0, entry.peak_temp_c - nextPullTempC) * 10) / 10
+        : null;
     setSavingEdit(true);
     try {
-      await api.updateCookLog(entry.recipe_id, entry.id, editRating, editNote.trim());
+      await api.updateCookLog(
+        entry.recipe_id,
+        entry.id,
+        editRating,
+        editNote.trim(),
+        undefined,
+        nextPullTempC
+      );
       setHistory((prev) =>
         prev.map((x) =>
-          x.id === entry.id ? { ...x, rating: editRating, note: editNote.trim() } : x
+          x.id === entry.id
+            ? {
+                ...x,
+                rating: editRating,
+                note: editNote.trim(),
+                pull_temp_c: nextPullTempC,
+                carryover_c: nextCarryoverC,
+              }
+            : x
         )
       );
       setEditingId(null);
-      showToast('Cook note and rating updated.');
+      showToast('Cook entry updated.');
     } catch (err: any) {
       showToast(err?.message || 'Failed to update cook history', { kind: 'error' });
     } finally {
@@ -578,6 +620,19 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                           onChange={(e) => setEditNote(e.target.value)}
                           style={{ fontSize: '0.8rem', padding: '0.3rem 0.55rem', minHeight: 32 }}
                         />
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                          <span>Pull (°{tempUnit.toUpperCase()})</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            className="input"
+                            aria-label="Pull temperature"
+                            placeholder={tempUnit === 'f' ? 'e.g. 124' : 'e.g. 51'}
+                            value={editPullTemp}
+                            onChange={(e) => setEditPullTemp(e.target.value)}
+                            style={{ fontSize: '0.78rem', padding: '0.2rem 0.45rem', minHeight: 30, width: 88 }}
+                          />
+                        </label>
                         <div style={{ display: 'flex', gap: '0.35rem' }}>
                           <button
                             type="button"
@@ -615,6 +670,11 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                               setEditingId(entry.id);
                               setEditRating(entry.rating ?? null);
                               setEditNote(entry.note || '');
+                              setEditPullTemp(
+                                entry.pull_temp_c != null && Number.isFinite(entry.pull_temp_c)
+                                  ? (tempUnit === 'f' ? (entry.pull_temp_c * 9) / 5 + 32 : entry.pull_temp_c).toFixed(1)
+                                  : ''
+                              );
                             }}
                           >
                             {entry.note || entry.rating != null ? 'Edit note/rating' : '+ Note / rating'}
@@ -626,12 +686,16 @@ export const CombustionPageView: React.FC<CombustionPageViewProps> = ({
                       {entry.cook_duration_sec != null && (
                         <span className="badge">Cook {Math.round(entry.cook_duration_sec / 60)}m</span>
                       )}
-                      {entry.pull_temp_c != null && entry.peak_temp_c != null && (
-                        <span className="badge">
-                          Pull {entry.pull_temp_c.toFixed(1)}°C → Peak {entry.peak_temp_c.toFixed(1)}°C
-                          {entry.carryover_c != null ? ` (+${entry.carryover_c.toFixed(1)}°C)` : ''}
+                      {entry.pull_temp_c != null && entry.peak_temp_c != null ? (
+                        <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          Pull {fmtTemp(entry.pull_temp_c)} → Peak {fmtTemp(entry.peak_temp_c)}
+                          {entry.carryover_c != null ? ` (${fmtDelta(entry.carryover_c)})` : ''}
                         </span>
-                      )}
+                      ) : entry.pull_temp_c != null ? (
+                        <span className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          Pull {fmtTemp(entry.pull_temp_c)}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
 

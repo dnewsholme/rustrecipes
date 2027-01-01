@@ -339,4 +339,67 @@ test.describe('Combustion Data', () => {
       await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
     }
   });
+
+  test('can manually edit pull temp in cooking history and combustion probe histories', async ({ page }) => {
+    const uniqueTitle = `Pull Temp Edit Lamb ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title: uniqueTitle,
+        ingredients: ['1 leg of lamb'],
+        markdown: '1. Roast lamb.',
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const createdRecipe = await createRes.json();
+    const recipeId = createdRecipe.id;
+
+    const logRes = await page.request.post(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log`, {
+      data: {
+        rating: 5,
+        note: 'Initial wrong pull temp',
+        combustion_csv: '/uploads/pull-edit-test.csv',
+        cook_duration_sec: 3809,
+        rest_duration_sec: 490,
+        pull_temp_c: 59.9,
+        peak_temp_c: 65.4,
+        carryover_c: 5.5,
+      },
+    });
+    expect(logRes.ok()).toBeTruthy();
+    const logEntry = await logRes.json();
+
+    // 1. Edit on /history
+    await page.goto('/history');
+    await expect(page.locator('#cooking-history-page')).toBeVisible();
+    const historyRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(historyRow).toContainText('Pull 59.9°C → Peak 65.4°C (+5.5°C)');
+
+    await historyRow.getByRole('button', { name: 'Edit date / note' }).click();
+    await historyRow.locator('input[aria-label="Pull temperature"]').fill('51');
+    await historyRow.getByRole('button', { name: 'Save' }).click();
+
+    await expect(historyRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+    await page.reload();
+    const reloadedHistoryRow = page.locator('#cooking-history-page li', { hasText: uniqueTitle }).first();
+    await expect(reloadedHistoryRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+
+    // 2. Edit on /combustion Probe Histories tab
+    await page.goto('/combustion');
+    await page.click('#combustion-tab-history');
+    const combRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
+    await expect(combRow).toContainText('Pull 51.0°C → Peak 65.4°C (+14.4°C)');
+
+    await combRow.getByRole('button', { name: 'Edit note/rating' }).click();
+    await combRow.locator('input[aria-label="Pull temperature"]').fill('52.5');
+    await combRow.getByRole('button', { name: 'Save' }).click();
+    await expect(combRow).toContainText('Pull 52.5°C → Peak 65.4°C (+12.9°C)');
+
+    await page.reload();
+    await page.click('#combustion-tab-history');
+    const reloadedCombRow = page.locator('#combustion-page-view li', { hasText: uniqueTitle }).first();
+    await expect(reloadedCombRow).toContainText('Pull 52.5°C → Peak 65.4°C (+12.9°C)');
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}/cook-log/${encodeURIComponent(logEntry.id)}`);
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(recipeId)}`);
+  });
 });

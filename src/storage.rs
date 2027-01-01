@@ -5293,21 +5293,63 @@ pub fn update_cook_log(
     rating: Option<i32>,
     note: &str,
     made_at: Option<i64>,
+    pull_temp_c: Option<Option<f64>>,
 ) -> Result<usize, std::io::Error> {
     let conn = open_db().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let clamped_rating = rating.map(|r| r.clamp(1, 5));
     let clean_note = note.trim();
-    let updated = if let Some(ts) = made_at.filter(|&t| t > 0) {
-        conn.execute(
-            "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3 WHERE id = ?4 AND user_id = ?5",
-            rusqlite::params![clamped_rating, clean_note, ts, log_id, user_id],
-        )
-    } else {
-        conn.execute(
-            "UPDATE recipe_cook_log SET rating = ?1, note = ?2 WHERE id = ?3 AND user_id = ?4",
-            rusqlite::params![clamped_rating, clean_note, log_id, user_id],
-        )
+    let updated = match pull_temp_c {
+        None => {
+            if let Some(ts) = made_at.filter(|&t| t > 0) {
+                conn.execute(
+                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3 WHERE id = ?4 AND user_id = ?5",
+                    rusqlite::params![clamped_rating, clean_note, ts, log_id, user_id],
+                )
+            } else {
+                conn.execute(
+                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2 WHERE id = ?3 AND user_id = ?4",
+                    rusqlite::params![clamped_rating, clean_note, log_id, user_id],
+                )
+            }
+        }
+        Some(None) => {
+            if let Some(ts) = made_at.filter(|&t| t > 0) {
+                conn.execute(
+                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3, pull_temp_c = NULL, carryover_c = NULL WHERE id = ?4 AND user_id = ?5",
+                    rusqlite::params![clamped_rating, clean_note, ts, log_id, user_id],
+                )
+            } else {
+                conn.execute(
+                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, pull_temp_c = NULL, carryover_c = NULL WHERE id = ?3 AND user_id = ?4",
+                    rusqlite::params![clamped_rating, clean_note, log_id, user_id],
+                )
+            }
+        }
+        Some(Some(raw)) => {
+            let rounded = (raw * 10.0).round() / 10.0;
+            let existing_peak: Option<f64> = conn
+                .query_row(
+                    "SELECT peak_temp_c FROM recipe_cook_log WHERE id = ?1 AND user_id = ?2",
+                    rusqlite::params![log_id, user_id],
+                    |row| row.get(0),
+                )
+                .ok()
+                .flatten();
+            let next_carryover =
+                existing_peak.map(|peak| ((peak - rounded).max(0.0) * 10.0).round() / 10.0);
+            if let Some(ts) = made_at.filter(|&t| t > 0) {
+                conn.execute(
+                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, made_at = ?3, pull_temp_c = ?4, carryover_c = ?5 WHERE id = ?6 AND user_id = ?7",
+                    rusqlite::params![clamped_rating, clean_note, ts, rounded, next_carryover, log_id, user_id],
+                )
+            } else {
+                conn.execute(
+                    "UPDATE recipe_cook_log SET rating = ?1, note = ?2, pull_temp_c = ?3, carryover_c = ?4 WHERE id = ?5 AND user_id = ?6",
+                    rusqlite::params![clamped_rating, clean_note, rounded, next_carryover, log_id, user_id],
+                )
+            }
+        }
     }
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     if updated > 0 {
@@ -8560,7 +8602,7 @@ mod tests {
         let orig_ts = log.made_at;
         let backdated = orig_ts - 3 * 86_400;
         assert_eq!(
-            update_cook_log(&log.id, &uid, Some(5), "Backdated", Some(backdated)).unwrap(),
+            update_cook_log(&log.id, &uid, Some(5), "Backdated", Some(backdated), None).unwrap(),
             1
         );
         let logs = list_cook_logs(&rid, &uid);
@@ -8570,10 +8612,56 @@ mod tests {
 
         // Updating without made_at preserves existing made_at
         assert_eq!(
-            update_cook_log(&log.id, &uid, Some(4), "Keep date", None).unwrap(),
+            update_cook_log(&log.id, &uid, Some(4), "Keep date", None, None).unwrap(),
             1
         );
         assert_eq!(list_cook_logs(&rid, &uid)[0].made_at, backdated);
+
+        // Updating and clearing pull_temp_c recalculates carryover_c when peak_temp_c is set
+        let probe_log = add_cook_log_with_meta(
+            &rid,
+            &uid,
+            Some(5),
+            "Probe cook",
+            &CookLogMeta {
+                combustion_csv: None,
+                cook_duration_sec: Some(3600),
+                rest_duration_sec: Some(480),
+                pull_temp_c: Some(59.9),
+                peak_temp_c: Some(65.4),
+                carryover_c: Some(5.5),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            update_cook_log(
+                &probe_log.id,
+                &uid,
+                Some(5),
+                "Probe cook",
+                None,
+                Some(Some(51.0))
+            )
+            .unwrap(),
+            1
+        );
+        let updated_probe = list_cook_logs(&rid, &uid)
+            .into_iter()
+            .find(|e| e.id == probe_log.id)
+            .unwrap();
+        assert_eq!(updated_probe.pull_temp_c, Some(51.0));
+        assert_eq!(updated_probe.carryover_c, Some(14.4));
+
+        assert_eq!(
+            update_cook_log(&probe_log.id, &uid, Some(5), "Probe cook", None, Some(None)).unwrap(),
+            1
+        );
+        let cleared_probe = list_cook_logs(&rid, &uid)
+            .into_iter()
+            .find(|e| e.id == probe_log.id)
+            .unwrap();
+        assert_eq!(cleared_probe.pull_temp_c, None);
+        assert_eq!(cleared_probe.carryover_c, None);
 
         let exported = export_user_data(&uid).unwrap();
         assert_eq!(exported.user_id, uid);
