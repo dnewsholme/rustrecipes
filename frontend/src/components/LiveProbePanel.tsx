@@ -37,6 +37,7 @@ import {
   buildSetPredictionCommand,
   bytesToHex,
   decodeCombustionStatusPayload,
+  decodeMeatNetProbeStatusPayload,
   decodeProbeStatusLogRange,
   decodeReadLogResponse,
   decodeReadSessionInfoResponse,
@@ -44,12 +45,21 @@ import {
   formatPredictionDuration,
   formatTemp,
   identifyCombustionDevice,
+  isSilenceAlarmsUartFrame,
   isWebBluetoothSupported,
+  parseMeatNetUartMessages,
   parseUartResponseFrame,
   readingsToCombustionCsv,
   resolveRecipeTargetTempC,
   type LiveProbeSample,
 } from '../utils/combustionBle';
+import {
+  getKnownCombustionDeviceIds,
+  getKnownWebBleDevices,
+  pickBestWebBleDevice,
+  pickFallbackReconnectDevice,
+  rememberCombustionDeviceId,
+} from '../utils/webBleRoaming';
 import { requestTimerNotificationPermission, showTimerNotification } from '../utils/pwa';
 import {
   connectNativeBleProbe,
@@ -155,7 +165,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSampleRef = useRef<LiveProbeSample | null>(null);
   const [rememberedDevice, setRememberedDevice] = useState<any | null>(null);
-  const [includeMeatNet, setIncludeMeatNet] = useState(false);
+  const [includeMeatNet, setIncludeMeatNet] = useState(true);
   const [lastRssi, setLastRssi] = useState<number | null>(null);
   const [showProbeSettings, setShowProbeSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'cook' | 'connection'>('cook');
@@ -205,6 +215,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
 
   const bleDeviceRef = useRef<any>(null);
   const bleCharRef = useRef<any>(null);
+  const bleUartTxCharRef = useRef<any>(null);
+  const bleStatusListenerRef = useRef<((ev: any) => void) | null>(null);
+  const bleUartTxListenerRef = useRef<((ev: any) => void) | null>(null);
+  const lastSampleAtRef = useRef<number>(0);
+  const webReconnectInFlightRef = useRef<boolean>(false);
   const blePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const gattBusyRef = useRef(false);
   const gattBackoffUntilRef = useRef(0);
@@ -584,13 +599,27 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     } catch {}
     advAbortRef.current = null;
     try {
+      if (bleCharRef.current && bleStatusListenerRef.current) {
+        bleCharRef.current.removeEventListener?.('characteristicvaluechanged', bleStatusListenerRef.current);
+      }
       bleCharRef.current?.stopNotifications?.();
+    } catch {}
+    try {
+      if (bleUartTxCharRef.current && bleUartTxListenerRef.current) {
+        bleUartTxCharRef.current.removeEventListener?.('characteristicvaluechanged', bleUartTxListenerRef.current);
+      }
+      bleUartTxCharRef.current?.stopNotifications?.();
     } catch {}
     try {
       bleDeviceRef.current?.gatt?.disconnect?.();
     } catch {}
+    bleStatusListenerRef.current = null;
+    bleUartTxListenerRef.current = null;
+    bleUartTxCharRef.current = null;
     bleCharRef.current = null;
     bleDeviceRef.current = null;
+    lastSampleAtRef.current = 0;
+    webReconnectInFlightRef.current = false;
     gattBusyRef.current = false;
     connectionKindRef.current = 'probe';
     connectedProbeSerialRef.current = null;
@@ -605,13 +634,17 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     if (!bleSupported || typeof nav.bluetooth?.getDevices !== 'function') return;
     let active = true;
     const savedId = localStorage.getItem(LAST_PROBE_ID_KEY);
+    const knownIds = new Set(getKnownCombustionDeviceIds(LAST_PROBE_ID_KEY));
     nav.bluetooth
       .getDevices()
       .then((devices: any[]) => {
         if (!active || !Array.isArray(devices) || devices.length === 0) return;
-        // Only treat a device as remembered if the user previously paired it in this app
-        // (matching LAST_PROBE_ID_KEY), rather than blindly grabbing any unrelated BLE device.
-        const match = savedId ? devices.find((d) => d.id === savedId) : null;
+        // Prefer the last used Combustion device, or fall back to any other remembered paired device
+        const match =
+          (savedId ? devices.find((d) => d.id === savedId) : null) ??
+          devices.find((d) => d?.id && knownIds.has(d.id) && d.gatt?.connected) ??
+          devices.find((d) => d?.id && knownIds.has(d.id)) ??
+          null;
         if (!match) return;
         setRememberedDevice(match);
         // If Chrome already holds an active GATT connection to this probe (e.g. after reload
@@ -861,6 +894,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
   }, [source, lastUpdatedAt, nowTs]);
 
   const recordSample = (decoded: LiveProbeSample) => {
+    lastSampleAtRef.current = Date.now();
     if (sessionStartRef.current == null) {
       sessionStartRef.current = decoded.timestampSec * 1000;
     }
@@ -1075,11 +1109,136 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     return true;
   };
 
-  const connectToDevice = async (device: any) => {
+  const detachBleCharListeners = () => {
+    try {
+      if (bleCharRef.current && bleStatusListenerRef.current) {
+        bleCharRef.current.removeEventListener?.('characteristicvaluechanged', bleStatusListenerRef.current);
+      }
+    } catch {}
+    try {
+      if (bleUartTxCharRef.current && bleUartTxListenerRef.current) {
+        bleUartTxCharRef.current.removeEventListener?.('characteristicvaluechanged', bleUartTxListenerRef.current);
+      }
+    } catch {}
+    bleStatusListenerRef.current = null;
+    bleUartTxListenerRef.current = null;
+    bleUartTxCharRef.current = null;
+  };
+
+  const scheduleWebBleReconnectRef = useRef<((failedDevice: any, reason?: string) => void) | null>(null);
+  const attemptBestSignalWebReconnectRef = useRef<((failedDevice: any, attempt: number) => Promise<void>) | null>(null);
+
+  const attemptBestSignalWebReconnect = async (failedDevice: any, attempt: number) => {
+    if (manualDisconnectRef.current || isNativeAndroidBleAvailable()) return;
+    if (webReconnectInFlightRef.current) return;
+    webReconnectInFlightRef.current = true;
+    let targetDevice = failedDevice;
+    try {
+      const knownDevices = await getKnownWebBleDevices(
+        [failedDevice, rememberedDevice].filter(Boolean),
+        LAST_PROBE_ID_KEY
+      );
+      if (manualDisconnectRef.current) return;
+      if (knownDevices.length > 1) {
+        const picked = await pickBestWebBleDevice(knownDevices, {
+          fallbackDevice: failedDevice,
+          targetProbeSerial: connectedProbeSerialRef.current,
+          scanWindowMs: 1500,
+          onDiag: pushBleDiag,
+        });
+        if (manualDisconnectRef.current) return;
+        if (picked.device) {
+          targetDevice = picked.device;
+          if (picked.roamed) {
+            setStatus(
+              `Switching to stronger ${picked.device.name || 'device'}${
+                picked.rssi != null ? ` (${picked.rssi} dBm)` : ''
+              }…`
+            );
+          }
+        } else {
+          targetDevice = pickFallbackReconnectDevice(knownDevices, failedDevice, attempt) ?? failedDevice;
+        }
+      }
+      await connectToDevice(targetDevice, { isReconnect: true });
+    } catch (err: any) {
+      if (!manualDisconnectRef.current) {
+        pushBleDiag('warn', 'web-reconnect-fail', `${targetDevice?.name || targetDevice?.id || 'device'}: ${err?.message || err}`);
+        scheduleWebBleReconnectRef.current?.(targetDevice, err?.message || String(err));
+      }
+    } finally {
+      webReconnectInFlightRef.current = false;
+    }
+  };
+  attemptBestSignalWebReconnectRef.current = attemptBestSignalWebReconnect;
+
+  const scheduleWebBleReconnect = (failedDevice: any, reason?: string) => {
+    if (manualDisconnectRef.current || isNativeAndroidBleAvailable()) return;
+    if (blePollRef.current) {
+      clearInterval(blePollRef.current);
+      blePollRef.current = null;
+    }
+    const maxAttempts = samplesRef.current.length > 0 ? 30 : 8;
+    const attempt = reconnectAttemptsRef.current + 1;
+    const name = failedDevice?.name || localStorage.getItem(LAST_PROBE_NAME_KEY) || 'combustion-ble';
+    if (attempt > maxAttempts) {
+      setGattState('disconnected');
+      setStatus(`Disconnected from ${name} (auto-reconnect stopped after ${maxAttempts} tries)`);
+      return;
+    }
+    reconnectAttemptsRef.current = attempt;
+    const delayMs = Math.min(15_000, attempt === 1 ? 2000 : attempt * 2000);
+    setGattState('reconnecting');
+    setStatus(
+      `Connection lost${reason ? ` (${reason})` : ''} — scanning for strongest device (${attempt}/${maxAttempts}) in ${delayMs / 1000}s…`
+    );
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = setTimeout(() => {
+      if (manualDisconnectRef.current) return;
+      attemptBestSignalWebReconnectRef.current?.(failedDevice, attempt);
+    }, delayMs);
+  };
+  scheduleWebBleReconnectRef.current = scheduleWebBleReconnect;
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || isNativeAndroidBleAvailable()) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (manualDisconnectRef.current || source !== 'ble') return;
+      const ageMs = lastSampleAtRef.current > 0 ? Date.now() - lastSampleAtRef.current : Infinity;
+      const dev = bleDeviceRef.current || rememberedDevice;
+      if (!dev) return;
+      if (bleDeviceRef.current?.gatt?.connected && connectionKindRef.current === 'probe' && bleCharRef.current && ageMs >= 4000) {
+        if (!gattBusyRef.current && !syncingLogsRef.current) {
+          gattBusyRef.current = true;
+          bleCharRef.current
+            .readValue()
+            .then((val: DataView) => {
+              const decoded = decodeCombustionStatusPayload(val, dev.name || 'combustion-ble', false);
+              if (decoded) recordSample(decoded);
+            })
+            .catch(() => {})
+            .finally(() => {
+              gattBusyRef.current = false;
+            });
+        }
+      } else if (!bleDeviceRef.current?.gatt?.connected || ageMs >= 15_000) {
+        try {
+          if (bleDeviceRef.current?.gatt?.connected) bleDeviceRef.current.gatt.disconnect();
+        } catch {}
+        attemptBestSignalWebReconnectRef.current?.(dev, 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [source, rememberedDevice]);
+
+  const connectToDevice = async (device: any, connectOpts?: { isReconnect?: boolean }) => {
     const deviceName = device.name || localStorage.getItem(LAST_PROBE_NAME_KEY) || 'combustion-ble';
 
     // Stop any previous poll loop, reconnect timer, or passive advertisement watcher
     // so GATT and passive mode can never fight over the status line or radio.
+    detachBleCharListeners();
     if (blePollRef.current) {
       clearInterval(blePollRef.current);
       blePollRef.current = null;
@@ -1098,7 +1257,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
     bleDeviceRef.current = device;
     setGattState('connecting');
     try {
-      if (device.id) localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
+      if (device.id) {
+        localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
+        rememberCombustionDeviceId(device.id, LAST_PROBE_ID_KEY);
+      }
       if (device.name) localStorage.setItem(LAST_PROBE_NAME_KEY, device.name);
       setRememberedDevice(device);
     } catch {}
@@ -1122,23 +1284,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           setStatus(`Disconnected from ${name}`);
           return;
         }
-        const attempt = reconnectAttemptsRef.current + 1;
-        if (attempt > 5) {
-          setGattState('disconnected');
-          setStatus(`Disconnected from ${name} (auto-reconnect stopped after 5 tries)`);
-          return;
-        }
-        reconnectAttemptsRef.current = attempt;
-        const delayMs = Math.min(10000, attempt * 2000);
-        setGattState('reconnecting');
-        setStatus(`Connection dropped — reconnecting to ${name} (${attempt}/5) in ${delayMs / 1000}s…`);
-        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = setTimeout(() => {
-          if (manualDisconnectRef.current) return;
-          connectToDevice(device).catch(() => {
-            // Next retry or final state handled on disconnect
-          });
-        }, delayMs);
+        scheduleWebBleReconnectRef.current?.(device);
       };
       device.addEventListener('gattserverdisconnected', onDisconnect);
       attachedDeviceRef.current = device;
@@ -1161,7 +1307,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       });
 
     // If user prefers Passive BLE (e.g. Android Chrome 159 GATT bug), skip GATT and go straight to watchAdvertisements()
-    if (preferPassiveBle) {
+    if (preferPassiveBle && !connectOpts?.isReconnect) {
       pushBleDiag('info', 'passive-preferred', `skipping GATT for ${deviceName}`);
       const started = await startAdvertisementFallback(device, deviceName).catch(() => false);
       if (started) {
@@ -1170,19 +1316,111 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       pushBleDiag('warn', 'passive-preferred', 'passive mode unavailable — falling back to GATT');
     }
 
-    // Try GATT connection first for reliable probe status notifications
+    // Try GATT connection first for reliable probe status or MeatNet UART notifications
     try {
       setStatus(`Connecting to ${deviceName}…`);
       const server = await withTimeout<any>(device.gatt.connect(), 8000, 'GATT connect');
       setStatus(`Discovering Combustion service on ${deviceName}…`);
-      const service = await withTimeout<any>(
-        server.getPrimaryService(COMBUSTION_SERVICE_UUID),
-        8000,
-        'Service discovery'
-      );
+
+      let probeService: any = null;
+      try {
+        probeService = await withTimeout<any>(
+          server.getPrimaryService(COMBUSTION_SERVICE_UUID),
+          5000,
+          'Service discovery'
+        );
+      } catch {
+        probeService = null;
+      }
+
+      const attachUartTx = async (forMeatNet: boolean): Promise<boolean> => {
+        try {
+          const uartService = await withTimeout<any>(
+            server.getPrimaryService(COMBUSTION_UART_SERVICE_UUID),
+            5000,
+            'UART service discovery'
+          );
+          const txChar = await withTimeout<any>(
+            uartService.getCharacteristic(COMBUSTION_UART_TX_CHAR_UUID),
+            5000,
+            'UART TX characteristic'
+          );
+          const onTxVal = (ev: any) => {
+            const val: DataView | undefined = ev?.target?.value;
+            if (!val || val.byteLength === 0) return;
+            if (isSilenceAlarmsUartFrame(val)) {
+              pushBleDiag('info', 'web-alarm-silenced', 'SILENCE_ALARMS (0x0C) received from Display');
+              silenceCookAlarmRef.current(true);
+            }
+            if (forMeatNet) {
+              const msgs = parseMeatNetUartMessages(val);
+              for (const msg of msgs) {
+                if (msg.kind === 'request' && msg.msgType === 0x45) {
+                  const decoded = decodeMeatNetProbeStatusPayload(msg.payload, deviceName);
+                  if (decoded) {
+                    if (connectedProbeSerialRef.current !== decoded.serial) {
+                      connectedProbeSerialRef.current = decoded.serial;
+                      setConnectedProbeSerial(decoded.serial);
+                    }
+                    lastNotifyAtRef.current = Date.now();
+                    setStatus(`Connected (MeatNet): ${deviceName}`);
+                    setError(null);
+                    recordSample(decoded.sample);
+                  }
+                }
+              }
+            }
+          };
+          txChar.addEventListener('characteristicvaluechanged', onTxVal);
+          await withTimeout(txChar.startNotifications(), 8000, 'UART TX notifications');
+          bleUartTxCharRef.current = txChar;
+          bleUartTxListenerRef.current = onTxVal;
+          pushBleDiag('info', 'web-uart-tx', `subscribed (${forMeatNet ? 'meatnet' : 'probe'})`);
+          return true;
+        } catch (uartErr: any) {
+          pushBleDiag('warn', 'web-uart-tx', `unavailable: ${uartErr?.message || uartErr}`);
+          if (forMeatNet) throw uartErr;
+          return false;
+        }
+      };
+
+      if (!probeService) {
+        // MeatNet Booster / Display / Repeater node (UART-only GATT)
+        connectionKindRef.current = 'meatnet';
+        bleCharRef.current = null;
+        setStatus(`Subscribing to MeatNet on ${deviceName}…`);
+        await attachUartTx(true);
+        reconnectAttemptsRef.current = 0;
+        lastSampleAtRef.current = Date.now();
+        lastNotifyAtRef.current = Date.now();
+        setGattState('connected');
+        setSource('ble');
+        setStatus(`Connected (MeatNet): ${deviceName}`);
+
+        blePollRef.current = setInterval(() => {
+          if (!bleDeviceRef.current?.gatt?.connected) {
+            if (blePollRef.current) {
+              clearInterval(blePollRef.current);
+              blePollRef.current = null;
+            }
+            return;
+          }
+          if (syncingLogsRef.current) return;
+          if (lastSampleAtRef.current > 0 && Date.now() - lastSampleAtRef.current >= 24_000) {
+            pushBleDiag('warn', 'web-stale-reconnect', `no MeatNet data for 24s on ${deviceName}`);
+            try {
+              bleDeviceRef.current.gatt.disconnect();
+            } catch {}
+            scheduleWebBleReconnectRef.current?.(bleDeviceRef.current, 'stale');
+          }
+        }, 4000);
+        return;
+      }
+
+      connectionKindRef.current = 'probe';
       setStatus(`Getting probe characteristic…`);
       const characteristic = await withTimeout<any>(
-        service.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID),
+        probeService.getCharacteristic(COMBUSTION_PROBE_STATUS_CHAR_UUID),
         8000,
         'Get characteristic'
       );
@@ -1201,9 +1439,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }
       };
 
-      characteristic.addEventListener('characteristicvaluechanged', (ev: any) => {
+      const onStatusVal = (ev: any) => {
         handleValue(ev.target?.value, true);
-      });
+      };
+      characteristic.addEventListener('characteristicvaluechanged', onStatusVal);
+      bleStatusListenerRef.current = onStatusVal;
 
       // Enable notifications FIRST (most reliable order on Android Chrome / Web Bluetooth).
       lastNotifyAtRef.current = 0;
@@ -1277,8 +1517,19 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         }
       }
       reconnectAttemptsRef.current = 0;
+      lastSampleAtRef.current = Date.now();
       setGattState('connected');
       setSource('ble');
+
+      // Best-effort UART TX subscription so Display SILENCE_ALARMS (0x0C) also silences phone/browser alarm
+      if (!notifyErrMsg && !gattBusyRef.current && server.connected) {
+        gattBusyRef.current = true;
+        try {
+          await attachUartTx(false);
+        } finally {
+          gattBusyRef.current = false;
+        }
+      }
 
       // Best-effort sequential read of Device Information Service (0x180A) only when notifications succeeded
       if (!notifyErrMsg && !gattBusyRef.current && server.connected) {
@@ -1329,6 +1580,14 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
           return;
         }
         if (gattBusyRef.current || syncingLogsRef.current) return;
+        if (lastSampleAtRef.current > 0 && Date.now() - lastSampleAtRef.current >= 24_000) {
+          pushBleDiag('warn', 'web-stale-reconnect', `no probe data for 24s on ${deviceName}`);
+          try {
+            bleDeviceRef.current.gatt.disconnect();
+          } catch {}
+          scheduleWebBleReconnectRef.current?.(bleDeviceRef.current, 'stale');
+          return;
+        }
         if (Date.now() < gattBackoffUntilRef.current) return;
         if (Date.now() - lastNotifyAtRef.current < 4000) return;
         gattBusyRef.current = true;
@@ -1376,6 +1635,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         clearInterval(blePollRef.current);
         blePollRef.current = null;
       }
+      // During auto-reconnect, throw back to the roaming scheduler instead of downgrading to passive mode
+      if (connectOpts?.isReconnect) {
+        throw gattErr;
+      }
       // Only fall back to passive BLE advertisements if GATT is NOT currently connected
       if (device?.gatt?.connected) {
         setGattState('connected');
@@ -1409,10 +1672,22 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       setPacketCount(0);
       setLastUpdatedAt(null);
     }
-    pushBleDiag('info', 'reconnect', `starting GATT reconnect to ${rememberedDevice.name || 'probe'}`);
     try {
-      await connectToDevice(rememberedDevice);
-      if (rememberedDevice.gatt?.connected) {
+      const knownDevices = await getKnownWebBleDevices([rememberedDevice], LAST_PROBE_ID_KEY);
+      let target = rememberedDevice;
+      if (knownDevices.length > 1) {
+        setStatus('Scanning paired devices for strongest signal…');
+        const picked = await pickBestWebBleDevice(knownDevices, {
+          fallbackDevice: rememberedDevice,
+          targetProbeSerial: connectedProbeSerialRef.current,
+          scanWindowMs: 1500,
+          onDiag: pushBleDiag,
+        });
+        if (picked.device) target = picked.device;
+      }
+      pushBleDiag('info', 'reconnect', `starting GATT reconnect to ${target.name || 'probe'}`);
+      await connectToDevice(target);
+      if (target.gatt?.connected) {
         pushBleDiag('info', 'reconnect', 'connected (GATT)');
       } else {
         pushBleDiag('warn', 'reconnect', 'passive-fallback (GATT unavailable)');
@@ -1571,7 +1846,10 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         const deviceName = device.name || 'combustion-ble';
         bleDeviceRef.current = device;
         try {
-          if (device.id) localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
+          if (device.id) {
+            localStorage.setItem(LAST_PROBE_ID_KEY, device.id);
+            rememberCombustionDeviceId(device.id, LAST_PROBE_ID_KEY);
+          }
           if (device.name) localStorage.setItem(LAST_PROBE_NAME_KEY, device.name);
           setRememberedDevice(device);
         } catch {}
@@ -1877,8 +2155,11 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
       };
 
       let txStarted = false;
-      await withGattRetry(() => txChar.startNotifications(), 'UART notify');
-      txStarted = true;
+      const alreadySubscribedTx = bleUartTxCharRef.current != null;
+      if (!alreadySubscribedTx) {
+        await withGattRetry(() => txChar.startNotifications(), 'UART notify');
+        txStarted = true;
+      }
       txChar.addEventListener('characteristicvaluechanged', onTx);
       try {
         await withGattRetry(() => rxChar.writeValue(buildReadSessionInfoCommand()), 'Read session info');
@@ -1891,7 +2172,7 @@ export const LiveProbePanel: React.FC<LiveProbePanelProps> = ({
         });
       } finally {
         txChar.removeEventListener('characteristicvaluechanged', onTx);
-        if (txStarted) {
+        if (txStarted && !alreadySubscribedTx) {
           await txChar.stopNotifications().catch(() => {});
         }
       }

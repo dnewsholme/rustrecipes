@@ -1772,4 +1772,472 @@ test.describe('Combustion BLE Reliability (Strict Single-Flight Mock)', () => {
     );
     expect(await page.evaluate(() => (window as any).__connectHistory[1])).toBe('CC:CC:CC:CC:CC:03');
   });
+
+  test('Web Bluetooth supports MeatNet Booster/Display GATT telemetry (0x45), recipe commands, and SILENCE_ALARMS (0x0C)', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).__webUartWrites = [];
+
+      const crc16 = (data: Uint8Array) => {
+        let crc = 0xffff;
+        for (let i = 0; i < data.length; i++) {
+          crc ^= data[i] << 8;
+          for (let b = 0; b < 8; b++) {
+            crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+          }
+        }
+        return crc;
+      };
+      const wrapNodeReq = (msgType: number, payload: Uint8Array) => {
+        const body = new Uint8Array(6 + payload.length);
+        body[0] = msgType;
+        body[1] = 0x11;
+        body[5] = payload.length;
+        body.set(payload, 6);
+        const crc = crc16(body);
+        const frame = new Uint8Array(4 + body.length);
+        frame[0] = 0xca;
+        frame[1] = 0xfe;
+        frame[2] = crc & 0xff;
+        frame[3] = (crc >> 8) & 0xff;
+        frame.set(body, 4);
+        return new DataView(frame.buffer);
+      };
+      const buildMeatNetStatus = (coreC: number, setpointC: number, secondsRemaining: number) => {
+        const payload = new Uint8Array(34);
+        payload[0] = 0x17;
+        payload[1] = 0xa7;
+        payload[2] = 0x00;
+        payload[3] = 0x10;
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 4 + 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          payload[byteIdx] |= shifted & 0xff;
+          payload[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          payload[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        const spRaw = Math.round(setpointC * 10);
+        let pred = 0n;
+        pred |= BigInt(3);
+        pred |= BigInt(2) << 4n;
+        pred |= BigInt(1) << 6n;
+        pred |= BigInt(spRaw & 0x3ff) << 8n;
+        pred |= BigInt(200 & 0x3ff) << 18n;
+        pred |= BigInt(secondsRemaining & 0x1ffff) << 28n;
+        for (let i = 0; i < 7; i++) {
+          payload[4 + 23 + i] = Number((pred >> BigInt(i * 8)) & 0xffn);
+        }
+        return wrapNodeReq(0x45, payload);
+      };
+
+      const txListeners: Array<(ev: any) => void> = [];
+      const txChar = {
+        uuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+        addEventListener: (t: string, fn: any) => {
+          if (t === 'characteristicvaluechanged') txListeners.push(fn);
+        },
+        removeEventListener: (t: string, fn: any) => {
+          if (t === 'characteristicvaluechanged') {
+            const i = txListeners.indexOf(fn);
+            if (i >= 0) txListeners.splice(i, 1);
+          }
+        },
+        startNotifications: async () => {
+          setTimeout(() => {
+            const view = buildMeatNetStatus(51.2, 50.0, 420);
+            txListeners.forEach((fn) => fn({ target: { value: view } }));
+          }, 25);
+        },
+        stopNotifications: async () => {},
+      };
+      const rxChar = {
+        uuid: '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+        writeValue: async (frame: Uint8Array) => {
+          (window as any).__webUartWrites.push(Array.from(frame));
+        },
+      };
+      const uartService = {
+        getCharacteristic: async (uuid: string) => {
+          if (uuid === '6e400003-b5a3-f393-e0a9-e50e24dcca9e') return txChar;
+          if (uuid === '6e400002-b5a3-f393-e0a9-e50e24dcca9e') return rxChar;
+          throw new Error(`Unknown char ${uuid}`);
+        },
+      };
+      const device: any = {
+        id: 'web-booster-1',
+        name: 'Kitchen Booster',
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        gatt: {
+          connected: false,
+          getPrimaryService: async (uuid: string) => {
+            if (uuid === '00000100-caab-3792-3d44-97ae51c1407a') {
+              throw Object.assign(new Error('No Services matching UUID'), { name: 'NotFoundError' });
+            }
+            if (uuid === '6e400001-b5a3-f393-e0a9-e50e24dcca9e') return uartService;
+            throw new Error(`Unknown svc ${uuid}`);
+          },
+          connect: async () => {
+            device.gatt.connected = true;
+            return device.gatt;
+          },
+          disconnect: () => {
+            device.gatt.connected = false;
+          },
+        },
+      };
+
+      (window as any).__emitWebSilenceAlarms = () => {
+        const payload = new Uint8Array(16);
+        payload[0] = 1;
+        const view = wrapNodeReq(0x0c, payload);
+        txListeners.forEach((fn) => fn({ target: { value: view } }));
+      };
+
+      Object.defineProperty(navigator, 'bluetooth', {
+        configurable: true,
+        value: {
+          getDevices: async () => [],
+          requestDevice: async () => device,
+        },
+      });
+    });
+
+    await login(page);
+    const title = `WebBT Lamb MeatNet ${Date.now()}`;
+    const createRes = await page.request.post('/api/v1/recipes', {
+      data: {
+        title,
+        tags: ['lamb', 'roast'],
+        ingredients: ['2kg lamb leg'],
+        markdown: '1. Roast lamb.',
+        pull_temp_c: 51,
+        desired_cook_temp_c: 60,
+      },
+    });
+    expect(createRes.ok()).toBeTruthy();
+    const created = await createRes.json();
+
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+
+    await expect(page.locator('#live-probe-core-temp')).toContainText('51.2°C', { timeout: 10000 });
+    await expect(page.locator('#live-probe-prediction')).toContainText('7m 00s');
+
+    const picker = page.locator('#combustion-target-recipe-select');
+    await picker.fill(title);
+    await page.locator('#combustion-page-view ul button', { hasText: title }).first().click();
+
+    await page.waitForFunction(() => (window as any).__webUartWrites.length >= 2, { timeout: 10000 });
+    const writes: number[][] = await page.evaluate(() => (window as any).__webUartWrites);
+    expect(writes[0][4]).toBe(0x05);
+    expect(writes[0].slice(10, 14)).toEqual([0x17, 0xa7, 0x00, 0x10]);
+    expect(writes[1][4]).toBe(0x07);
+    expect(writes[1][14]).toBe(5 << 3);
+
+    await page.evaluate(() => {
+      (window as any).__emitWebSilenceAlarms();
+    });
+    await expect(page.getByText('Alarm dismissed from Display')).toBeVisible({ timeout: 10000 });
+
+    await page.request.delete(`/api/v1/recipes/${encodeURIComponent(created.id)}`);
+  });
+
+  test('Web Bluetooth roams to strongest paired MeatNet device on disconnect via watchAdvertisements RSSI', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('combustion_last_probe_id', 'booster-a');
+      localStorage.setItem('combustion_known_device_ids', JSON.stringify(['booster-a', 'display-b']));
+      (window as any).__webConnectLog = [];
+
+      const crc16 = (data: Uint8Array) => {
+        let crc = 0xffff;
+        for (let i = 0; i < data.length; i++) {
+          crc ^= data[i] << 8;
+          for (let b = 0; b < 8; b++) {
+            crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+          }
+        }
+        return crc;
+      };
+      const buildMeatNetStatus = (coreC: number) => {
+        const payload = new Uint8Array(34);
+        payload[0] = 0x17;
+        payload[1] = 0xa7;
+        payload[2] = 0x00;
+        payload[3] = 0x10;
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 4 + 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          payload[byteIdx] |= shifted & 0xff;
+          payload[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          payload[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        const body = new Uint8Array(6 + payload.length);
+        body[0] = 0x45;
+        body[1] = 0x01;
+        body[5] = payload.length;
+        body.set(payload, 6);
+        const crc = crc16(body);
+        const frame = new Uint8Array(4 + body.length);
+        frame[0] = 0xca;
+        frame[1] = 0xfe;
+        frame[2] = crc & 0xff;
+        frame[3] = (crc >> 8) & 0xff;
+        frame.set(body, 4);
+        return new DataView(frame.buffer);
+      };
+      const makeMfgMap = () => {
+        const adv = new Uint8Array(24);
+        adv[0] = 0x02;
+        adv[1] = 0x17;
+        adv[2] = 0xa7;
+        adv[3] = 0x00;
+        adv[4] = 0x10;
+        const dv = new DataView(adv.buffer);
+        return new Map([[2503, dv]]);
+      };
+
+      const makeDevice = (id: string, name: string, coreC: number, advRssi: number) => {
+        const discListeners: Array<() => void> = [];
+        const advListeners: Array<(ev: any) => void> = [];
+        const txListeners: Array<(ev: any) => void> = [];
+        const dev: any = {
+          id,
+          name,
+          addEventListener: (t: string, fn: any) => {
+            if (t === 'gattserverdisconnected') discListeners.push(fn);
+            if (t === 'advertisementreceived') advListeners.push(fn);
+          },
+          removeEventListener: (t: string, fn: any) => {
+            const arr = t === 'gattserverdisconnected' ? discListeners : t === 'advertisementreceived' ? advListeners : [];
+            const i = arr.indexOf(fn);
+            if (i >= 0) arr.splice(i, 1);
+          },
+          watchAdvertisements: async () => {
+            setTimeout(() => {
+              advListeners.forEach((fn) => fn({ rssi: advRssi, manufacturerData: makeMfgMap() }));
+            }, 30);
+          },
+          __fireDisconnect: () => {
+            dev.gatt.connected = false;
+            discListeners.slice().forEach((fn) => fn());
+          },
+          gatt: {
+            connected: false,
+            connect: async () => {
+              (window as any).__webConnectLog.push(id);
+              dev.gatt.connected = true;
+              return {
+                connected: true,
+                getPrimaryService: async (uuid: string) => {
+                  if (uuid === '00000100-caab-3792-3d44-97ae51c1407a') {
+                    throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+                  }
+                  if (uuid === '6e400001-b5a3-f393-e0a9-e50e24dcca9e') {
+                    return {
+                      getCharacteristic: async (cuuid: string) => {
+                        if (cuuid === '6e400003-b5a3-f393-e0a9-e50e24dcca9e') {
+                          return {
+                            addEventListener: (t: string, fn: any) => {
+                              if (t === 'characteristicvaluechanged') txListeners.push(fn);
+                            },
+                            removeEventListener: (t: string, fn: any) => {
+                              const i = txListeners.indexOf(fn);
+                              if (i >= 0) txListeners.splice(i, 1);
+                            },
+                            startNotifications: async () => {
+                              setTimeout(() => {
+                                txListeners.forEach((fn) => fn({ target: { value: buildMeatNetStatus(coreC) } }));
+                              }, 20);
+                            },
+                            stopNotifications: async () => {},
+                          };
+                        }
+                        throw new Error(`Unknown char ${cuuid}`);
+                      },
+                    };
+                  }
+                  throw new Error(`Unknown svc ${uuid}`);
+                },
+              };
+            },
+            disconnect: () => {
+              dev.gatt.connected = false;
+            },
+          },
+        };
+        return dev;
+      };
+
+      const boosterA = makeDevice('booster-a', 'Kitchen Booster', 45.0, -86);
+      const displayB = makeDevice('display-b', 'Hall Display', 47.5, -44);
+      (window as any).__dropBoosterA = () => boosterA.__fireDisconnect();
+
+      Object.defineProperty(navigator, 'bluetooth', {
+        configurable: true,
+        value: {
+          getDevices: async () => [boosterA, displayB],
+          requestDevice: async () => boosterA,
+        },
+      });
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+    await expect(page.locator('#live-probe-core-temp')).toContainText('45.0°C', { timeout: 10000 });
+
+    // Drop booster-a -> must watchAdvertisements, see display-b (-44 dBm) > booster-a (-86 dBm), and roam
+    await page.evaluate(() => {
+      (window as any).__dropBoosterA();
+    });
+
+    await expect(page.locator('#live-probe-core-temp')).toContainText('47.5°C', { timeout: 10000 });
+    const log: string[] = await page.evaluate(() => (window as any).__webConnectLog);
+    expect(log).toEqual(['booster-a', 'display-b']);
+  });
+
+  test('Web Bluetooth retries and rotates to alternate paired device when reconnect gatt.connect() rejects', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('combustion_last_probe_id', 'booster-a');
+      localStorage.setItem('combustion_known_device_ids', JSON.stringify(['booster-a', 'display-b']));
+      (window as any).__webConnectAttempts = [];
+
+      const crc16 = (data: Uint8Array) => {
+        let crc = 0xffff;
+        for (let i = 0; i < data.length; i++) {
+          crc ^= data[i] << 8;
+          for (let b = 0; b < 8; b++) {
+            crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+          }
+        }
+        return crc;
+      };
+      const buildMeatNetStatus = (coreC: number) => {
+        const payload = new Uint8Array(34);
+        payload[0] = 0x17;
+        payload[1] = 0xa7;
+        payload[2] = 0x00;
+        payload[3] = 0x10;
+        const rawTemp = Math.round((coreC + 20.0) / 0.05);
+        for (let i = 0; i < 8; i++) {
+          const bitStart = i * 13;
+          const byteIdx = 4 + 8 + Math.floor(bitStart / 8);
+          const bitOff = bitStart % 8;
+          const shifted = rawTemp << bitOff;
+          payload[byteIdx] |= shifted & 0xff;
+          payload[byteIdx + 1] |= (shifted >> 8) & 0xff;
+          payload[byteIdx + 2] |= (shifted >> 16) & 0xff;
+        }
+        const body = new Uint8Array(6 + payload.length);
+        body[0] = 0x45;
+        body[1] = 0x01;
+        body[5] = payload.length;
+        body.set(payload, 6);
+        const crc = crc16(body);
+        const frame = new Uint8Array(4 + body.length);
+        frame[0] = 0xca;
+        frame[1] = 0xfe;
+        frame[2] = crc & 0xff;
+        frame[3] = (crc >> 8) & 0xff;
+        frame.set(body, 4);
+        return new DataView(frame.buffer);
+      };
+
+      const makeDevice = (id: string, name: string, coreC: number, failAfterFirst: boolean) => {
+        let count = 0;
+        const discListeners: Array<() => void> = [];
+        const txListeners: Array<(ev: any) => void> = [];
+        const dev: any = {
+          id,
+          name,
+          addEventListener: (t: string, fn: any) => {
+            if (t === 'gattserverdisconnected') discListeners.push(fn);
+          },
+          removeEventListener: (t: string, fn: any) => {
+            const i = discListeners.indexOf(fn);
+            if (i >= 0) discListeners.splice(i, 1);
+          },
+          __fireDisconnect: () => {
+            dev.gatt.connected = false;
+            discListeners.slice().forEach((fn) => fn());
+          },
+          gatt: {
+            connected: false,
+            connect: async () => {
+              count++;
+              (window as any).__webConnectAttempts.push(id);
+              if (failAfterFirst && count > 1) {
+                throw new Error('NetworkError: device out of range');
+              }
+              dev.gatt.connected = true;
+              return {
+                connected: true,
+                getPrimaryService: async (uuid: string) => {
+                  if (uuid === '00000100-caab-3792-3d44-97ae51c1407a') {
+                    throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+                  }
+                  if (uuid === '6e400001-b5a3-f393-e0a9-e50e24dcca9e') {
+                    return {
+                      getCharacteristic: async () => ({
+                        addEventListener: (t: string, fn: any) => {
+                          if (t === 'characteristicvaluechanged') txListeners.push(fn);
+                        },
+                        removeEventListener: (t: string, fn: any) => {
+                          const i = txListeners.indexOf(fn);
+                          if (i >= 0) txListeners.splice(i, 1);
+                        },
+                        startNotifications: async () => {
+                          setTimeout(() => {
+                            txListeners.forEach((fn) => fn({ target: { value: buildMeatNetStatus(coreC) } }));
+                          }, 20);
+                        },
+                        stopNotifications: async () => {},
+                      }),
+                    };
+                  }
+                  throw new Error(`Unknown svc ${uuid}`);
+                },
+              };
+            },
+            disconnect: () => {
+              dev.gatt.connected = false;
+            },
+          },
+        };
+        return dev;
+      };
+
+      const boosterA = makeDevice('booster-a', 'Kitchen Booster', 43.0, true);
+      const displayB = makeDevice('display-b', 'Hall Display', 46.5, false);
+      (window as any).__dropBoosterA = () => boosterA.__fireDisconnect();
+
+      Object.defineProperty(navigator, 'bluetooth', {
+        configurable: true,
+        value: {
+          getDevices: async () => [boosterA, displayB],
+          requestDevice: async () => boosterA,
+        },
+      });
+    });
+
+    await login(page);
+    await page.goto('/combustion');
+    await page.click('#probe-connect-ble-btn');
+    await expect(page.locator('#live-probe-core-temp')).toContainText('43.0°C', { timeout: 10000 });
+
+    // Disconnect booster-a (which now throws NetworkError on reconnect) -> must retry & rotate to display-b
+    await page.evaluate(() => {
+      (window as any).__dropBoosterA();
+    });
+
+    await expect(page.locator('#live-probe-core-temp')).toContainText('46.5°C', { timeout: 15000 });
+    const attempts: string[] = await page.evaluate(() => (window as any).__webConnectAttempts);
+    expect(attempts).toContain('display-b');
+  });
 });
